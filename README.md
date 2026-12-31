@@ -170,9 +170,11 @@ Short output stays as it is. When something was left out, the agent is told, and
 - **Agent:** 85 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
   connections, permissions, search, pages, MCP, long conversations. 7 tests at a terminal.
 - **`claude` and `codex`:** 21 tests with the real programs, against the stand-in service and with a made-up key.
+- **ARM:** the sandbox, agent, terminal, `claude` and `codex` tests also ran on an ARM computer at GitHub, with
+  nothing wrong. Only the agent's test with a Clojure script was left out there.
 - **Token counts:** 12,663 texts with 4.2 million tokens, all counted the same as by OpenAI's own tiktoken.
 - **Not tested:** a real plan or key, and so no real model has worked in it yet. The search services, whose formats
-  were taken from published code. Linux on ARM. Whether it does better work than other agents.
+  were taken from published code. Clojure scripts on ARM. Whether it does better work than other agents.
 
 Run them, after `sh build.sh`:
 
