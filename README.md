@@ -142,7 +142,7 @@ In `~/.config/bloodbank/settings.json`. A project can't change any of it. All pa
     }
 
 `api` is `chat`, `responses` or `messages`. MCP servers run outside the sandbox, because they are your programs;
-every one of their tools is asked for before its first use. What `env` names, commands can see, and so can the model.
+you are asked before one of their tools is used. What `env` names, commands can see, and so can the model.
 
 ## Fewer tokens
 
@@ -174,7 +174,13 @@ Short output stays as it is. When something was left out, the agent is told, and
 - **Not tested:** a real plan or key, and so no real model has worked in it yet. The search services, whose formats
   were taken from published code. Linux on ARM. Whether it does better work than other agents.
 
-Run them with `sh build.sh && blood test && python3 -I tests/agent.py ./bloodbank && sh tests/both.sh ./bloodbank`.
+Run them, after `sh build.sh`:
+
+    blood test
+    sh tests/both.sh ./bloodbank
+    python3 -I tests/agent.py ./bloodbank
+    python3 -I tests/talk.py ./bloodbank
+    python3 -I tests/programs.py ./bloodbank      # needs claude and codex, but no login
 
 ## Not yet
 
