@@ -47,6 +47,7 @@ pub struct Search {
 pub struct Settings {
     /// service/model, such as nanogpt/some-model, or claude, or codex/some-model
     model: str = ""
+    /// How hard it thinks: low, medium, high and so on. Empty: as the model likes.
     effort: str = ""
     services: std.Map<str, Service> = std.Map.new()
     mcp: std.Map<str, Server> = std.Map.new()
@@ -74,16 +75,16 @@ pub fn load(dir: str) -> Settings needs { std.sys.Fs } fails { Wrong } {
     }
 }
 
-/// Writes the model into the settings and leaves everything else there as it is.
-pub fn set_model(dir: str, model: str) needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+/// Writes one text, such as the model, into the settings and leaves everything else there as it is.
+pub fn set_one(dir: str, name: str, value: str) needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
     let file = "$dir/settings.json"
     let text = if std.sys.Fs.exists(file)? { std.sys.Fs.read_text(file) ?? "" } else { "{}" }
-    let out: Vec<str> = ["\"model\":${std.json.encode(model)}"]
+    let out: Vec<str> = if value.is_empty() { [] } else { ["${std.json.encode(name)}:${std.json.encode(value)}"] }
     try {
         let d = std.json.Doc.parse(text)?
         let n = d.root()
         let all = n.fields()
-        while all.next(n) is .Some(f) { if f.key_str() != "model" { out.push("${std.json.encode(f.key_str())}:${f.value.encode()}") } }
+        while all.next(n) is .Some(f) { if f.key_str() != name { out.push("${std.json.encode(f.key_str())}:${f.value.encode()}") } }
         std.sys.Fs.make_dir_all(dir)?
         private_file(file, "${std.json.format_pretty("{${std.text.join(out, ",")}}")?}\n")?
     } catch { std.json.Bad { .. } => fail Wrong { why: "$file is no JSON" }, _ => ? }

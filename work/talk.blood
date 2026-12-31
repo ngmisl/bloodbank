@@ -63,19 +63,32 @@ pub fn Talk.load(file: str) -> Talk needs { std.sys.Fs } fails { Lost } {
         for x in l.items { t.items.push(x.clone()) }
         if l.used > 0 { t.used = l.used }
         if l.who == "session" { t.session = l.text.clone() }
+        // The user changed how hard the model thinks. Nothing that was said.
+        if l.who == "effort" { t.head.effort = l.text; continue }
         t.lines.push(move l)
     }
     t
 }
 
+/// How hard the model thinks from now on.
+pub fn Talk.think(mut t: Talk, level: str) needs { std.sys.Fs } fails { Lost } {
+    if level == t.head.effort { return }
+    t.keep(Line { who: "effort", text: level.clone() })?
+    t.head.effort = level.clone()
+}
+
 pub fn Talk.add(mut t: Talk, move l: Line) needs { std.sys.Fs } fails { Lost } {
+    t.keep(l)?
+    for x in l.items { t.items.push(x.clone()) }
+    t.lines.push(move l)
+}
+
+priv fn Talk.keep(t: Talk, l: Line) needs { std.sys.Fs } fails { Lost } {
     try {
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(t.file), .Append, 0o600)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, "${std.json.encode(l)}\n")?
     } catch { std.sys.IoError { kind, path } => fail Lost { why: "the conversation can't be kept: $path: $kind" } }
-    for x in l.items { t.items.push(x.clone()) }
-    t.lines.push(move l)
 }
 
 /// The conversations of a project, the newest first.

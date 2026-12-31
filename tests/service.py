@@ -9,6 +9,10 @@ answers followed it. A script is a list of turns; a turn is a dict:
 import http.server, json, threading, time, traceback
 
 
+# How hard each model can think. `mute` has some levels and tells nobody.
+LEVELS = {"big": ["low", "medium", "high"], "small": [], "mute": ["minimal", "low", "high"]}
+
+
 class Service:
     def __init__(self, scripts, key="good-key", program=""):
         self.scripts, self.key, self.program = scripts, key, program
@@ -46,8 +50,11 @@ class Service:
         if path == "/away": return self.send(h, 302, "", more={"Location": "http://other.example/page"})
         if path == "/search": return self.send(h, 200, json.dumps({"results": [{"title": "One <b>hit</b>", "url": "https://one.example/", "content": "asked: " + h.path.split("q=")[1].split("&")[0]}, {"title": "Two", "url": "https://two.example/", "content": "second"}]}))
         if not self.may(h): return
-        if path.endswith("/models"): return self.send(h, 200, json.dumps({"object": "list", "data": [{"id": "small", "context_length": 9000}, {"id": "big", "context_length": 200000, "name": "The big one"}]}))
-        if "/models/" in path: return self.send(h, 200, json.dumps({"id": path.split("/")[-1], "max_input_tokens": 9000 if path.endswith("small") else 200000, "max_tokens": 64000, "capabilities": {"thinking": {"types": {"adaptive": {"supported": True}}}}}))
+        if path.endswith("/models"): return self.send(h, 200, json.dumps({"object": "list", "data": [{"id": "small", "context_length": 9000, "capabilities": {"reasoning": False}}, {"id": "big", "context_length": 200000, "name": "The big one", "reasoning": {"supported_efforts": LEVELS["big"][::-1], "default_effort": "medium", "mandatory": False}}, {"id": "mute", "context_length": 200000}]}))
+        if "/models/" in path:
+            id = path.split("/")[-1]; own = LEVELS.get(id, [])
+            effort = {} if id == "mute" else {"effort": {"supported": bool(own), **{l: {"supported": l in own} for l in ("low", "medium", "high", "xhigh", "max")}}}
+            return self.send(h, 200, json.dumps({"id": id, "max_input_tokens": 9000 if id == "small" else 200000, "max_tokens": 64000, "capabilities": {"thinking": {"types": {"adaptive": {"supported": True}}}, **effort}}))
         self.send(h, 404, json.dumps({"error": {"message": "no such page"}}))
 
     def may(self, h):
@@ -64,6 +71,10 @@ class Service:
         wire = h.path.split("?")[0].rsplit("/", 1)[1]
         said, answers, tell = self.loosely(b) if self.program else {"completions": self.chat, "responses": self.responses, "messages": self.messages}[wire](b, h)
         self.seen.append((wire, b))
+        level = self.level(b)
+        if level and not self.program and level not in LEVELS.get(b["model"], [level]):
+            own = LEVELS[b["model"]]
+            return self.send(h, 400, json.dumps({"error": {"message": "Unsupported value: '%s' is not supported with the '%s' model. Supported values are: %s." % (level, b["model"], ", ".join("'%s'" % l for l in own)) if own else "this model does not support the effort parameter"}}))
         if tell: self.wrong.append((said, tell)); return self.send(h, 400, json.dumps({"error": {"message": tell}}))
         name = said.split()[0] if said.split() else ""
         script = self.scripts.get(name)
@@ -76,6 +87,10 @@ class Service:
         if self.program: turn = dict(turn, calls=[(("mcp__bloodbank__" + n if n in ("shell", "write", "fetch", "search") else n), a) for n, a in turn.get("calls", [])])
         if "status" in turn: code, body, more = turn["status"]; return self.send(h, code, json.dumps({"error": {"message": body}}), more=more)
         self.stream(h, wire, turn)
+
+    def level(self, b):
+        """How hard the model should think."""
+        return b.get("reasoning_effort") or (b.get("reasoning") or {}).get("effort") or (b.get("output_config") or {}).get("effort") or ""
 
     def loosely(self, b):
         """For the makers' own programs, which know themselves what their service wants."""

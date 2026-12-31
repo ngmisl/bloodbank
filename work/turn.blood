@@ -23,7 +23,12 @@ pub fn Talk.take_over(mut t: Talk, w: bloodbank.models.Wire, note: str) needs { 
     t.add(Line { who: "handover", text: note.clone(), items: [bloodbank.models.said(w, "You take over this work from another agent. Its notes:\n\n$note")] })?
 }
 
-pub struct Engine { provider: bloodbank.models.Provider, frame: bloodbank.models.Frame }
+pub struct Engine {
+    provider: bloodbank.models.Provider
+    frame: bloodbank.models.Frame
+    /// How hard this model can think, once somebody wanted to know.
+    levels: Option<bloodbank.models.Levels> = .None
+}
 
 pub fn Engine.none() -> Engine { Engine { provider: bloodbank.models.Provider { name: "", base: "", wire: .Chat }, frame: bloodbank.models.Frame { model: "", system: "", tools: [] } } }
 
@@ -64,6 +69,17 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
         let r = try { bloodbank.models.ask(mut e.provider, e.frame, t.items, file, mut show)? } catch {
             bloodbank.models.Trouble { why, stopped, code } => {
                 show.rest()
+                if !stopped && (code == 400 || code == 422) {
+                    if bloodbank.models.levels_refused(why, e.frame.effort) is .Some(l) {
+                        let had = e.frame.effort.clone()
+                        let next = l.nearest(had)
+                        show.note("This model has no thinking level $had. It goes on with ${if next.is_empty() { "what it does by itself" } else { next.clone() }}.")
+                        e.frame.effort = next.clone()
+                        e.levels = .Some(l)
+                        t.think(next)?
+                        continue
+                    }
+                }
                 if !stopped && (code == 400 || code == 413) && too_long(why) && short == 0 && t.lines.len() > 2 {
                     short += 1
                     show.note("The conversation got too long for this model. Going on with notes on it.")

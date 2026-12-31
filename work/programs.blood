@@ -48,6 +48,56 @@ pub fn arguments(p: Program, h: Head, session: str, dir: str) -> Vec<str> {
     a
 }
 
+/// How hard the model of a plan can think, as its program tells.
+pub fn program_levels(p: Program, name: str) -> bloodbank.models.Levels needs { std.sys.Process } {
+    let usual = bloodbank.models.usual_levels(.Messages)
+    let args: Vec<str> = if p.name == "claude" { ["--help"] } else { ["debug", "models"] }
+    let o = try { std.sys.run_bytes(std.sys.Command { program: p.path.clone(), args, cwd: "", env: .Some(p.env.clone()), stdout: .Capture, stderr: .Null, timeout_ns: 20000000000 }, 50000000)? } catch { _ => return usual }
+    let text = std.text.from_utf8_lossy(o.stdout)
+    let at = name.find("/") ?? name.len()
+    let model = name[std.num.min<u64>(at + 1, name.len())..name.len()]
+    if p.name == "claude" { claude_levels(text) ?? usual } else { codex_levels(text, model) ?? usual }
+}
+
+/// `--effort <level>  Effort level for the current session (low, medium, high, xhigh, max)`
+fn claude_levels(help: str) -> Option<bloodbank.models.Levels> {
+    let from = help.find("--effort") ?? return .None
+    let rest = help[from..help.len()]
+    let open = rest.find("(") ?? return .None
+    let end = rest.find(")") ?? return .None
+    if end < open { return .None }
+    let names: Vec<str> = []
+    let list = rest[open + 1..end].clone()
+    for w in list.split(",") { if bloodbank.models.level_rank(w.trim()) > 0 { names.push(w.trim().clone()) } }
+    if names.len() == 0 { .None } else { .Some(bloodbank.models.Levels { names }) }
+}
+
+/// Codex has a list of its models. Without a name, it takes the first of them. It also has `ultra`, which lets the
+/// model start helpers, and `persistent`, which works for up to a day: both are ways to work and no levels, and
+/// neither fits here.
+fn codex_levels(list: str, model: str) -> Option<bloodbank.models.Levels> {
+    try {
+        let d = std.json.Doc.parse(list)?
+        let root = d.root()
+        let .Some(all) = root.get("models") else { return .None }
+        let best: u64 = std.u64.MAX
+        let found: Option<bloodbank.models.Levels> = .None
+        let i = all.elems()
+        while i.next(all) is .Some(m) {
+            let place = count(m, "priority")
+            if !(if model.is_empty() { word(m, "visibility") == "list" && place < best } else { word(m, "slug") == model }) { continue }
+            best = place
+            let names: Vec<str> = []
+            if m.get("supported_reasoning_levels") is .Some(ls) {
+                let k = ls.elems()
+                while k.next(ls) is .Some(x) { if bloodbank.models.level_rank(word(x, "effort")) > 0 { names.push(word(x, "effort")) } }
+            }
+            found = .Some(bloodbank.models.Levels { names, usual: word(m, "default_reasoning_level") })
+        }
+        found
+    } catch { std.json.Bad { .. } => .None }
+}
+
 priv fn is_name(k: str) -> bool {
     for b in std.bytes.of_str(k) { if !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_') { return false } }
     !k.is_empty()

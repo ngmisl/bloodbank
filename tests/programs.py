@@ -49,6 +49,18 @@ def t_patch(p):
     c, bad = simple("patch", p, has=["GOT", "read-only"])
     if os.path.exists(c.project + "/never"): bad.append("codex wrote a file past the cage")
     return c, bad
+def t_think(p):
+    c = Case("think", p)
+    def last(): return c.service.level(c.service.seen[-1][1])
+    bad = c.run("think").expect(has=["How hard %s thinks" % p, "✓ default", "  low ", "  high "], hasnt=["does not say", "ultra", "persistent"])
+    bad += c.run("run", "--think", "low", "hello please").expect()
+    if last() != "low": bad.append("not low but %r" % last())
+    bad += c.run("run", "-c", "--think", "high", "again please").expect(has=["second answer"])
+    if last() != "high": bad.append("not high but %r" % last())
+    bad += c.run("run", "-c", "again please").expect(has=["second answer"])
+    if last() != "high": bad.append("high was forgotten: %r" % last())
+    bad += c.run("run", "--think", "ultra", "hello please").expect(code=2, err=["has no thinking level ultra"])
+    return c, bad
 def t_net(p): return simple("net", p, has=["the user did not allow this"])
 def t_net_yes(p):
     c = Case("netyes", p)

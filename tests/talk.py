@@ -59,20 +59,20 @@ class Terminal:
 def users(case): return [x["content"] for x in case.service.seen[-1][1]["messages"] if x["role"] == "user"]
 
 def t_talk():
-    c = A.Case("talk", "chat"); t = Terminal(c)
+    c = A.Case("talk", "chat"); t = Terminal(c, "--plain")
     t.wait("BloodBank with stand/big"); t.ready()
     t.say("hello please"); t.wait("Grüße"); t.wait("tokens in"); t.ready()
     t.say("tools please"); t.wait("write a.txt"); t.wait("2 a.txt"); t.ready()
     assert users(c)[:2] == ["hello please", "tools please"], users(c)
     t.type("\x04"); assert t.end() == 0
-    t = Terminal(c, "-c"); t.wait("Going on where you stopped"); t.ready()
+    t = Terminal(c, "--plain", "-c"); t.wait("Going on where you stopped"); t.ready()
     # What was said before comes back with the arrow.
     t.type("\x1b[A\x1b[A"); t.wait("hello please"); t.type("\r"); t.wait("Grüße"); t.ready()
     assert users(c) == ["hello please", "tools please", "hello please"], users(c)
     t.say("/quit"); assert t.end() == 0
 
 def t_edit():
-    c = A.Case("edit", "chat"); t = Terminal(c, width=20); t.ready()
+    c = A.Case("edit", "chat"); t = Terminal(c, "--plain", width=20); t.ready()
     t.type("hexlo\x1b[D\x1b[D\x7fl\x1b[F pleese\x7f\x7f\x7fase"); t.read(0.3)
     t.type("\x1b[200~\npasted\r\nlines \x1b[31m\x1b[201~"); t.read(0.3)
     t.type("\r"); t.wait("Grüße"); t.ready()
@@ -83,7 +83,7 @@ def t_edit():
     assert t.end() == 0
 
 def t_ask():
-    c = A.Case("ask", "chat"); t = Terminal(c); t.ready()
+    c = A.Case("ask", "chat"); t = Terminal(c, "--plain"); t.ready()
     t.say("net please"); t.wait("n no > "); assert "May it" in t.text(), t.text()
     time.sleep(0.4); t.type("n"); t.wait("the user did not allow this"); t.ready()
     t.say("net please"); t.wait("n no > "); time.sleep(0.4); t.type("a"); t.wait("out\n"); t.ready()
@@ -93,19 +93,19 @@ def t_ask():
 
 def t_early():
     """A y that was typed before the question came is no yes."""
-    c = A.Case("early", "chat"); t = Terminal(c); t.ready()
+    c = A.Case("early", "chat"); t = Terminal(c, "--plain"); t.ready()
     t.type("net please\ry"); t.wait("n no > "); t.read(0.6); assert "GOT" not in t.text(), t.text()
     time.sleep(0.3); t.type("n"); t.wait("the user did not allow this"); t.ready(); t.type("\x04"); assert t.end() == 0
 
 def t_stop():
-    c = A.Case("talkstop", "chat"); t = Terminal(c); t.ready()
+    c = A.Case("talkstop", "chat"); t = Terminal(c, "--plain"); t.ready()
     t.say("sleep please"); t.wait("shell"); time.sleep(0.5); t.type("\x03"); t.wait("Stopped"); t.ready()
     t.say("hello please"); t.wait("Grüße"); t.ready()
     assert not os.path.exists(c.project + "/never"), "went on after the stop"
     t.say("sleep please"); t.wait("shell"); time.sleep(0.3); os.kill(t.pid, signal.SIGTERM); assert t.end() == 143
 
 def t_commands():
-    c = A.Case("commands", "chat"); t = Terminal(c); t.ready()
+    c = A.Case("commands", "chat"); t = Terminal(c, "--plain"); t.ready()
     t.say("/help"); t.wait("/model [NAME]"); t.say("/nothing"); t.wait("There is no /nothing")
     t.say("/model"); t.wait("Now it is stand/big"); t.say("/model nowhere/x"); t.wait("nowhere"); t.ready()
     t.say("hello please"); t.wait("Grüße"); t.ready()
@@ -117,8 +117,22 @@ def t_commands():
     t.say("/net"); t.wait("internet now"); t.say("net please"); t.wait("out\n"); assert "May it" not in t.text(); t.ready()
     t.type("\x04"); assert t.end() == 0
 
+def t_think():
+    c = A.Case("talkthink", "chat"); t = Terminal(c, "--plain"); t.ready()
+    def last(): return c.service.level(c.service.seen[-1][1])
+    t.say("/think"); t.wait("✓ default"); t.wait("  high"); t.wait("/think LEVEL"); t.ready()
+    t.say("/think xhigh"); t.wait("no thinking level xhigh"); t.ready()
+    t.say("/think high"); t.wait("the level high now"); t.ready()
+    t.say("hello please"); t.wait("Grüße"); t.ready(); assert last() == "high", last()
+    t.say("/new"); t.wait("A new conversation"); t.ready(); t.say("hello please"); t.wait("Grüße"); t.ready(); assert last() == "high", last()
+    t.say("/model stand/small"); t.wait("no thinking level high"); t.wait("Now with"); t.ready()
+    t.say("hello please"); t.wait("Grüße"); t.ready(); assert last() == "", last()
+    # What the user wants does not go away because one model lacks it.
+    t.say("/model stand/big"); t.wait("Now with"); t.ready(); t.say("hello please"); t.wait("Grüße"); t.ready(); assert last() == "high", last()
+    t.type("\x04"); assert t.end() == 0
+
 def t_trouble():
-    c = A.Case("trouble", "chat", env={"STAND_KEY": "bad"}); t = Terminal(c); t.wait("BloodBank with"); t.ready()
+    c = A.Case("trouble", "chat", env={"STAND_KEY": "bad"}); t = Terminal(c, "--plain"); t.wait("BloodBank with"); t.ready()
     t.say("hello please"); t.wait("Incorrect API key"); t.ready(); t.type("\x04"); assert t.end() == 0
 
 

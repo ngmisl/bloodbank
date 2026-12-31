@@ -5,6 +5,7 @@ namespace bloodbank
 priv const IN_CHAT: str = """
     /new            start over. The conversation so far stays on disk
     /model [NAME]   the model for the rest of this conversation. It gets notes on what was said
+    /think [LEVEL]  how hard the model thinks: low, high and so on. Without a level: what there is
     /net            commands and pages may use the internet from now on, until you leave
     /quit           leave. Ctrl-D does the same
 
@@ -73,6 +74,9 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
         r
     }
     let (t, m) = match move first { .Ok(x) => move x, .Err(why) => { tell(why); return .Failed } }
+    // How hard it should think stays what the user wants, also after a model that can't.
+    if o.effort is .None { o.effort = .Some(if o.again { t.head.effort.clone() } else { s.effort.clone() }) }
+    o.typed = false
     show.note("BloodBank with ${t.head.model} in $project")
     show.note(if g.way is .Always { "Commands run in a sandbox, and every question is answered with yes." } else if o.net { "Commands run in a sandbox: they write only in this folder. They may use the internet." } else { "Commands run in a sandbox: they write only in this folder and reach the internet only if you say so." })
     show.note(if o.again { "Going on where you stopped. /help shows what else there is." } else { "/help shows what else there is." })
@@ -99,6 +103,17 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
                 "/quit" | "/exit" => return .Left
                 "/net" => { g.rules.push("net"); show.note("Commands and pages may use the internet now."); continue }
                 "/new" => other = t.head.model.clone()
+                "/think" | "/effort" => {
+                    let l = provide { bloodbank.gate.Nobody } { levels_now(mut m, t.head.model) }
+                    if words.len() != 2 { show.note(levels_shown(t.head.model, l, t.head.effort)); if l.names.len() > 0 { show.note("Change it with: /think LEVEL") }; continue }
+                    let want = level_word(words[1])
+                    if !want.is_empty() && !l.has(want) { show.note("${t.head.model} has no thinking level ${bloodbank.screen.plain(want)}. It has ${l.line()}"); continue }
+                    try { t.think(want)? } catch { bloodbank.work.Lost { why } => { tell(why); return .Failed } }
+                    m.engine.frame.effort = want.clone()
+                    o.effort = .Some(want.clone())
+                    show.note(if want.is_empty() { "The model decides itself how hard it thinks." } else { "It thinks with the level $want now." })
+                    continue
+                }
                 "/model" => {
                     if words.len() != 2 { show.note("Now it is ${t.head.model}. You have:\n${std.text.join(available(s).map({ a => "  ${a.0}  ${a.1}" }), "\n")}\nThe names: bloodbank models SERVICE. Then: /model SERVICE/MODEL"); continue }
                     if words[1] == t.head.model { show.note("It is that one already."); continue }

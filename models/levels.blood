@@ -1,0 +1,143 @@
+namespace bloodbank.models
+
+// How hard a model thinks before it answers. More of it takes longer and costs more. Every model has only some of
+// these levels: a few services say which, others just refuse what a model does not have.
+
+/// From little to much. No level at all stands for what the model does by itself.
+pub const LEVELS: [str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+@derive(std.Eq, std.Show)
+pub struct Levels {
+    /// From little to much. Empty: this model has none.
+    pub names: Vec<str>
+    /// What the model does if nobody says anything, if the service tells.
+    pub usual: str = ""
+    /// False: these are only the usual ones, because the service does not say what this model has.
+    pub known: bool = true
+}
+
+/// What a level is good for, in a few words.
+pub fn level_about(name: str) -> str {
+    match name {
+        "none" => "answers at once"
+        "minimal" => "hardly thinks"
+        "low" => "quick, for simple things"
+        "medium" => "for everyday work"
+        "high" => "for hard problems"
+        "xhigh" => "for very hard problems"
+        "max" => "all it can: slow, costs the most"
+        _ => ""
+    }
+}
+
+/// How far up a level is, from 1. Zero if nobody knows it.
+pub fn level_rank(name: str) -> u64 {
+    for i in 0u64..LEVELS.len() { if LEVELS[i] == name { return i + 1 } }
+    0
+}
+
+/// The known ones among these words, each once, from little to much.
+priv fn levels_among(words: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in LEVELS { for w in words { if w == l { out.push(l.clone()); break } } }
+    out
+}
+
+/// What most models have.
+pub fn usual_levels(w: Wire) -> Levels {
+    Levels { names: match w { .Messages => ["low", "medium", "high", "xhigh", "max"], _ => ["none", "low", "medium", "high", "xhigh", "max"] }, known: false }
+}
+
+/// Whether the user may ask for it. If nobody knows the levels, every word may be one.
+pub fn Levels.has(l: Levels, name: str) -> bool {
+    if l.names.contains(name) { return true }
+    if l.known || name.is_empty() { return false }
+    for b in std.bytes.of_str(name) { if !(b >= 'a' && b <= 'z') { return false } }
+    true
+}
+
+/// The closest level that this model has, rather less than more. Empty if there is none.
+pub fn Levels.nearest(l: Levels, name: str) -> str {
+    if l.has(name) { return name.clone() }
+    let want = level_rank(name)
+    if want == 0 { return "" }
+    let below = ""
+    // Who wants the model to think does not want it to stop thinking.
+    for n in l.names { if level_rank(n) < want && n != "none" { below = n.clone() } }
+    if !below.is_empty() { return below }
+    for n in l.names { if level_rank(n) > want { return n.clone() } }
+    ""
+}
+
+/// All of them in one line, for the user.
+pub fn Levels.line(l: Levels) -> str {
+    if l.names.len() == 0 { "none to choose from" } else { "${std.text.join(l.names, ", ")}${if l.known { "" } else { ", as far as BloodBank can tell" }}, or default" }
+}
+
+/// What a service says about the levels of one of its models.
+fn levels_in(n: std.json.DocNode) -> Option<Levels> {
+    let no = Levels { names: [] }
+    if n.get("capabilities") is .Some(c) {
+        // Anthropic: every level has its own yes or no.
+        if c.get("effort") is .Some(e) {
+            if !bool_at(e, ["supported"]) { return .Some(no) }
+            let names: Vec<str> = []
+            for i in 0u64..LEVELS.len() { if bool_at(e, [LEVELS[i].clone(), "supported"]) { names.push(LEVELS[i].clone()) } }
+            return .Some(if names.len() == 0 { usual_levels(.Messages) } else { Levels { names } })
+        }
+        // NanoGPT: only whether it can think.
+        if c.get("reasoning") is .Some(r) { if r.as_bool() is .Some(yes) { if !yes { return .Some(no) } } }
+    }
+    // OpenRouter
+    if n.get("reasoning") is .Some(r) {
+        if r.is_object() {
+            let l = usual_levels(.Chat)
+            if r.get("supported_efforts") is .Some(all) { if all.is_array() { l = Levels { names: levels_among(words_in(all)) } } }
+            l.usual = text_of(r, "default_effort")
+            if bool_at(r, ["mandatory"]) { l.names = l.names.filter({ x => x != "none" }) }
+            return .Some(l)
+        }
+    }
+    if n.get("supported_parameters") is .Some(all) {
+        if all.is_array() { let w = words_in(all); if !w.contains("reasoning") && !w.contains("reasoning_effort") { return .Some(no) } }
+    }
+    .None
+}
+
+priv fn words_in(list: std.json.DocNode) -> Vec<str> {
+    let out: Vec<str> = []
+    let all = list.elems()
+    while all.next(list) is .Some(x) { if x.as_str() is .Some(s) { out.push(s) } }
+    out
+}
+
+/// The levels of a model, from its service.
+pub fn levels_of(p: Provider, model: str) -> Levels needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let l = usual_levels(p.wire)
+    // OpenAI tells nothing about its models, so there is no need to ask.
+    if p.base.starts_with("https://api.openai.com") { return l }
+    try {
+        if p.wire == .Messages {
+            let d = std.json.Doc.parse(fetch(p, "/models/$model")?)?
+            return levels_in(d.root()) ?? l
+        }
+        for m in models(p)? { if m.id == model { return match m.levels { .Some(x) => x.clone(), _ => l } } }
+    } catch { Trouble { .. } => (), std.json.Bad { .. } => () }
+    l
+}
+
+/// What a service says when it refuses a level. Nothing if it complains about something else.
+/// OpenAI: Unsupported value: 'xhigh' is not supported with the 'x' model. Supported values are: 'low', 'medium', and 'high'.
+pub fn levels_refused(why: str, level: str) -> Option<Levels> {
+    if level.is_empty() { return .None }
+    let low = why.lower()
+    let about = low.contains("effort") || low.contains("reasoning") || low.contains("thinking level")
+    if !about && !low.contains("'$level'") && !low.contains("\"$level\"") { return .None }
+    let words: Vec<str> = []
+    let one = ""
+    for b in std.bytes.of_str(low) {
+        if (b >= 'a' && b <= 'z') || b == '_' || b == '-' || (b >= '0' && b <= '9') { std.text.push_byte(mut one, b) } else if !one.is_empty() { words.push(one); one = "" }
+    }
+    if !one.is_empty() { words.push(one) }
+    .Some(Levels { names: levels_among(words).filter({ x => x != level }) })
+}

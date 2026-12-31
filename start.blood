@@ -7,7 +7,7 @@ pub const HELP: str = """
     bloodbank run "TASK"             one task, then end. What comes in over a pipe is added to it
         -m, --model SERVICE/MODEL    for this time only. claude and codex use their own programs and plans
         -c, --continue               go on with the last conversation here
-        --effort LEVEL               how hard the model thinks, if it can: low, medium, high
+        --think LEVEL                how hard the model thinks, for this time only
         --net                        commands and pages may use the internet without a question
         --yes                        yes to every question. The sandbox stays
 
@@ -15,6 +15,7 @@ pub const HELP: str = """
     bloodbank logout SERVICE         forget a key
     bloodbank models SERVICE [WORD]  the models of a service
     bloodbank use SERVICE/MODEL      the model for next time
+    bloodbank think [LEVEL]          how hard it thinks from now on. Without a level: what there is
 
     bloodbank add clojure            let the agent write Clojure scripts: fetches Babashka
     bloodbank doctor                 what works on this computer, and what to do about the rest
@@ -27,7 +28,16 @@ pub const HELP: str = """
 
     """
 
-struct Options { model: str = "", again: bool = false, effort: str = "", net: bool = false, yes: bool = false, words: Vec<str> = [] }
+struct Options {
+    model: str = "", again: bool = false
+    /// How hard the model thinks, if somebody said so. Empty: as it likes.
+    effort: Option<str> = .None
+    /// It was typed just now, so a wrong one is a mistake and no leftover.
+    typed: bool = false
+    net: bool = false, yes: bool = false, words: Vec<str> = []
+    /// A conversation line by line, not on the whole screen.
+    plain: bool = false
+}
 
 priv fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bloodbank: $text") }
 
@@ -39,20 +49,44 @@ priv fn options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
         let a = args[i].clone()
         let value = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
         match a {
-            "-m" | "--model" | "--effort" => {
+            "-m" | "--model" | "--think" | "--effort" => {
                 if value.is_empty() { tell("$a needs a value"); return .None }
-                if a == "--effort" { o.effort = value } else { o.model = value }
+                if a == "--think" || a == "--effort" { o.effort = .Some(level_word(value)); o.typed = true } else { o.model = value }
                 i += 1
             }
             "-c" | "--continue" => o.again = true
             "--net" => o.net = true
             "--yes" => o.yes = true
+            "--plain" => o.plain = true
             "--" => { for w in args[i + 1..args.len()] { o.words.push(w.clone()) }; break }
             _ => { if a.starts_with("-") && a.len() > 1 { tell("there is no option $a"); return .None }; o.words.push(a) }
         }
         i += 1
     }
     .Some(o)
+}
+
+/// The user's word for a level. `default` is no level: the model does what it likes.
+priv fn level_word(w: str) -> str { let l = w.trim().lower(); if l == "default" || l == "auto" { "" } else { l } }
+
+/// How hard the model of this conversation can think. It takes a moment to find out, so only when it matters.
+priv fn levels_now(mut m: Mind, name: str) -> bloodbank.models.Levels needs { bloodbank.models.Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    if m.engine.levels is .Some(l) { return l.clone() }
+    let l = match m.program { .Some(p) => bloodbank.work.program_levels(p, name), _ => bloodbank.models.levels_of(m.engine.provider, m.engine.frame.model) }
+    m.engine.levels = .Some(l.clone())
+    l
+}
+
+/// The level that a model gets when the user wants this one.
+priv fn level_for(mut m: Mind, name: str, wish: str, typed: bool, mut show: bloodbank.screen.Screen) -> str
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { bloodbank.settings.Wrong } {
+    if wish.is_empty() { return "" }
+    let l = levels_now(mut m, name)
+    if l.has(wish) { return wish.clone() }
+    if typed { fail bloodbank.settings.Wrong { why: "$name has no thinking level $wish. It has ${l.line()}" } }
+    let next = l.nearest(wish)
+    show.note("$name has no thinking level $wish. It gets ${if next.is_empty() { "what it does by itself" } else { next.clone() }}.")
+    next
 }
 
 /// Where a program is, if the user has it.
@@ -256,13 +290,20 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
         // The same service goes on with the very same words. Another one gets notes.
         if t.head.model == name {
             if c.provider is .Some(p) { mind.engine = bloodbank.work.engine(t, p) }
-            return (t.clone(), move mind)
+            let same = t.clone()
+            if o.effort is .Some(e) {
+                if e != t.head.effort {
+                    same.think(level_for(mut mind, name, e, o.typed, mut show)?)?
+                    mind.engine.frame.effort = same.head.effort.clone()
+                }
+            }
+            return (move same, move mind)
         }
     }
     let person = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2)
     let mark = bloodbank.work.new_mark()
     let head = bloodbank.work.Head {
-        started: mark.clone(), project: k.host.site.project.clone(), model: name.clone(), effort: if o.effort.is_empty() { s.effort.clone() } else { o.effort.clone() }
+        started: mark.clone(), project: k.host.site.project.clone(), model: name.clone()
         system: bloodbank.work.prompt(place(k.host, k.clojure, person)), tools: [], window: 200000, longest: 0, thinks: false, mark
     }
     if c.provider is .Some(p) {
@@ -272,11 +313,16 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
         head.longest = f.longest
         head.thinks = f.thinks
         head.tools = k.tools()
+        mind.engine = bloodbank.work.Engine { provider: p.clone(), frame: bloodbank.models.Frame { model: c.model.clone(), system: "", tools: [] }, levels: f.levels }
     }
+    let wish = match o.effort { .Some(e) => e.clone(), _ => match old { .Some(t) => t.head.effort.clone(), _ => s.effort.clone() } }
+    head.effort = level_for(mut mind, name, wish, o.typed, mut show)?
+    let levels = mind.engine.levels
     let t = bloodbank.work.Talk.new(dir, move head)?
     let wire = match c.provider { .Some(p) => p.wire, _ => bloodbank.models.Wire.Chat }
     if old is .Some(was) { t.take_over(wire, bloodbank.work.tale(was, k.host.table, t.head.window / 4))? }
     if c.provider is .Some(p) { mind.engine = bloodbank.work.engine(t, p) }
+    mind.engine.levels = levels
     (move t, move mind)
 }
 
@@ -315,11 +361,52 @@ priv fn use_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     try {
         let s = bloodbank.settings.load(config_dir())?
         let _ = bloodbank.settings.choose(config_dir(), s, args[0])?
-        bloodbank.settings.set_model(config_dir(), args[0])?
+        bloodbank.settings.set_one(config_dir(), "model", args[0])?
         std.sys.Stdio.write_out("BloodBank uses ${args[0]} from now on.\n")?
         0
     } catch {
         bloodbank.settings.Wrong { why } => { tell(why); 2 }
         std.sys.IoError { kind, path } => { tell("$path: $kind"); 2 }
     }
+}
+
+/// `bloodbank think [LEVEL]`: how hard the user's model thinks, from now on.
+priv fn think_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.len() > 1 { tell("think how hard? Like this: bloodbank think high"); return 2 }
+    try {
+        let s = bloodbank.settings.load(config_dir())?
+        let name = model_name(Options {}, s)?
+        let c = bloodbank.settings.choose(config_dir(), s, name)?
+        let m = Mind { engine: bloodbank.work.Engine.none() }
+        match c.provider {
+            .Some(p) => m.engine = bloodbank.work.Engine { provider: p.clone(), frame: bloodbank.models.Frame { model: c.model.clone(), system: "", tools: [] } }
+            _ => m.program = .Some(program_of(c.service, false)?)
+        }
+        let l = provide { bloodbank.gate.Nobody } { levels_now(mut m, name) }
+        if args.len() == 0 { std.sys.Stdio.write_out("${levels_shown(name, l, s.effort)}\n")?; return 0 }
+        let want = level_word(args[0])
+        if !want.is_empty() && !l.has(want) { fail bloodbank.settings.Wrong { why: "$name has no thinking level $want. It has ${l.line()}" } }
+        bloodbank.settings.set_one(config_dir(), "effort", want)?
+        std.sys.Stdio.write_out(if want.is_empty() { "From now on, the model decides itself how hard it thinks.\n" } else { "BloodBank thinks with the level $want from now on.\n" })?
+        0
+    } catch {
+        bloodbank.settings.Wrong { why } => { tell(why); 2 }
+        std.sys.IoError { kind, path } => { tell("$path: $kind"); 2 }
+    }
+}
+
+/// All levels under each other, with a mark at the one that is on.
+priv fn levels_shown(name: str, l: bloodbank.models.Levels, now: str) -> str {
+    if l.names.len() == 0 { return "$name has no thinking levels." }
+    let rows: Vec<str> = ["How hard $name thinks:", "${if now.is_empty() { "✓" } else { " " }} default   ${if l.usual.is_empty() { "as the model likes" } else { "as the model likes: ${l.usual}" }}"]
+    let there = now.is_empty()
+    for n in l.names {
+        if n == now { there = true }
+        let wide = n.clone()
+        while wide.len() < 9 { wide.push(" ") }
+        rows.push("${if n == now { "✓" } else { " " }} $wide ${bloodbank.models.level_about(n)}")
+    }
+    if !there { rows.push("✓ $now") }
+    if !l.known { rows.push("The service does not say which of them this model has. If it refuses one, the nearest is taken.") }
+    std.text.join(rows, "\n")
 }

@@ -1,0 +1,42 @@
+namespace bloodbank.models
+
+priv fn read(text: str) -> Option<Levels> { try { let d = std.json.Doc.parse(text)?; levels_in(d.root()) } catch { std.json.Bad { .. } => .None } }
+
+test "levels as the services tell them" {
+    // Anthropic
+    let a = read(r#"{"id":"x","capabilities":{"effort":{"supported":true,"low":{"supported":true},"high":{"supported":true},"xhigh":{"supported":false},"max":{"supported":true}}}}"#)
+    assert a == .Some(Levels { names: ["low", "high", "max"] })
+    assert read(r#"{"capabilities":{"effort":{"supported":false}}}"#) == .Some(Levels { names: [] })
+    // OpenRouter
+    let o = read(r#"{"reasoning":{"supported_efforts":["high","medium","low","minimal"],"default_effort":"medium","mandatory":false}}"#)
+    assert o == .Some(Levels { names: ["minimal", "low", "medium", "high"], usual: "medium" })
+    assert read(r#"{"reasoning":{"supported_efforts":null,"mandatory":true}}"#) == .Some(Levels { names: ["low", "medium", "high", "xhigh", "max"], known: false })
+    assert read(r#"{"supported_parameters":["tools","temperature"]}"#) == .Some(Levels { names: [] })
+    assert read(r#"{"supported_parameters":["tools","reasoning"]}"#) is .None
+    // NanoGPT
+    assert read(r#"{"capabilities":{"reasoning":false}}"#) == .Some(Levels { names: [] })
+    assert read(r#"{"capabilities":{"reasoning":true}}"#) is .None
+    assert read(r#"{"id":"x"}"#) is .None
+}
+
+test "the nearest level" {
+    let l = Levels { names: ["none", "low", "high"] }
+    assert l.nearest("high") == "high"
+    assert l.nearest("max") == "high"
+    assert l.nearest("medium") == "low"
+    // Nobody who wants it to think a little gets one that does not think.
+    assert l.nearest("minimal") == "low"
+    assert Levels { names: ["none"] }.nearest("high") == ""
+    assert Levels { names: [] }.nearest("high") == ""
+    assert l.nearest("ultra") == ""
+    assert usual_levels(.Chat).has("ultra") && !usual_levels(.Chat).has("a b") && !l.has("ultra") && !l.has("")
+}
+
+test "a refused level" {
+    let r = levels_refused("Unsupported value: 'xhigh' is not supported with the 'some-5' model. Supported values are: 'minimal', 'low', 'medium', and 'high'.", "xhigh")
+    assert r == .Some(Levels { names: ["minimal", "low", "medium", "high"] })
+    // The word max inside max_tokens is no level.
+    assert levels_refused("reasoning effort is not supported by this model, see max_tokens", "low") == .Some(Levels { names: [] })
+    assert levels_refused("maximum context length is 9000 tokens", "high") is .None
+    assert levels_refused("Unsupported value: 'x'", "") is .None
+}

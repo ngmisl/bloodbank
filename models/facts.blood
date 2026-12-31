@@ -1,7 +1,6 @@
 namespace bloodbank.models
 
 /// What a service tells about a model.
-@derive(Copy)
 pub struct Facts {
     /// How many tokens a conversation may have.
     window: u64
@@ -10,6 +9,8 @@ pub struct Facts {
     /// Claude decides itself when to think.
     thinks: bool = false
     known: bool = false
+    /// How hard it can think, if the service was asked.
+    levels: Option<Levels> = .None
 }
 
 priv fn number_at(n: std.json.DocNode, path: [str]) -> u64 {
@@ -36,21 +37,27 @@ pub fn facts(p: Provider, model: str, given: u64) -> Facts needs { Face, std.sys
             let most = number_at(n, ["max_tokens"])
             if most > 0 { f.longest = std.num.min<u64>(most, 32000) }
             f.thinks = bool_at(n, ["capabilities", "thinking", "types", "adaptive", "supported"])
+            f.levels = .Some(levels_in(n) ?? usual_levels(p.wire))
             return f
         }
         // OpenAI tells nothing about its models, so there is no need to ask.
         if given > 0 { return f }
         if p.base.starts_with("https://api.openai.com") { f.window = 256000; return f }
-        for m in models(p)? { if m.id == model && m.window > 0 { f.window = m.window; f.known = true } }
+        f.levels = .Some(usual_levels(p.wire))
+        for m in models(p)? {
+            if m.id != model { continue }
+            if m.window > 0 { f.window = m.window; f.known = true }
+            if m.levels is .Some(l) { f.levels = .Some(l.clone()) }
+        }
     } catch { Trouble { .. } => (), std.json.Bad { .. } => () }
     f
 }
 
-priv fn bool_at(n: std.json.DocNode, path: [str]) -> bool {
+fn bool_at(n: std.json.DocNode, path: [str]) -> bool {
     if n.get(path[0]) is .Some(x) { if path.len() == 1 { x.as_bool() ?? false } else { bool_at(x, path[1..path.len()]) } } else { false }
 }
 
-pub struct Model { id: str, window: u64, about: str }
+pub struct Model { id: str, window: u64, about: str, levels: Option<Levels> = .None }
 
 /// The models of a service.
 pub fn models(p: Provider) -> Vec<Model> needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
@@ -67,7 +74,7 @@ pub fn models(p: Provider) -> Vec<Model> needs { Face, std.sys.Clock, std.sys.Pr
             let id = text_of(m, "id")
             // Google puts a folder in front, but does not want it back.
             if id.starts_with("models/") { id = id[7..id.len()].clone() }
-            if !id.is_empty() { out.push(Model { id, window: window_in(m), about: { let n = text_of(m, "display_name"); if n.is_empty() { text_of(m, "name") } else { n } } }) }
+            if !id.is_empty() { out.push(Model { id, window: window_in(m), levels: levels_in(m), about: { let n = text_of(m, "display_name"); if n.is_empty() { text_of(m, "name") } else { n } } }) }
         }
         out
     } catch { _ => fail Trouble { why: "${p.name} sent a list of models that BloodBank can't read" } }

@@ -178,6 +178,44 @@ def t_again(w):
     text = j(c.service.seen[-1][1], ensure_ascii=False)
     if "tools please" not in text or "You take over" not in text: bad.append("the tale is missing")
     return c, bad
+def t_think(w):
+    c = Case("think", w)
+    def last(): return c.service.level(c.service.seen[-1][1])
+    bad = c.run("run", "tools please").expect()
+    if last(): bad.append("a level that nobody wanted: " + last())
+    # In the middle of a conversation, and it stays.
+    bad += c.run("run", "-c", "--think", "high", "again please").expect(has=["second answer"])
+    if last() != "high": bad.append("not high but " + last())
+    bad += c.run("run", "-c", "again please").expect()
+    if last() != "high": bad.append("high was forgotten: " + last())
+    bad += c.run("run", "-c", "--effort", "default", "again please").expect()
+    if last(): bad.append("still thinks with " + last())
+    # A wrong one, typed just now, is a mistake. Nothing is asked, nothing is paid.
+    n = len(c.service.seen)
+    bad += c.run("run", "--think", "xhigh", "hello please").expect(code=2, err=["stand/big has no thinking level xhigh. It has low, medium, high, or default"])
+    bad += c.run("run", "-m", "stand/small", "--think", "low", "hello please").expect(code=2, err=["none to choose from"])
+    if len(c.service.seen) != n: bad.append("it asked the model all the same")
+    # For good.
+    bad += c.run("think").expect(has=["How hard stand/big thinks", "✓ default", "  low ", "  high "], hasnt=["xhigh", "does not say"])
+    bad += c.run("think", "ultra").expect(code=2, err=["has no thinking level ultra"])
+    bad += c.run("think", "High").expect(has=["with the level high from now on"])
+    bad += c.run("think").expect(has=["✓ high"], hasnt=["✓ default"])
+    bad += c.run("run", "hello please").expect()
+    if last() != "high": bad.append("the settings say high, it was " + last())
+    # Another model that has no such thing gets on without it.
+    bad += c.run("run", "-m", "stand/small", "hello please").expect(has=["Grüße"], err=["stand/small has no thinking level high"])
+    if last(): bad.append("a level for a model without")
+    bad += c.run("think", "default").expect()
+    s = json.load(open(c.home + "/.config/bloodbank/settings.json"))
+    if "effort" in s or s["model"] != "stand/big": bad.append("the settings: %s" % s)
+    # A service that does not tell what a model has: what it refuses is replaced, and that is not asked again.
+    bad += c.run("run", "-m", "stand/mute", "--think", "medium", "tools please").expect(has=["2 a.txt"], err=["This model has no thinking level medium. It goes on with low"])
+    if [c.service.level(b) for _, b in c.service.seen[-3:]] != ["medium", "low", "low"]: bad.append("levels: %s" % [c.service.level(b) for _, b in c.service.seen[-3:]])
+    bad += c.run("run", "-c", "again please").expect(hasnt=["thinking level"])
+    if last() != "low": bad.append("low was forgotten: " + last())
+    bad += c.run("think").expect(); json.dump(dict(s, model="stand/mute"), open(c.home + "/.config/bloodbank/settings.json", "w"))
+    bad += c.run("think").expect(has=["xhigh", "does not say which of them"])
+    return c, bad
 def t_search(w):
     c = Case("search", w)
     bad = c.run("run", "search please").expect(has=["no search service set up yet"])
