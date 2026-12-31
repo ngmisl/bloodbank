@@ -16,6 +16,7 @@ pub const HELP: str = """
     bloodbank models SERVICE [WORD]  the models of a service
     bloodbank use SERVICE/MODEL      the model for next time
 
+    bloodbank mcp [--net]            the agent's tools for any other agent, over MCP
     bloodbank cage [--net] COMMAND   run a command as the agent's commands run
     bloodbank tool NAME ARGUMENTS    run one tool of the agent
     bloodbank skills                 the skills that agents can read
@@ -144,7 +145,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     let k = try { kit(s, o.net, mut show)? } catch { std.sys.IoError { kind, path } => { if kind != .Denied { tell("$path: $kind") }; return 2 } }
     let code: u8 = try {
         let (t, e) = conversation(o, s, k, mut show)?
-        let text = bloodbank.work.turn(mut t, mut e, mut k, words, mut show)?
+        let text = speak(mut t, mut e, mut k, words, mut show)?
         show.final(text)
         show.note(sums(t))
         0
@@ -152,9 +153,76 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
         bloodbank.settings.Wrong { why } => { show.rest(); tell(why); 2 }
         bloodbank.models.Trouble { why, stopped, .. } => { show.rest(); tell(why); if stopped { 130 } else { 1 } }
         bloodbank.work.Lost { why } => { show.rest(); tell(why); 1 }
+        std.sys.IoError { kind, path } => { show.rest(); tell("$path: $kind"); 1 }
     }
     k.stop()
     code
+}
+
+/// Who answers: a service, or the program of a maker.
+struct Mind { engine: bloodbank.work.Engine, program: Option<bloodbank.work.Program> = .None }
+
+/// One message of the user and everything that follows from it.
+priv fn speak(mut t: bloodbank.work.Talk, mut m: Mind, mut k: bloodbank.work.Kit, words: str, mut show: bloodbank.screen.Screen) -> str
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.models.Trouble, bloodbank.work.Lost } {
+    match m.program {
+        .Some(p) => bloodbank.work.program_turn(mut t, p, "${store(t.head.project)}/ask-${std.sys.Process.pid()}", words, mut show)?
+        _ => bloodbank.work.turn(mut t, mut m.engine, mut k, words, mut show)?
+    }
+}
+
+/// The program of a maker, ready to run.
+priv fn program_of(name: str, searches: bool) -> bloodbank.work.Program needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { bloodbank.settings.Wrong, std.sys.IoError } {
+    let path = program(name)
+    if path.is_empty() { fail bloodbank.settings.Wrong { why: "the program $name is not installed. See: bloodbank login $name" } }
+    // A key in the environment would win over the plan, and cost extra. Who wants the key says anthropic/MODEL.
+    let plan = name == "claude" && std.sys.Env.var("ANTHROPIC_API_KEY") is .Some(_) && std.sys.Env.var("ANTHROPIC_BASE_URL") is .None
+    let env: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() {
+        if (plan && k == "ANTHROPIC_API_KEY") || k == "MCP_TOOL_TIMEOUT" || k == "BLOODBANK_ASK" { continue }
+        env.push("$k=$v")
+    }
+    // A command of the agent may take an hour.
+    env.push("MCP_TOOL_TIMEOUT=3700000")
+    let off: Vec<str> = []
+    if name == "codex" {
+        let o = try { std.sys.run_bytes(std.sys.Command { program: path.clone(), args: ["features", "list"], cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 20000000000 }, 1000000)? } catch { std.sys.IoError { kind, .. } => fail bloodbank.settings.Wrong { why: "codex does not answer: $kind" } }
+        let known: u64 = 0
+        for l in std.text.from_utf8_lossy(o.stdout).lines() {
+            let words = std.text.split_whitespace(l)
+            if words.len() > 1 { known += 1 }
+            if words.len() > 1 && bloodbank.work.CODEX_PARTS.to_vec().contains(words[0]) && !l.contains(" removed ") { off.push(words[0].clone()) }
+        }
+        // Without this list, its own tools would stay on, outside the cage.
+        if known == 0 || off.len() == 0 { fail bloodbank.settings.Wrong { why: "this version of codex does not tell which tools it has, so BloodBank can't turn them off. Update codex, or BloodBank" } }
+    }
+    bloodbank.work.Program { name: name.clone(), path, me: std.sys.Process.self_path()?, env, searches, off }
+}
+
+/// `bloodbank mcp`: the tools for another program.
+priv fn mcp_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } {
+    let net = false
+    for a in args { if a == "--net" { net = true } else { tell("mcp knows only --net"); return 2 } }
+    let above = std.sys.Env.var("BLOODBANK_ASK") ?? ""
+    try {
+        let s = bloodbank.settings.load(config_dir())?
+        let project = std.sys.Fs.resolve(".")?
+        let g = gate_for(Options { net }, s, project, false)
+        if !above.is_empty() { g.way = .Parent { dir: above.clone() } }
+        provide { bloodbank.gate.Below(above, g) } {
+            let quiet = bloodbank.screen.Screen.silent()
+            let k = kit(s, net, mut quiet)?
+            // The makers' programs search themselves if the user has nothing.
+            k.searched = !above.is_empty() && k.searches.len() == 0
+            let about = if above.is_empty() { bloodbank.work.manners(place(k.host, k.clojure, false)) } else { "" }
+            let r: Result<(), str> = try { bloodbank.work.serve(mut k, about, { a => if !above.is_empty() { bloodbank.gate.tell(above, bloodbank.gate.Did { before: a.before, after: a.after, note: a.note.clone() }) } })?; .Ok(()) } catch { mcp.Error { message, .. } => .Err(message), mcp.stdio.Error { message, .. } => .Err(message) }
+            k.stop()
+            match r { .Err(why) => { tell(why); 1 }, _ => 0 }
+        }
+    } catch {
+        bloodbank.settings.Wrong { why } => { tell(why); 2 }
+        std.sys.IoError { kind, path } => { tell("$path: $kind"); 2 }
+    }
 }
 
 /// What it took.
@@ -165,8 +233,8 @@ priv fn sums(t: bloodbank.work.Talk) -> str {
 }
 
 /// A new conversation, or the last one.
-priv fn conversation(o: Options, s: bloodbank.settings.Settings, k: bloodbank.work.Kit, mut show: bloodbank.screen.Screen) -> (bloodbank.work.Talk, bloodbank.work.Engine)
-needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.settings.Wrong, bloodbank.work.Lost } {
+priv fn conversation(o: Options, s: bloodbank.settings.Settings, k: bloodbank.work.Kit, mut show: bloodbank.screen.Screen) -> (bloodbank.work.Talk, Mind)
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.settings.Wrong, bloodbank.work.Lost, std.sys.IoError } {
     let dir = "${store(k.host.site.project)}/talks"
     let old: Option<bloodbank.work.Talk> = .None
     if o.again {
@@ -176,22 +244,34 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     }
     let name = match old { .Some(t) => if o.model.is_empty() { t.head.model.clone() } else { o.model.clone() }, _ => model_name(o, s)? }
     let c = bloodbank.settings.choose(config_dir(), s, name)?
-    let .Some(p) = c.provider else { fail bloodbank.settings.Wrong { why: "${c.service} is not built in yet" } }
+    let mind = Mind { engine: bloodbank.work.Engine.none() }
+    if c.provider is .None { mind.program = .Some(program_of(c.service, k.searches.len() == 0)?) }
     if old is .Some(t) {
         // The same service goes on with the very same words. Another one gets notes.
-        if t.head.model == name { return (t.clone(), bloodbank.work.engine(t, p)) }
+        if t.head.model == name {
+            if c.provider is .Some(p) { mind.engine = bloodbank.work.engine(t, p) }
+            return (t.clone(), move mind)
+        }
     }
-    let given = match s.services.get_view_str(c.service) { .Some(x) => x.window, _ => 0 }
-    let f = bloodbank.models.facts(p, c.model, given)
     let person = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2)
     let mark = bloodbank.work.new_mark()
-    let t = bloodbank.work.Talk.new(dir, bloodbank.work.Head {
+    let head = bloodbank.work.Head {
         started: mark.clone(), project: k.host.site.project.clone(), model: name.clone(), effort: if o.effort.is_empty() { s.effort.clone() } else { o.effort.clone() }
-        system: bloodbank.work.prompt(place(k.host, k.clojure, person)), tools: k.tools(), window: f.window, longest: f.longest, thinks: f.thinks, mark
-    })?
-    if old is .Some(was) { t.fresh_start(p.wire, bloodbank.work.tale(was, k.host.table, f.window / 4), bloodbank.work.new_mark())? }
-    let e = bloodbank.work.engine(t, p)
-    (move t, move e)
+        system: bloodbank.work.prompt(place(k.host, k.clojure, person)), tools: [], window: 200000, longest: 0, thinks: false, mark
+    }
+    if c.provider is .Some(p) {
+        let given = match s.services.get_view_str(c.service) { .Some(x) => x.window, _ => 0 }
+        let f = bloodbank.models.facts(p, c.model, given)
+        head.window = f.window
+        head.longest = f.longest
+        head.thinks = f.thinks
+        head.tools = k.tools()
+    }
+    let t = bloodbank.work.Talk.new(dir, move head)?
+    let wire = match c.provider { .Some(p) => p.wire, _ => bloodbank.models.Wire.Chat }
+    if old is .Some(was) { t.take_over(wire, bloodbank.work.tale(was, k.host.table, t.head.window / 4))? }
+    if c.provider is .Some(p) { mind.engine = bloodbank.work.engine(t, p) }
+    (move t, move mind)
 }
 
 /// `bloodbank models SERVICE [WORD]`

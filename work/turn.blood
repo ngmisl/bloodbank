@@ -9,8 +9,7 @@ pub fn Talk.fresh_start(mut t: Talk, w: bloodbank.models.Wire, note: str, stamp:
     h.mark = stamp.clone()
     h.started = stamp.clone()
     let next = Talk.new(std.path.parent(t.file) ?? ".", move h)?
-    let text = "You take over this work from another agent. Its notes:\n\n$note"
-    next.add(Line { who: "handover", text: note.clone(), items: [bloodbank.models.said(w, text)] })?
+    next.take_over(w, note)?
     next.input = t.input
     next.cached = t.cached
     next.output = t.output
@@ -19,7 +18,14 @@ pub fn Talk.fresh_start(mut t: Talk, w: bloodbank.models.Wire, note: str, stamp:
     t = move next
 }
 
+/// Starts a new conversation with what another agent wrote down.
+pub fn Talk.take_over(mut t: Talk, w: bloodbank.models.Wire, note: str) needs { std.sys.Fs } fails { Lost } {
+    t.add(Line { who: "handover", text: note.clone(), items: [bloodbank.models.said(w, "You take over this work from another agent. Its notes:\n\n$note")] })?
+}
+
 pub struct Engine { provider: bloodbank.models.Provider, frame: bloodbank.models.Frame }
+
+pub fn Engine.none() -> Engine { Engine { provider: bloodbank.models.Provider { name: "", base: "", wire: .Chat }, frame: bloodbank.models.Frame { model: "", system: "", tools: [] } } }
 
 pub fn engine(t: Talk, p: bloodbank.models.Provider) -> Engine {
     let h = t.head
@@ -30,14 +36,12 @@ pub fn engine(t: Talk, p: bloodbank.models.Provider) -> Engine {
     }
 }
 
-priv fn stamp() -> str needs { std.sys.Clock } { std.time.format_civil(std.time.at_offset(std.sys.Clock.wall(), 0), "%Y%m%d-%H%M%S") }
-
-/// A name for a new conversation. They sort by time.
-pub fn new_mark() -> str needs { std.sys.Clock, std.sys.Random } { 
+/// A name for a new conversation. They sort by time, down to a billionth of a second: one may follow right after another.
+pub fn new_mark() -> str needs { std.sys.Clock, std.sys.Random } {
     let some: Vec<u8> = std.sys.Random.bytes(16) ?? []
-    // Even without chance, no two of them have the same name: the clock counts in billionths.
-    for b in std.bytes.of_str("${std.sys.Clock.now()}") { some.push(b) }
-    "${stamp()}-${std.enc.hex_32(std.hash.blake3(some))[0..6]}"
+    let now = std.sys.Clock.wall()
+    let part = "${1000000000 + (now.ns % 1000000000).to_u64()}"
+    "${std.time.format_civil(std.time.at_offset(now, 0), "%Y%m%d-%H%M%S")}-${part[1..10]}-${std.enc.hex_32(std.hash.blake3(some))[0..6]}"
 }
 
 /// Whether the next question still fits, with room for the answer.

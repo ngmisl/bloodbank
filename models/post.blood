@@ -16,7 +16,7 @@ pub struct Trouble { why: str, stopped: bool = false, code: u64 = 0 }
 /// What came back over HTTP.
 struct Head { code: u64, wait: u64 }
 
-struct Reader {
+pub struct Reader {
     /// What came and is not read yet.
     rest: std.bytes.Bytes
     /// Up to here, it is read.
@@ -24,8 +24,10 @@ struct Reader {
     data: str = ""
 }
 
+pub fn Reader.new() -> Reader { Reader { rest: std.bytes.Bytes.new() } }
+
 /// The next line, without its end.
-priv fn Reader.line(mut r: Reader) -> Option<str> {
+pub fn Reader.line(mut r: Reader) -> Option<str> {
     let v = r.rest.view_of()
     let end = r.at
     while end < v.len() && v[end] != 10 { end += 1 }
@@ -57,7 +59,7 @@ fn once(url: str, headers: [str], file: str, seconds: u64, mut each: Stream, mut
     }
     try { std.sys.IoChild.write_all(mut c, std.bytes.of_str(set))? } catch { _ => () }
     std.sys.IoChild.close_stdin(mut c)
-    let r = Reader { rest: std.bytes.Bytes.new() }
+    let r = Reader.new()
     let head: Option<Head> = .None
     let now = Head { code: 0, wait: 0 }
     let body = ""

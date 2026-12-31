@@ -92,26 +92,50 @@ priv fn pass_on(dir: str, rule: str, what: str) -> bool needs { std.sys.Clock, s
     for i in 0u64..18000 {
         if std.sys.Fs.exists("$name.yes") ?? false { return true }
         if std.sys.Fs.exists("$name.no") ?? false { return false }
+        if !(std.sys.Fs.exists(dir) ?? false) { return false }
         std.sys.Clock.sleep(std.time.millis(100))
     }
     false
 }
 
-/// Answers the questions that a BloodBank below left in the folder.
-pub fn answer(g: Gate, dir: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+/// What a tool did, for the BloodBank above.
+@derive(std.Json)
+pub struct Did { before: u64 = 0, after: u64 = 0, note: str = "" }
+
+/// Tells the BloodBank above.
+pub fn tell(dir: str, d: Did) needs { std.sys.Clock, std.sys.Fs } {
+    let name = "$dir/${std.sys.Clock.now()}"
+    try { std.sys.write_text("$name.new", std.json.encode(d))?; std.sys.Fs.rename("$name.new", "$name.did")? } catch { _ => () }
+}
+
+/// Answers the questions that a BloodBank below left in the folder, and takes what it told.
+pub fn answer(dir: str) -> Vec<Did> needs { bloodbank.models.Face, std.sys.Fs } {
     let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    let out: Vec<Did> = []
     for e in entries {
+        let file = "$dir/${e.name}"
+        if e.name.ends_with(".did") {
+            try { out.push(std.json.decode<Did>(std.sys.Fs.read_text(file)?)?) } catch { _ => () }
+            let _ = try std.sys.Fs.remove(file)
+            continue
+        }
         if !e.name.ends_with(".ask") { continue }
-        let name = "$dir/${e.name[0..e.name.len() - 4]}"
-        let q = try { std.json.decode<Question>(std.sys.Fs.read_text("$name.ask")?)? } catch { _ => continue }
-        let yes = decide(g, q.rule, q.what)
-        try { std.sys.Fs.remove("$name.ask")?; std.sys.write_text("$name.${if yes { "yes" } else { "no" }}", "")? } catch { _ => () }
+        let q = try { std.json.decode<Question>(std.sys.Fs.read_text(file)?)? } catch { _ => continue }
+        let yes = bloodbank.models.Face.may(q.rule, q.what)
+        try { std.sys.Fs.remove(file)?; std.sys.write_text("$dir/${e.name[0..e.name.len() - 4]}.${if yes { "yes" } else { "no" }}", "")? } catch { _ => () }
     }
+    out
 }
 
 /// The user at this terminal, or whoever stands in for them.
 pub layer Here(watch: view std.sys.SignalWatcher, g: Gate): bloodbank.models.Face needs { std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
     fn stopped() -> bool { try { std.sys.Signals.try_recv(watch)? is .Some(_) } catch { _ => false } }
+    fn may(rule: str, what: str) -> bool { decide(g, rule, what) }
+}
+
+/// A BloodBank that works for another program. When the folder is gone, the one above has ended.
+pub layer Below(dir: str, g: Gate): bloodbank.models.Face needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+    fn stopped() -> bool { !dir.is_empty() && !(std.sys.Fs.exists(dir) ?? false) }
     fn may(rule: str, what: str) -> bool { decide(g, rule, what) }
 }
 

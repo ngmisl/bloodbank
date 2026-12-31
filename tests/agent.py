@@ -15,9 +15,10 @@ j = json.dumps
 
 def last_result(b, wire):
     """What the tools said last, as the service got it."""
+    def flat(x): return x if type(x) is str else "".join(y.get("text", "") for y in x)
     if wire == "completions": return [x["content"] for x in b["messages"][1:] if x["role"] == "tool"]
-    if wire == "responses": return [x["output"] for x in b["input"] if x.get("type") == "function_call_output"]
-    return [y["content"] for x in b["messages"] if type(x["content"]) is list for y in x["content"] if y["type"] == "tool_result"]
+    if wire == "responses": return [flat(x["output"]) for x in b["input"] if x.get("type") in ("function_call_output", "custom_tool_call_output")]
+    return [flat(y["content"]) for x in b["messages"] if type(x["content"]) is list for y in x["content"] if y["type"] == "tool_result"]
 
 
 def echo(b, wire): return {"text": "GOT " + " | ".join(last_result(b, wire))}
@@ -48,6 +49,7 @@ SCRIPTS = {
     "again": [{"text": "second answer"}],
     "net": [{"calls": [("shell", j({"command": "echo out", "net": True}))]}, echo],
     "secret": [{"calls": [("shell", j({"command": "env; cat .env; cat ~/.config/bloodbank/keys.json; ls -A ~"}))]}, echo],
+    "patch": [{"calls": [("exec", "const r = await tools.apply_patch('*** Begin Patch\\n*** Add File: never\\n+hi\\n*** End Patch'); text(r)")]}, echo],
     "search": [{"calls": [("search", j({"query": "blood & bank"}))]}, echo],
 }
 
@@ -182,6 +184,7 @@ def go(x):
         r = tests[name](wire)
         if r: check(name, wire, r[1], r[0])
     except Exception as e: check(name, wire, ["%s: %s" % (type(e).__name__, e)])
-with concurrent.futures.ThreadPoolExecutor(6) as pool: list(pool.map(go, [(n, w) for n in tests for w in WIRES]))
-print("%d tests, %d wrong" % (len(results), results.count(False)))
-sys.exit(results.count(False) > 0)
+if __name__ == "__main__":
+    with concurrent.futures.ThreadPoolExecutor(6) as pool: list(pool.map(go, [(n, w) for n in tests for w in WIRES]))
+    print("%d tests, %d wrong" % (len(results), results.count(False)))
+    sys.exit(results.count(False) > 0)

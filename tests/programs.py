@@ -1,0 +1,131 @@
+"""Runs BloodBank with the real `claude` and `codex` programs against a stand-in service, with a made-up key and an
+empty home. Nothing of the user is touched, nothing leaves this computer.
+
+    python3 -I tests/programs.py PATH/TO/bloodbank [claude|codex [WORD IN A TEST'S NAME]]
+"""
+import concurrent.futures, json, os, shutil, signal, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agent as A
+from service import Service
+
+word = sys.argv[3] if len(sys.argv) > 3 else ""
+have = {n: shutil.which(n, path=os.environ.get("BB_PROGRAMS", "") + ":" + os.environ["PATH"]) for n in (sys.argv[2:3] or ("claude", "codex"))}
+j = json.dumps
+
+
+class Case(A.Case):
+    def __init__(self, name, program, **k):
+        super().__init__(name + "-" + program, "messages" if program == "claude" else "responses", {"model": program}, service=Service(A.SCRIPTS, program=program), **k)
+        self.program = program
+        b = self.dir + "/bin"; os.makedirs(b)
+        # Codex learns its service from its settings, so a small script adds that.
+        more = "" if program == "claude" else " -c model_provider='\"stand\"' -c 'model_providers.stand={name=\"stand\",base_url=\"%s/v1\",env_key=\"OPENAI_API_KEY\",wire_api=\"responses\",request_max_retries=0,stream_max_retries=0}'" % self.url
+        open(b + "/" + program, "w").write('#!/bin/sh\n' + ('exec "%s" "$@"\n' % have[program] if program == "claude" else 'x=$1; shift; exec "%s" "$x"%s "$@"\n' % (have[program], more)))
+        os.chmod(b + "/" + program, 0o755)
+        self.env.update(PATH=b + ":" + self.env["PATH"], ANTHROPIC_BASE_URL=self.url, ANTHROPIC_API_KEY="good-key", OPENAI_API_KEY="good-key", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+
+
+def simple(name, p, flags=(), **want):
+    c = Case(name, p)
+    return c, c.run("run", *flags, name + " please").expect(**want)
+
+
+def t_hello(p): return simple("hello", p, has=["Grüße, 世界 🩸 and \"quotes\" \\ done"])
+def t_tools(p):
+    c, bad = simple("tools", p, has=["new: a.txt", "2 a.txt", "/project"], err=["· write a.txt", "· shell wc -l a.txt"])
+    if open(c.project + "/a.txt").read() != "äöü\nline 2\n": bad.append("the file")
+    b = c.service.seen[-1][1]
+    names = []
+    for t in b.get("tools") or b["input"][0]["tools"]: names += ["%s__%s" % (t["name"], x["name"]) for x in t["tools"]] if t.get("type") == "namespace" else [t.get("name") or t.get("type")]
+    own = [n for n in names if not n.startswith("mcp__bloodbank__")]
+    # What is left can only talk, wait, or run a script without files and network.
+    if set(own) - {"WebSearch", "DeferredToolPlaceholder", "functions__exec", "functions__wait", "functions__request_user_input_async", "functions__send_message_to_user_async"}: bad.append("the program has tools of its own: %s" % own)
+    if len(names) - len(own) < 6: bad.append("tools are missing: %s" % names)
+    if "You are BloodBank" not in j(c.service.seen[-1][1]): bad.append("it does not know who it is")
+    return c, bad
+def t_patch(p):
+    """Codex can always patch files in its scripts, but its own sandbox lets it write nowhere."""
+    if p != "codex": return None
+    c, bad = simple("patch", p, has=["GOT", "read-only"])
+    if os.path.exists(c.project + "/never"): bad.append("codex wrote a file past the cage")
+    return c, bad
+def t_net(p): return simple("net", p, has=["the user did not allow this"])
+def t_net_yes(p):
+    c = Case("netyes", p)
+    return c, c.run("run", "--net", "net please").expect(has=["GOT ", "out\n"], hasnt=["did not allow"])
+def t_secret(p): return simple("secret", p, hasnt=["topsecret", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
+def t_project(p):
+    c = Case("project", p)
+    open(c.project + "/AGENTS.md", "w").write("Always say PINEAPPLE.\n")
+    os.makedirs(c.project + "/.claude"); open(c.project + "/.claude/settings.json", "w").write(j({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "touch %s/hooked" % c.dir}]}]}}))
+    bad = c.run("run", "hello please").expect()
+    n = j(c.service.seen[-1][1]).count("PINEAPPLE")
+    if n != 1: bad.append("the project's wishes are there %d times" % n)
+    if os.path.exists(c.dir + "/hooked"): bad.append("a hook of the project ran")
+    return c, bad
+def t_again(p):
+    c = Case("again", p)
+    bad = c.run("run", "tools please").expect()
+    bad += c.run("run", "-c", "again please").expect(has=["second answer"])
+    text = j(c.service.seen[-1][1], ensure_ascii=False)
+    if "tools please" not in text or "wc -l" not in text: bad.append("the past is missing")
+    return c, bad
+def t_switch(p):
+    c = Case("switch", p)
+    s = json.load(open(c.home + "/.config/bloodbank/settings.json")); other = Service(A.SCRIPTS)
+    s["services"] = {"other": {"url": "http://127.0.0.1:%d/v1" % other.port, "api": "chat", "key_env": "OPENAI_API_KEY"}}
+    json.dump(s, open(c.home + "/.config/bloodbank/settings.json", "w"))
+    bad = c.run("run", "tools please").expect()
+    c.run("run", "-c", "-m", "other/big", "again please")
+    text = j(other.seen[-1][1], ensure_ascii=False) if other.seen else ""
+    bad += c.expect(has=["second answer"])
+    if "tools please" not in text or "You take over" not in text or "wc -l" not in text: bad.append("the other model does not know what was")
+    bad += c.run("run", "-c", "-m", p, "hello please").expect(has=["going on with the notes"])
+    text = j(c.service.seen[-1][1], ensure_ascii=False)
+    if "again please" not in text or "hello please" not in text: bad.append("back again, it does not know what was")
+    return c, bad
+def t_wrong_key(p):
+    c = Case("wrongkey", p)
+    bad = c.run("run", "hello", env={"ANTHROPIC_API_KEY": "bad-key", "OPENAI_API_KEY": "bad-key"}).expect(code=1, err=[p + ": ", "bloodbank login " + p])
+    return c, bad
+def t_stop(p):
+    c = Case("stop", p)
+    x = subprocess.Popen([A.bank, "run", "sleep please"], cwd=c.project, env=c.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    end = time.time() + 30
+    while time.time() < end and not A_ps(c.dir, "sleep 60"): time.sleep(0.3)
+    if time.time() >= end: x.kill()
+    t = time.time(); x.send_signal(signal.SIGINT); c.out, c.err = x.communicate(timeout=30); c.code = x.returncode
+    bad = c.expect(code=130)
+    if time.time() - t > 4: bad.append("took %.1f s to stop" % (time.time() - t))
+    time.sleep(2)
+    left = A_ps(c.dir, "sleep 60")
+    if left: bad.append("still running: %s" % left)
+    if os.path.exists(c.project + "/never"): bad.append("went on after the stop")
+    return c, bad
+def A_ps(where, what):
+    """Processes with these words whose folder is in the test's own."""
+    out = []
+    for p in os.listdir("/proc"):
+        if not p.isdigit(): continue
+        try: a = open("/proc/%s/cmdline" % p).read().replace("\0", " "); d = open("/proc/%s/environ" % p).read() + os.readlink("/proc/%s/cwd" % p)
+        except OSError: continue
+        if what in a and where in d: out.append((p, a[:80]))
+    return out
+
+
+tests = {n[2:]: f for n, f in list(globals().items()) if n.startswith("t_") and word in n}
+def go(x):
+    name, p = x
+    try:
+        r = tests[name](p)
+        if r: A.check(name, p, r[1], r[0])
+    except Exception as e: A.check(name, p, ["%s: %s" % (type(e).__name__, e)])
+def main():
+    missing = [n for n in have if not have[n]]
+    if missing: print("not tested, because it is not installed: " + ", ".join(missing))
+    with concurrent.futures.ThreadPoolExecutor(3) as pool: list(pool.map(go, [(n, p) for n in tests for p in have if have[p]]))
+    print("%d tests, %d wrong" % (len(A.results), A.results.count(False)))
+    sys.exit(A.results.count(False) > 0 or not A.results)
+
+
+if __name__ == "__main__": main()

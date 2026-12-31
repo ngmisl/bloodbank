@@ -1,0 +1,263 @@
+namespace bloodbank.work
+
+// Plans. Whoever pays for Claude or ChatGPT by the month may use it through the makers' own programs, `claude` and
+// `codex`. So these run here unchanged and under their own name: the user signs in with them, they talk to their
+// service, and BloodBank never sees a password or a token. Their own tools are off. What the model does, it does
+// with BloodBank's tools, in the cage.
+
+pub struct Program {
+    /// claude or codex
+    name: str
+    path: str
+    /// This BloodBank, which gives the program its tools.
+    me: str
+    env: Vec<str>
+    /// The user has no search of their own, so the maker's is on.
+    searches: bool
+    /// Parts of the program that are to be off. Which there are depends on its version.
+    off: Vec<str> = []
+}
+
+/// What `codex` has beyond talking. It is all turned off, as far as this version knows it.
+pub const CODEX_PARTS: [str; 12] = ["shell_tool", "unified_exec", "view_image", "image_generation", "goals", "apps", "plugins", "tool_suggest", "sleep_tool", "browser_use", "computer_use", "skill_mcp_dependency_install"]
+
+/// The arguments for one turn. The prompt goes in over stdin.
+pub fn arguments(p: Program, h: Head, session: str, dir: str) -> Vec<str> {
+    let at = h.model.find("/") ?? h.model.len()
+    let model = h.model[std.num.min<u64>(at + 1, h.model.len())..h.model.len()].clone()
+    if p.name == "claude" {
+        let a: Vec<str> = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--mcp-config", "$dir/mcp.json", "--system-prompt-file", "$dir/system.md",
+            "--setting-sources", "", "--disable-slash-commands", "--permission-prompts", "none", "--tools", if p.searches { "WebSearch" } else { "" }, "--allowedTools", if p.searches { "mcp__bloodbank__*,WebSearch" } else { "mcp__bloodbank__*" }]
+        if !model.is_empty() { a.push("--model"); a.push(model) }
+        if !h.effort.is_empty() { a.push("--effort"); a.push(h.effort.clone()) }
+        if !session.is_empty() { a.push("--resume"); a.push(session.clone()) }
+        return a
+    }
+    let names: Vec<str> = []
+    for e in p.env { let k = e[0..e.find("=") ?? 0].clone(); if is_name(k) { names.push(std.json.encode(k)) } }
+    let server = "{command=${std.json.encode(p.me)},args=[\"mcp\"],env={BLOODBANK_ASK=${std.json.encode(dir)}},env_vars=[${std.text.join(names, ",")}],tool_timeout_sec=3700,startup_timeout_sec=60,default_tools_approval_mode=\"approve\",required=true,omit_tools_from=[\"deferred\",\"code_mode\"]}"
+    let a: Vec<str> = ["exec", "--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "-s", "read-only", "--web-search", if p.searches { "live" } else { "disabled" },
+        "-c", "project_doc_max_bytes=0", "-c", "approval_policy=\"never\"",
+        "-c", "mcp_servers.bloodbank=$server", "-c", "developer_instructions=${std.json.encode(bloodbank.models.first_chars(h.system, 100000))}"]
+    for x in p.off { a.push("--disable"); a.push(x.clone()) }
+    if !model.is_empty() { a.push("-m"); a.push(model) }
+    if !h.effort.is_empty() { a.push("--effort"); a.push(h.effort.clone()) }
+    // A conversation that goes on keeps this by itself.
+    if session.is_empty() { a.push("--no-subagents") } else { a.push("resume"); a.push(session.clone()) }
+    a.push("-")
+    a
+}
+
+priv fn is_name(k: str) -> bool {
+    for b in std.bytes.of_str(k) { if !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_') { return false } }
+    !k.is_empty()
+}
+
+/// What a program has said so far in this turn.
+struct Heard {
+    session: str = ""
+    text: str = ""
+    /// Something went wrong, in its words.
+    trouble: str = ""
+    done: bool = false
+    /// How much of the plan is used, if it said so.
+    plan: str = ""
+    /// The service does not accept the login.
+    lost: bool = false
+    did: Vec<str> = []
+    usage: bloodbank.models.Usage = bloodbank.models.Usage {}
+}
+
+/// One message of the user, worked on by the maker's program until it has nothing more to do.
+pub fn program_turn(mut t: Talk, p: Program, dir: str, text: str, mut show: bloodbank.screen.Screen) -> str
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.models.Trouble, Lost } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        if p.name == "claude" {
+            bloodbank.settings.private_file("$dir/system.md", t.head.system)?
+            bloodbank.settings.private_file("$dir/mcp.json", "{\"mcpServers\":{\"bloodbank\":{\"command\":${std.json.encode(p.me)},\"args\":[\"mcp\"],\"env\":{\"BLOODBANK_ASK\":${std.json.encode(dir)}}}}}")?
+        }
+    } catch { std.sys.IoError { kind, path } => fail Lost { why: "$path: $kind" } }
+    defer clear(dir)
+    // It knows only what it was there for.
+    let words = text.clone()
+    if t.session.is_empty() && t.lines.len() > 0 { words = "You take over this work from another agent. Its notes:\n\n${std.text.join(t.lines.map({ l => l.text.clone() }), "\n\n")}\n\n# What the user says now\n\n$text" }
+    t.add(Line { who: "user", text: text.clone() })?
+    let h = Heard {}
+    let r: Result<(), bloodbank.models.Trouble> = try { listen(mut t, p, dir, words, mut h, mut show)?; .Ok(()) } catch { e => .Err(e) }
+    show.rest()
+    if !h.session.is_empty() && h.session != t.session {
+        t.session = h.session.clone()
+        t.add(Line { who: "session", text: h.session.clone() })?
+    }
+    if h.did.len() > 0 { t.add(Line { who: "tools", text: std.text.join(h.did, "\n") })? }
+    if !h.text.is_empty() { t.add(Line { who: "assistant", text: h.text.clone() })? }
+    t.input += h.usage.input
+    t.cached += h.usage.cached
+    t.output += h.usage.output
+    if !h.plan.is_empty() { show.note(h.plan) }
+    match r { .Err(e) => fail e, _ => () }
+    let low = h.trouble.lower()
+    if low.contains("login") || low.contains("logged in") || low.contains("401") || low.contains("api key") { h.trouble = "${h.trouble}. Sign in with: bloodbank login ${p.name}" }
+    if !h.trouble.is_empty() || !h.done { fail bloodbank.models.Trouble { why: "${p.name}: ${if h.trouble.is_empty() { "it ended without an answer" } else { h.trouble.clone() }}" } }
+    h.text
+}
+
+/// The folder for questions goes away, which also tells the BloodBank below that this is over.
+priv fn clear(dir: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(dir) }
+
+priv fn listen(mut t: Talk, p: Program, dir: str, text: str, mut h: Heard, mut show: bloodbank.screen.Screen)
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.models.Trouble } {
+    let cmd = std.sys.Command { program: p.path.clone(), args: arguments(p, t.head, t.session, dir), cwd: t.head.project.clone(), env: .Some(p.env.clone()), stdout: .Capture, stderr: .Capture, timeout_ns: 0 }
+    let c = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })? } catch {
+        std.sys.IoError { kind, .. } => fail bloodbank.models.Trouble { why: "${p.name} did not start: $kind" }
+    }
+    try { std.sys.IoChild.write_all(mut c, std.bytes.of_str(text))? } catch { _ => () }
+    std.sys.IoChild.close_stdin(mut c)
+    let r = bloodbank.models.Reader.new()
+    let quiet: u64 = 0
+    loop {
+        if bloodbank.models.Face.stopped() {
+            std.sys.IoChild.abort(move c)
+            fail bloodbank.models.Trouble { why: "stopped", stopped: true }
+        }
+        if h.lost { std.sys.IoChild.abort(move c); h.trouble = "the login is not accepted"; return }
+        for d in bloodbank.gate.answer(dir) {
+            t.before += d.before
+            t.after += d.after
+            if !d.note.is_empty() { show.note(d.note) }
+        }
+        let n = try { std.sys.IoChild.read_stdout_within(mut c, mut r.rest, 100000000)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => { quiet += 1; if quiet == 10 { show.waits() }; continue }
+            _ => 0
+        }
+        if n == 0 { break }
+        quiet = 0
+        while r.line() is .Some(l) { if l.starts_with("{") { if p.name == "claude" { hear_claude(l, mut h, mut show) } else { hear_codex(l, mut h, mut show) } } }
+    }
+    let said = std.bytes.Bytes.new()
+    while (std.sys.IoChild.read_stderr_some(mut c, mut said) ?? 0) > 0 { () }
+    let good = try { std.sys.IoChild.wait(move c)? is .Code { code: 0 } } catch { _ => false }
+    if !good && h.trouble.is_empty() {
+        let lines: Vec<str> = std.text.from_utf8_lossy(said.view_of()).trim().lines()
+        h.trouble = if lines.len() == 0 { "it ended with an error" } else { std.text.join(lines[(if lines.len() > 5 { lines.len() - 5 } else { 0 })..lines.len()].to_vec(), "\n") }
+    }
+}
+
+priv fn word(n: std.json.DocNode, key: str) -> str { match n.get(key) { .Some(v) => v.as_str() ?? "", _ => "" } }
+priv fn count(n: std.json.DocNode, key: str) -> u64 { match n.get(key) { .Some(v) => v.as_u64() ?? 0, _ => 0 } }
+
+/// Without the name of the server in front.
+priv fn short(name: str) -> str { if name.starts_with("mcp__bloodbank__") { name[16..name.len()].clone() } else { name.clone() } }
+
+/// A line of `claude -p --output-format stream-json`.
+fn hear_claude(line: str, mut h: Heard, mut show: bloodbank.screen.Screen) needs { std.sys.Stdio } {
+    try {
+        let d = std.json.Doc.parse(line)?
+        let n = d.root()
+        match word(n, "type") {
+            "system" => if word(n, "subtype") == "api_retry" {
+                // It would go on for minutes, but a login that is not accepted does not get better.
+                if count(n, "error_status") == 401 { if count(n, "attempt") > 2 { h.lost = true } } else { show.note("claude: ${word(n, "error").replace("_", " ")} ${count(n, "error_status")}. Trying again, ${count(n, "attempt")} of ${count(n, "max_retries")}") }
+            } else if word(n, "subtype") == "init" {
+                h.session = word(n, "session_id")
+                if n.get("mcp_servers") is .Some(list) {
+                    let all = list.elems()
+                    while all.next(list) is .Some(s) { if word(s, "status") == "failed" { show.note("claude could not start its tools, so it can only talk") } }
+                }
+            }
+            "stream_event" => {
+                let .Some(e) = n.get("event") else { return }
+                let .Some(x) = e.get("delta") else { return }
+                match word(x, "type") {
+                    "text_delta" => show.says(word(x, "text"))
+                    "thinking_delta" => show.thinks(word(x, "thinking"))
+                    _ => ()
+                }
+            }
+            "assistant" | "user" => {
+                let .Some(m) = n.get("message") else { return }
+                let .Some(list) = m.get("content") else { return }
+                if !list.is_array() { return }
+                let all = list.elems()
+                while all.next(list) is .Some(b) {
+                    match word(b, "type") {
+                        "tool_use" | "server_tool_use" => {
+                            let args = match b.get("input") { .Some(i) => bloodbank.models.raw(i), _ => "{}" }
+                            let name = short(word(b, "name"))
+                            h.did.push("$name ${bloodbank.models.first_chars(args, 300)}")
+                            show.starts(in_short(name, args))
+                        }
+                        "tool_result" => show.ends(if (match b.get("is_error") { .Some(v) => v.as_bool() ?? false, _ => false }) { "(failed)" } else { "" })
+                        _ => ()
+                    }
+                }
+            }
+            "rate_limit_event" => if n.get("rate_limit_info") is .Some(i) { h.plan = plan_of(i) }
+            "result" => {
+                h.done = true
+                if word(n, "subtype") != "success" || (match n.get("is_error") { .Some(v) => v.as_bool() ?? false, _ => false }) {
+                    h.trouble = word(n, "result")
+                    if h.trouble.is_empty() { h.trouble = "it stopped: ${word(n, "subtype")}" }
+                    return
+                }
+                h.text = word(n, "result")
+                if n.get("usage") is .Some(u) {
+                    let cached = count(u, "cache_read_input_tokens")
+                    h.usage = bloodbank.models.Usage { input: count(u, "input_tokens") + cached + count(u, "cache_creation_input_tokens"), cached, output: count(u, "output_tokens") }
+                }
+            }
+            _ => ()
+        }
+    } catch { _ => () }
+}
+
+/// How much of the plan is left, in a sentence. Nothing if there is no reason to say it.
+priv fn plan_of(i: std.json.DocNode) -> str {
+    let kind = match word(i, "rateLimitType") { "five_hour" => "this five-hour window", "seven_day" => "this week", "" => "your plan", other => other.replace("_", " ") }
+    let share = match i.get("utilization") { .Some(v) => v.as_f64() ?? 0.0, _ => 0.0 }
+    let ends = count(i, "resetsAt")
+    let when = if ends == 0 { "" } else { ", until ${std.time.format_civil(std.time.at_offset(std.time.Timestamp { ns: std.num.min<u64>(ends, 9000000000).to_i64() * 1000000000 }, 0), "%a %H:%M")} UTC" }
+    if word(i, "status") == "rejected" { return "Claude: the limit of $kind is reached$when" }
+    if share <= 0.0 { return "" }
+    let whole = if share <= 1.0 { share * 100.0 } else { share }
+    "Claude: ${whole.to_u64()} % of $kind is used$when"
+}
+
+/// A line of `codex exec --json`.
+fn hear_codex(line: str, mut h: Heard, mut show: bloodbank.screen.Screen) needs { std.sys.Stdio } {
+    try {
+        let d = std.json.Doc.parse(line)?
+        let n = d.root()
+        match word(n, "type") {
+            "thread.started" => h.session = word(n, "thread_id")
+            "turn.completed" => {
+                h.done = true
+                h.trouble = ""
+                if n.get("usage") is .Some(u) { h.usage = bloodbank.models.Usage { input: count(u, "input_tokens"), cached: count(u, "cached_input_tokens"), output: count(u, "output_tokens") } }
+            }
+            "turn.failed" => { h.trouble = bloodbank.models.complaint(line); h.done = false }
+            // It says this while it tries again, and then goes on or fails.
+            "error" => show.note("codex: ${word(n, "message")}")
+            "item.started" | "item.completed" => {
+                let .Some(i) = n.get("item") else { return }
+                let done = word(n, "type") == "item.completed"
+                match word(i, "type") {
+                    "agent_message" => if done { h.text = word(i, "text"); show.rest(); show.says(h.text); show.rest() }
+                    "reasoning" => if done { show.thinks(word(i, "text")); show.rest() }
+                    "mcp_tool_call" => {
+                        if !done {
+                            let args = match i.get("arguments") { .Some(x) => bloodbank.models.raw(x), _ => "{}" }
+                            h.did.push("${word(i, "tool")} ${bloodbank.models.first_chars(args, 300)}")
+                            show.starts(in_short(word(i, "tool"), args))
+                        } else { show.ends(if word(i, "status") == "failed" { "(failed)" } else { "" }) }
+                    }
+                    "web_search" => if done { h.did.push("searched for ${word(i, "query")}"); show.note("· search ${word(i, "query")}") }
+                    "error" => if word(i, "severity") != "warning" { show.note("codex: ${word(i, "message")}") }
+                    _ => ()
+                }
+            }
+            _ => ()
+        }
+    } catch { _ => () }
+}

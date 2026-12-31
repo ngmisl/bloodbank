@@ -6,12 +6,12 @@ answers followed it. A script is a list of turns; a turn is a dict:
     text, thought, calls=[(name, arguments as text)], end="length|pause|refusal", status=(code, body, headers),
     breaks=True (the connection ends in the middle), slow=seconds between pieces, used=tokens to report
 """
-import http.server, json, sys, threading, time, traceback
+import http.server, json, threading, time, traceback
 
 
 class Service:
-    def __init__(self, scripts, key="good-key"):
-        self.scripts, self.key = scripts, key
+    def __init__(self, scripts, key="good-key", program=""):
+        self.scripts, self.key, self.program = scripts, key, program
         self.wrong, self.seen, self.tries, self.kept = [], [], {}, {}
         self.lock = threading.Lock()
         me = self
@@ -20,13 +20,14 @@ class Service:
             protocol_version = "HTTP/1.1"
             def log_message(self, *a): pass
             def do_GET(self): me.get(self)
-            def do_POST(self): me.post(self)
+            def do_POST(self):
+                try: me.post(self)
+                except OSError: pass
+                except Exception as e: me.wrong.append(("the test itself", repr(e))); traceback.print_exc(limit=-2); me.send(self, 400, "{}")
 
         class S(http.server.ThreadingHTTPServer):
             daemon_threads = True
-            def handle_error(self, *a):
-                e = sys.exc_info()[1]
-                if not isinstance(e, OSError): me.wrong.append(("the test itself", repr(e))); traceback.print_exc()
+            def handle_error(self, *a): pass
 
         self.server = S(("127.0.0.1", 0), H)
         self.port = self.server.server_address[1]
@@ -60,8 +61,8 @@ class Service:
             q = json.loads(raw); return self.send(h, 200, json.dumps({"web": {"hits": [{"name": "Found " + q["words"], "href": "https://f.example/%d" % q["most"], "bits": ["a", "b"]}]}}) if h.headers.get("X-Token") == "search-key" else "{}")
         if not self.may(h): return
         b = json.loads(raw)
-        wire = h.path.rsplit("/", 1)[1]
-        said, answers, tell = {"completions": self.chat, "responses": self.responses, "messages": self.messages}[wire](b, h)
+        wire = h.path.split("?")[0].rsplit("/", 1)[1]
+        said, answers, tell = self.loosely(b) if self.program else {"completions": self.chat, "responses": self.responses, "messages": self.messages}[wire](b, h)
         self.seen.append((wire, b))
         if tell: self.wrong.append((said, tell)); return self.send(h, 400, json.dumps({"error": {"message": tell}}))
         name = said.split()[0] if said.split() else ""
@@ -72,8 +73,22 @@ class Service:
         turn = script[min(answers, len(script) - 1)]
         if callable(turn): turn = turn(b, wire)
         if isinstance(turn, list): turn = turn[min(n, len(turn) - 1)]
+        if self.program: turn = dict(turn, calls=[(("mcp__bloodbank__" + n if n in ("shell", "write", "fetch", "search") else n), a) for n, a in turn.get("calls", [])])
         if "status" in turn: code, body, more = turn["status"]; return self.send(h, code, json.dumps({"error": {"message": body}}), more=more)
         self.stream(h, wire, turn)
+
+    def loosely(self, b):
+        """For the makers' own programs, which know themselves what their service wants."""
+        said, n, fresh = "", 0, False
+        for x in b.get("messages") or b["input"]:
+            c = x.get("content") or ""
+            c = c if type(c) is list else [{"type": "text", "text": c}]
+            words = [y.get("text") or "" for y in c if y.get("type") in ("text", "input_text")]
+            known = [w for w in words if (w.split() or [""])[0] in self.scripts]
+            if x.get("role") == "user" and known: said, n, fresh = known[-1], 0, False
+            elif x.get("role") == "assistant" or x.get("type") in ("function_call", "custom_tool_call"): n += not fresh; fresh = True
+            elif x.get("role") == "user" or x.get("type") in ("function_call_output", "custom_tool_call_output"): fresh = False
+        return said, n, "" if said else "no script in " + json.dumps(b)[:300]
 
     # What the real ones insist on. Each gives the user's last words, how many answers came since, and a complaint.
 
@@ -200,13 +215,14 @@ def as_responses(t):
         for p in cut(t["thought"], 5): yield e("response.reasoning_summary_text.delta", delta=p)
         yield e("response.output_item.done", item={"type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": t["thought"]}], "encrypted_content": "sealed=="})
     if t.get("text"):
-        for p in cut(t["text"], 3): yield e("response.output_text.delta", delta=p)
+        yield e("response.output_item.added", output_index=0, item={"type": "message", "id": "m", "role": "assistant", "status": "in_progress", "content": []})
+        for p in cut(t["text"], 3): yield e("response.output_text.delta", item_id="m", delta=p)
         yield e("response.output_item.done", item={"type": "message", "id": "m", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": t["text"], "annotations": []}]})
     for i, (name, args) in enumerate(t.get("calls", [])):
         for p in cut(args, 4): yield e("response.function_call_arguments.delta", delta=p)
-        yield e("response.output_item.done", item={"type": "function_call", "id": "fc_%d" % i, "call_id": "call_%s_%d" % (name, i), "name": name, "arguments": args, "status": "completed"})
+        yield e("response.output_item.done", item={"type": "function_call", "id": "fc_%d" % i, "call_id": "call_%s_%d" % (name, i), "name": name.replace("mcp__bloodbank__", ""), "arguments": args, "status": "completed", **({"namespace": "mcp__bloodbank"} if name.startswith("mcp__") else {})} if name != "exec" else {"type": "custom_tool_call", "id": "ctc_%d" % i, "call_id": "call_exec_%d" % i, "namespace": "functions", "name": "exec", "input": args, "status": "completed"})
     why = {"length": "max_output_tokens", "refusal": "content_filter"}.get(t.get("end"))
-    r = {"id": "r", "usage": {"input_tokens": t.get("used", 100), "output_tokens": 10, "input_tokens_details": {"cached_tokens": 50}}}
+    r = {"id": "r", "usage": {"input_tokens": t.get("used", 100), "output_tokens": 10, "total_tokens": t.get("used", 100) + 10, "input_tokens_details": {"cached_tokens": 50}, "output_tokens_details": {"reasoning_tokens": 0}}}
     if why: r["incomplete_details"] = {"reason": why}
     yield e("response.incomplete" if why else "response.completed", response=r)
 

@@ -27,6 +27,8 @@ pub struct Talk {
     lines: Vec<Line>
     /// All items of all lines.
     items: Vec<str>
+    /// The name that a maker's program gave to its side of the conversation.
+    session: str = ""
     /// How long the conversation is: what the service counted last, and an estimate of what came after.
     used: u64 = 0
     fresh: u64 = 0
@@ -60,6 +62,7 @@ pub fn Talk.load(file: str) -> Talk needs { std.sys.Fs } fails { Lost } {
         let l = try { std.json.decode<Line>(rows[i])? } catch { _ => break }
         for x in l.items { t.items.push(x.clone()) }
         if l.used > 0 { t.used = l.used }
+        if l.who == "session" { t.session = l.text.clone() }
         t.lines.push(move l)
     }
     t
@@ -98,7 +101,7 @@ pub fn tale(t: Talk, table: bloodbank.tokens.Table, max: u64) -> str {
     while i > 0 {
         i -= 1
         let l = t.lines[i]
-        if l.text.trim().is_empty() { continue }
+        if l.who == "session" || l.text.trim().is_empty() { continue }
         let row = "${l.who}: ${bloodbank.models.first_chars(l.text, if l.who == "tools" { 600 } else { 3000 })}"
         let n = bloodbank.tokens.count(table, row) + 1
         if n > left { break }
