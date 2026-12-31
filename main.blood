@@ -21,7 +21,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
             "login" => login_command(args[1..args.len()])
             "logout" => logout_command(args[1..args.len()])
             "help" | "--help" | "-h" => { let _ = try std.sys.Stdio.write_out(HELP); 0 }
-            _ => { std.sys.Stdio.eprintln("bloodbank: there is no command $what\n\n$HELP"); 2 }
+            _ => if what.is_empty() || what.starts_with("-") { chat_command(args) } else { std.sys.Stdio.eprintln("bloodbank: there is no command $what\n\n$HELP"); 2 }
         }
     }
 }

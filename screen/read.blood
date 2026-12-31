@@ -1,0 +1,91 @@
+namespace bloodbank.screen
+
+@derive(Eq)
+pub enum Said {
+    Text { text: str }
+    /// Ctrl-C on an empty line.
+    Stop
+    /// Ctrl-D, or the terminal is gone.
+    Bye
+}
+
+/// How far down the cursor stands from the first row that was drawn.
+struct Drawn { row: u64 = 0 }
+
+priv fn out(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
+
+priv fn size() -> (u64, u64) needs { std.sys.Tty } {
+    let fd: std.os.Fd = std.os.from_raw(1i32)
+    let r: (u64, u64) = try { let w = std.sys.Tty.winsize(fd)?; (w.cols.to_u64(), w.rows.to_u64()) } catch { _ => (80, 24) }
+    let _ = std.os.into_raw(move fd)
+    (if r.0 < 10 { 80 } else { r.0 }, if r.1 < 3 { 24 } else { r.1 })
+}
+
+/// Draws the text again, where it stood. In raw mode, a line ends with both characters.
+priv fn draw(mut d: Drawn, l: Line, last: bool, colour: bool) needs { std.sys.Stdio, std.sys.Tty } {
+    let (width, height) = size()
+    let a = laid(l.text, if last { l.text.len() } else { l.at }, width)
+    // More than the terminal shows can't be drawn again. Then only the part around the cursor is seen.
+    let room = height - 1
+    let from = if last || a.rows.len() <= room { 0 } else if a.row < room { 0 } else { a.row + 1 - room }
+    let to = if last { a.rows.len() } else { std.num.min(a.rows.len(), from + room) }
+    let s = "\r"
+    if d.row > 0 { s.push("\u{1b}[${d.row}A") }
+    s.push("\u{1b}[J")
+    for i in from..to {
+        if i > from { s.push("\r\n") }
+        s.push(if i > 0 { "  " } else if colour { "\u{1b}[31;1m›\u{1b}[0m " } else { "› " })
+        s.push(a.rows[i])
+    }
+    if last { s.push("\r\n") } else {
+        if to - 1 > a.row { s.push("\u{1b}[${to - 1 - a.row}A") }
+        s.push("\r\u{1b}[${a.column + 2}C")
+    }
+    d.row = if last { 0 } else { a.row - from }
+    out(s)
+}
+
+/// Lets the user write one message.
+pub fn read_line(move old: Vec<str>, colour: bool) -> Said needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } {
+    let fd: std.os.Fd = std.os.from_raw(0i32)
+    let mode = try { std.sys.Tty.raw_mode(fd)? } catch { _ => { let _ = std.os.into_raw(move fd); return .Bye } }
+    // Pasted text comes marked, so that its line ends do not send it.
+    out("\u{1b}[?2004h")
+    let l = Line.new(move old)
+    let d = Drawn {}
+    draw(mut d, l, false, colour)
+    let b = std.bytes.Bytes.new()
+    let came = std.sys.Clock.now()
+    let said: Said = .Bye
+    let done = false
+    while !done {
+        let more = std.bytes.Bytes.new()
+        let n = try { std.sys.Stdio.read_in_max(mut more, 65536)? } catch { _ => 0 }
+        if n == 0 { break }
+        let now = std.sys.Clock.now()
+        // An escape that stood alone was the key itself, not the start of another one.
+        if b.len() == 1 && b.view_of()[0] == 27 && now - came > 50000000 { b.consume(1) }
+        came = now
+        b.push_bytes(more.view_of())
+        while key_of(b.view_of()) is .Some((k, took)) {
+            b.consume(took)
+            match l.press(k) {
+                .Go => ()
+                .Send => { said = .Text { text: l.text.trim().clone() }; done = true; break }
+                .Stop => {
+                    if l.text.is_empty() { said = .Stop; done = true; break }
+                    l.text = ""
+                    l.at = 0
+                }
+                .Bye => { said = .Bye; done = true; break }
+                .Clear => { out("\u{1b}[H\u{1b}[2J"); d.row = 0 }
+            }
+        }
+        if !done { draw(mut d, l, false, colour) }
+    }
+    draw(mut d, l, true, colour)
+    out("\u{1b}[?2004l")
+    let _ = try std.sys.Tty.restore(fd, mode)
+    let _ = std.os.into_raw(move fd)
+    said
+}

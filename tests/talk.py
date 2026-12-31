@@ -1,0 +1,137 @@
+"""Talks with BloodBank at a terminal, as a person would, against the stand-in service.
+
+    python3 -I tests/talk.py BLOODBANK [WORD IN A TEST'S NAME]
+"""
+import fcntl, os, pty, re, select, signal, struct, sys, termios, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agent as A
+
+word = sys.argv[2] if len(sys.argv) > 2 else ""
+
+
+class Terminal:
+    def __init__(self, case, *args, env=None, width=80, height=24):
+        self.case, self.seen = case, b""
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
+            os.chdir(case.project)
+            try: os.execve(A.bank, [A.bank, *args], dict(case.env, TERM="xterm", **(env or {})))
+            finally: os._exit(99)
+
+    def read(self, seconds):
+        if select.select([self.fd], [], [], seconds)[0]:
+            try: b = os.read(self.fd, 65536)
+            except OSError: return False
+            self.seen += b; return bool(b)
+        return True
+
+    def wait(self, text, seconds=12):
+        """Until this text comes, counted from the last time something was typed."""
+        end = time.time() + seconds
+        while time.time() < end:
+            if text in self.text(): return True
+            if not self.read(0.1): break
+        raise AssertionError("never came: %r. The end of what came:\n%s" % (text, self.text()[-1500:]))
+
+    def ready(self, seconds=12):
+        """Until the line to write in is there and empty."""
+        end = time.time() + seconds
+        while time.time() < end:
+            if self.text().endswith("› "): return
+            if not self.read(0.05): break
+        raise AssertionError("it never waited for the user again. The end of what came:\n" + self.text()[-1500:])
+
+    def text(self): return re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", self.seen.decode("utf-8", "replace")).replace("\r", "")
+    def type(self, text): self.seen = b""; os.write(self.fd, text.encode())
+    def say(self, text): self.type(text); self.read(0.2); os.write(self.fd, b"\r")
+
+    def end(self, seconds=8):
+        end = time.time() + seconds
+        while time.time() < end:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid: return os.waitstatus_to_exitcode(status)
+            self.read(0.05)
+        os.kill(self.pid, signal.SIGKILL); os.waitpid(self.pid, 0)
+        raise AssertionError("it did not end. The end of what came:\n" + self.text()[-1500:])
+
+
+def users(case): return [x["content"] for x in case.service.seen[-1][1]["messages"] if x["role"] == "user"]
+
+def t_talk():
+    c = A.Case("talk", "chat"); t = Terminal(c)
+    t.wait("BloodBank with stand/big"); t.ready()
+    t.say("hello please"); t.wait("Grüße"); t.wait("tokens in"); t.ready()
+    t.say("tools please"); t.wait("write a.txt"); t.wait("2 a.txt"); t.ready()
+    assert users(c)[:2] == ["hello please", "tools please"], users(c)
+    t.type("\x04"); assert t.end() == 0
+    t = Terminal(c, "-c"); t.wait("Going on where you stopped"); t.ready()
+    # What was said before comes back with the arrow.
+    t.type("\x1b[A\x1b[A"); t.wait("hello please"); t.type("\r"); t.wait("Grüße"); t.ready()
+    assert users(c) == ["hello please", "tools please", "hello please"], users(c)
+    t.say("/quit"); assert t.end() == 0
+
+def t_edit():
+    c = A.Case("edit", "chat"); t = Terminal(c, width=20); t.ready()
+    t.type("hexlo\x1b[D\x1b[D\x7fl\x1b[F pleese\x7f\x7f\x7fase"); t.read(0.3)
+    t.type("\x1b[200~\npasted\r\nlines \x1b[31m\x1b[201~"); t.read(0.3)
+    t.type("\r"); t.wait("Grüße"); t.ready()
+    assert users(c) == ["hello please\npasted\nlines [31m"], users(c)
+    # A long line wraps, and nothing of it is drawn twice at the end.
+    t.type("hello " + "word " * 12); t.read(0.3); t.read(0.3)
+    t.type("\x03"); t.read(0.3); t.type("\x03"); t.wait("Ctrl-C again leaves"); t.ready(); t.type("\x03")
+    assert t.end() == 0
+
+def t_ask():
+    c = A.Case("ask", "chat"); t = Terminal(c); t.ready()
+    t.say("net please"); t.wait("n no > "); assert "May it" in t.text(), t.text()
+    time.sleep(0.4); t.type("n"); t.wait("the user did not allow this"); t.ready()
+    t.say("net please"); t.wait("n no > "); time.sleep(0.4); t.type("a"); t.wait("out\n"); t.ready()
+    # Always means always here, but not for everything.
+    t.say("net please"); t.wait("out\n"); assert "May it" not in t.text(); t.ready()
+    t.type("\x04"); assert t.end() == 0
+
+def t_early():
+    """A y that was typed before the question came is no yes."""
+    c = A.Case("early", "chat"); t = Terminal(c); t.ready()
+    t.type("net please\ry"); t.wait("n no > "); t.read(0.6); assert "GOT" not in t.text(), t.text()
+    time.sleep(0.3); t.type("n"); t.wait("the user did not allow this"); t.ready(); t.type("\x04"); assert t.end() == 0
+
+def t_stop():
+    c = A.Case("talkstop", "chat"); t = Terminal(c); t.ready()
+    t.say("sleep please"); t.wait("shell"); time.sleep(0.5); t.type("\x03"); t.wait("Stopped"); t.ready()
+    t.say("hello please"); t.wait("Grüße"); t.ready()
+    assert not os.path.exists(c.project + "/never"), "went on after the stop"
+    t.say("sleep please"); t.wait("shell"); time.sleep(0.3); os.kill(t.pid, signal.SIGTERM); assert t.end() == 143
+
+def t_commands():
+    c = A.Case("commands", "chat"); t = Terminal(c); t.ready()
+    t.say("/help"); t.wait("/model [NAME]"); t.say("/nothing"); t.wait("There is no /nothing")
+    t.say("/model"); t.wait("Now it is stand/big"); t.say("/model nowhere/x"); t.wait("nowhere"); t.ready()
+    t.say("hello please"); t.wait("Grüße"); t.ready()
+    t.say("/model stand/small"); t.wait("Now with stand/small"); t.ready()
+    t.say("hello please"); t.wait("Grüße"); t.ready()
+    b = c.service.seen[-1][1]; assert b["model"] == "small" and "You take over" in str(users(c)[0]), users(c)
+    t.say("/new"); t.wait("A new conversation"); t.ready(); t.say("hello please"); t.wait("Grüße"); t.ready()
+    assert users(c) == ["hello please"], users(c)
+    t.say("/net"); t.wait("internet now"); t.say("net please"); t.wait("out\n"); assert "May it" not in t.text(); t.ready()
+    t.type("\x04"); assert t.end() == 0
+
+def t_trouble():
+    c = A.Case("trouble", "chat", env={"STAND_KEY": "bad"}); t = Terminal(c); t.wait("BloodBank with"); t.ready()
+    t.say("hello please"); t.wait("Incorrect API key"); t.ready(); t.type("\x04"); assert t.end() == 0
+
+
+def main():
+    bad = 0; tests = [(k[2:], v) for k, v in globals().items() if k.startswith("t_") and word in k]
+    from concurrent.futures import ThreadPoolExecutor
+    def one(x):
+        try: x[1](); return None
+        except Exception as e: return "WRONG %s: %s" % (x[0], e if isinstance(e, AssertionError) and str(e) else repr(e) + " line %d" % e.__traceback__.tb_next.tb_lineno)
+    # One after another where a fork is involved would be slow, and a fork from threads is only followed by exec here.
+    with ThreadPoolExecutor(4) as p:
+        for r in p.map(one, tests):
+            if r: bad += 1; print(r)
+    print("%d tests, %d wrong" % (len(tests), bad)); sys.stdout.flush(); os._exit(1 if bad else 0)
+
+if __name__ == "__main__": main()

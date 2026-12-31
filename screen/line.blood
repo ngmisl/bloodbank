@@ -1,0 +1,250 @@
+namespace bloodbank.screen
+
+// The line in which the user writes: keys come in as bytes, a text with a cursor comes out. Nothing here touches the terminal.
+
+@derive(Eq, std.Show)
+pub enum Key {
+    /// Typed, or pasted in one piece.
+    Text { text: str }
+    Enter
+    NewLine
+    Back
+    Delete
+    Left
+    Right
+    WordLeft
+    WordRight
+    Up
+    Down
+    Home
+    End
+    /// Away with the rest, the start, or the word before the cursor.
+    CutEnd
+    CutStart
+    CutWord
+    Clear
+    Stop
+    Bye
+    Nothing
+}
+
+const PASTE_ENDS: str = "\u{1b}[201~"
+
+/// The first key in what came in, and how many bytes it took. Nothing if the rest of it is still to come.
+pub fn key_of(b: [u8]) -> Option<(Key, u64)> {
+    if b.len() == 0 { return .None }
+    let c = b[0]
+    if c == 27 { return escape(b) }
+    let k: Key = match c {
+        13 => .Enter
+        10 => .NewLine
+        127 | 8 => .Back
+        1 => .Home
+        5 => .End
+        2 => .Left
+        6 => .Right
+        14 => .Down
+        16 => .Up
+        3 => .Stop
+        4 => .Bye
+        11 => .CutEnd
+        12 => .Clear
+        21 => .CutStart
+        23 => .CutWord
+        9 => .Text { text: "\t" }
+        _ => .Nothing
+    }
+    if c < 32 || c == 127 { return .Some((move k, 1)) }
+    // Everything up to the next key that is no text.
+    let n: u64 = 0
+    while n < b.len() && b[n] >= 32 && b[n] != 127 { n += 1 }
+    // A character may have come in only half.
+    let whole = n
+    if n == b.len() {
+        let from = n
+        while from > 0 && n - from < 3 && b[from - 1] >= 0x80 && b[from - 1] < 0xC0 { from -= 1 }
+        if from > 0 && b[from - 1] >= 0xC0 {
+            let need: u64 = if b[from - 1] >= 0xF0 { 4 } else if b[from - 1] >= 0xE0 { 3 } else { 2 }
+            if n - (from - 1) < need { whole = from - 1 }
+        }
+    }
+    if whole == 0 { return .None }
+    .Some((.Text { text: plain(std.text.from_utf8_lossy(b[0..whole])) }, whole))
+}
+
+priv fn escape(b: [u8]) -> Option<(Key, u64)> {
+    if b.len() == 1 { return .None }
+    let c = b[1]
+    if c == 13 || c == 10 { return .Some((.NewLine, 2)) }
+    if c == 98 { return .Some((.WordLeft, 2)) }
+    if c == 102 { return .Some((.WordRight, 2)) }
+    if c == 127 { return .Some((.CutWord, 2)) }
+    if c == 79 { return if b.len() < 3 { .None } else { .Some((arrow(b[2], false), 3)) } }
+    if c != 91 { return .Some((.Nothing, 2)) }
+    // ESC [ numbers letter
+    let n: u64 = 2
+    while n < b.len() && (b[n] < 64 || b[n] > 126) { n += 1 }
+    if n >= b.len() { return if b.len() > 64 { .Some((.Nothing, b.len())) } else { .None } }
+    let words = std.text.from_utf8_lossy(b[2..n])
+    if b[n] == 126 {
+        if words == "200" {
+            let ends = std.bytes.of_str(PASTE_ENDS)
+            let .Some(m) = place_of(b, ends, n + 1) else { return .None }
+            let text = plain(std.text.from_utf8_lossy(b[n + 1..m]).replace("\r\n", "\n").replace("\r", "\n"))
+            return .Some((.Text { text }, m + ends.len()))
+        }
+        let k: Key = match words { "1" | "7" => .Home, "4" | "8" => .End, "3" => .Delete, _ => .Nothing }
+        return .Some((move k, n + 1))
+    }
+    .Some((arrow(b[n], words.ends_with(";5") || words.ends_with(";3")), n + 1))
+}
+
+priv fn arrow(c: u8, word: bool) -> Key { match c { 65 => .Up, 66 => .Down, 67 => if word { .WordRight } else { .Right }, 68 => if word { .WordLeft } else { .Left }, 72 => .Home, 70 => .End, _ => .Nothing } }
+
+priv fn place_of(b: [u8], what: [u8], from: u64) -> Option<u64> {
+    let i = from
+    while i + what.len() <= b.len() {
+        let same = true
+        for j in 0u64..what.len() { if b[i + j] != what[j] { same = false; break } }
+        if same { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+pub struct Line {
+    pub text: str = ""
+    /// Where the cursor is, in bytes.
+    pub at: u64 = 0
+    /// What was said before, the latest last.
+    old: Vec<str> = []
+    /// Which of them is shown. As many as there are: the new one.
+    shown: u64 = 0
+    draft: str = ""
+}
+
+@derive(Copy, Eq, std.Show)
+pub enum Act { Go, Send, Stop, Bye, Clear }
+
+pub fn Line.new(move old: Vec<str>) -> Line { let n = old.len(); Line { old: move old, shown: n } }
+
+priv fn Line.put(mut l: Line, text: str) { l.text = "${l.text[0..l.at]}$text${l.text[l.at..l.text.len()]}"; l.at += text.len() }
+priv fn Line.cut(mut l: Line, from: u64, to: u64) { l.text = "${l.text[0..from]}${l.text[to..l.text.len()]}"; l.at = from }
+priv fn Line.show(mut l: Line, i: u64) {
+    if l.shown == l.old.len() { l.draft = l.text.clone() }
+    l.shown = i
+    l.text = if i == l.old.len() { l.draft.clone() } else { l.old[i].clone() }
+    l.at = l.text.len()
+}
+
+/// The start of the line in which the cursor is, and its end.
+priv fn Line.row(l: Line) -> (u64, u64) {
+    let b = std.bytes.of_str(l.text)
+    let from = l.at
+    while from > 0 && b[from - 1] != 10 { from -= 1 }
+    let to = l.at
+    while to < b.len() && b[to] != 10 { to += 1 }
+    (from, to)
+}
+
+priv fn Line.word_before(l: Line) -> u64 {
+    let b = std.bytes.of_str(l.text)
+    let i = l.at
+    while i > 0 && b[i - 1] <= 32 { i -= 1 }
+    while i > 0 && b[i - 1] > 32 { i -= 1 }
+    i
+}
+
+/// Up and down go through the lines of the text first, then through what was said before.
+priv fn Line.move_row(mut l: Line, up: bool) -> bool {
+    let (from, to) = l.row()
+    if up && from == 0 { return false }
+    if !up && to == l.text.len() { return false }
+    let column = std.text.grapheme_count(l.text[from..l.at])
+    l.at = if up { from - 1 } else { to + 1 }
+    let (start, end) = l.row()
+    l.at = start
+    let n: u64 = 0
+    while n < column && l.at < end { l.at = std.text.next_grapheme(l.text, l.at); n += 1 }
+    true
+}
+
+/// What a key does to the text.
+pub fn Line.press(mut l: Line, k: Key) -> Act {
+    match k {
+        .Text { text } => l.put(text)
+        .Enter => {
+            // A backslash before it: the user wants another line, as in a shell.
+            if l.at > 0 && l.text[0..l.at].ends_with("\\") { l.cut(l.at - 1, l.at); l.put("\n"); return .Go }
+            return if l.text.trim().is_empty() { .Go } else { .Send }
+        }
+        .NewLine => l.put("\n")
+        .Back => if l.at > 0 { l.cut(std.text.prev_grapheme(l.text, l.at), l.at) }
+        .Delete => if l.at < l.text.len() { l.cut(l.at, std.text.next_grapheme(l.text, l.at)) }
+        .Left => if l.at > 0 { l.at = std.text.prev_grapheme(l.text, l.at) }
+        .Right => if l.at < l.text.len() { l.at = std.text.next_grapheme(l.text, l.at) }
+        .WordLeft => l.at = l.word_before()
+        .WordRight => {
+            let b = std.bytes.of_str(l.text)
+            let i = l.at
+            while i < b.len() && b[i] <= 32 { i += 1 }
+            while i < b.len() && b[i] > 32 { i += 1 }
+            l.at = i
+        }
+        .Up => if !l.move_row(true) && l.shown > 0 { let i = l.shown - 1; l.show(i) }
+        .Down => if !l.move_row(false) && l.shown < l.old.len() { let i = l.shown + 1; l.show(i) }
+        .Home => { let (from, _) = l.row(); l.at = from }
+        .End => { let (_, to) = l.row(); l.at = to }
+        .CutEnd => { let (_, to) = l.row(); let from = l.at; l.cut(from, to) }
+        .CutStart => { let (from, _) = l.row(); let to = l.at; l.cut(from, to) }
+        .CutWord => { let from = l.word_before(); let to = l.at; l.cut(from, to) }
+        .Clear => return .Clear
+        .Stop => return .Stop
+        .Bye => if l.text.is_empty() { return .Bye } else if l.at < l.text.len() { l.cut(l.at, std.text.next_grapheme(l.text, l.at)) }
+        .Nothing => ()
+    }
+    .Go
+}
+
+pub struct Laid {
+    pub rows: Vec<str>
+    /// Where the cursor stands: which of the rows, and how far right.
+    pub row: u64
+    pub column: u64
+}
+
+/// The text in rows that fit a terminal of this width. Every row starts two columns in.
+pub fn laid(text: str, at: u64, width: u64) -> Laid {
+    let room = std.num.max(width, 10) - 2
+    let out = Laid { rows: [], row: 0, column: 0 }
+    let line = ""
+    let used: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let to = std.text.next_grapheme(text, i)
+        let g = text[i..to].clone()
+        if g == "\n" {
+            if i == at { out.row = out.rows.len(); out.column = used }
+            out.rows.push(line)
+            line = ""
+            used = 0
+            i = to
+            continue
+        }
+        if g == "\t" { g = "  " }
+        let w = if g == "  " { 2 } else { std.text.grapheme_width(g) }
+        if used + w > room { out.rows.push(line); line = ""; used = 0 }
+        if i == at { out.row = out.rows.len(); out.column = used }
+        line.push(g)
+        used += w
+        i = to
+    }
+    if at >= text.len() {
+        // At the very edge, the cursor belongs into the next row.
+        if used == room { out.rows.push(line); line = ""; used = 0 }
+        out.row = out.rows.len()
+        out.column = used
+    }
+    out.rows.push(line)
+    out
+}

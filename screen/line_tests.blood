@@ -1,0 +1,84 @@
+namespace bloodbank.screen
+
+priv fn all(text: str) -> Vec<Key> {
+    let b = std.bytes.of_str(text)
+    let out: Vec<Key> = []
+    let i: u64 = 0
+    while i < b.len() {
+        let .Some((k, n)) = key_of(b[i..b.len()]) else { break }
+        out.push(move k)
+        i += n
+    }
+    out
+}
+
+priv fn typed(l: Line, text: str) -> Line { let x = l.clone(); for k in all(text) { let _ = x.press(k) }; x }
+
+test "keys" {
+    assert all("hi\r") == [Key.Text { text: "hi" }, .Enter]
+    assert all("\u{1b}[A\u{1b}OB\u{1b}[1;5C\u{1b}[3~\u{1b}\r\u{1b}[H") == [Key.Up, .Down, .WordRight, .Delete, .NewLine, .Home]
+    // A paste is text, also when it holds keys, and it is taken only as a whole.
+    assert all("\u{1b}[200~a\r\nb\rc\u{3}\u{1b}[31m\u{1b}[201~x") == [Key.Text { text: "a\nb\nc[31m" }, .Text { text: "x" }]
+    assert all("\u{1b}[200~half").len() == 0
+    // Focus reports and unknown keys do nothing.
+    assert all("\u{1b}[I\u{1b}[99~") == [Key.Nothing, .Nothing]
+}
+
+test "a character that came in half waits for the rest" {
+    let b = std.bytes.of_str("aé🩸")
+    let .Some((k, n)) = key_of(b[0..2]) else { assert false; return }
+    assert k == Key.Text { text: "a" } && n == 1
+    assert key_of(b[1..2]) is .None
+    assert key_of(b[3..6]) is .None
+    let .Some((whole, m)) = key_of(b[3..7]) else { assert false; return }
+    assert whole == Key.Text { text: "🩸" } && m == 4
+}
+
+test "editing" {
+    let l = typed(Line.new(["first", "second"]), "one two three")
+    assert typed(l, "\u{17}").text == "one two "
+    assert typed(l, "\u{1b}b\u{1b}b\u{b}").text == "one "
+    assert typed(l, "\u{1}X").text == "Xone two three"
+    assert typed(l, "\u{1b}[A").text == "second"
+    assert typed(l, "\u{1b}[A\u{1b}[A\u{1b}[A").text == "first"
+    assert typed(l, "\u{1b}[A\u{1b}[B").text == "one two three"
+    // One press takes away one character, however many parts it has.
+    assert typed(Line.new([]), "a👨‍👩‍👧\u{7f}").text == "a"
+    assert typed(Line.new([]), "Grüße\u{1b}[D\u{1b}[D\u{7f}").text == "Grße"
+    assert typed(Line.new([]), "a\\\rb").text == "a\nb"
+}
+
+test "up and down inside a text of many lines" {
+    let l = typed(Line.new(["old"]), "long line\u{1b}\rab\u{1b}\rthird")
+    assert l.text == "long line\nab\nthird"
+    let up = typed(l, "\u{1b}[A")
+    assert up.at == 12
+    assert typed(up, "\u{1b}[A").at == 2
+    assert typed(up, "\u{1b}[A\u{1b}[A").text == "old"
+}
+
+test "what the keys tell the one who asked" {
+    let l = Line.new([])
+    assert l.press(.Enter) == .Go
+    assert l.press(.Bye) == .Bye
+    assert l.press(.Text { text: "x" }) == .Go
+    assert l.press(.Bye) == .Go
+    assert l.press(.Enter) == .Send
+    assert l.press(.Stop) == .Stop
+}
+
+test "rows" {
+    let a = laid("hello world", 11, 10)
+    assert a.rows == ["hello wo", "rld"]
+    assert a.row == 1 && a.column == 3
+    let b = laid("12345678", 8, 10)
+    assert b.rows == ["12345678", ""]
+    assert b.row == 1 && b.column == 0
+    // Wide characters never stand half outside.
+    let c = laid("漢字漢字漢", 15, 11)
+    assert c.rows == ["漢字漢字", "漢"]
+    assert c.row == 1 && c.column == 2
+    let d = laid("a\n\nb", 2, 20)
+    assert d.rows == ["a", "", "b"]
+    assert d.row == 1 && d.column == 0
+}

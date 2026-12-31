@@ -129,7 +129,7 @@ priv fn run_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.s
         let show = bloodbank.screen.Screen.new(if person { .Person } else { .Program }, std.sys.Stdio.is_tty(2) && std.sys.Env.var("NO_COLOR") is .None)
         let g = gate_for(o, s, project, person && std.sys.Stdio.is_tty(0))
         let watch = std.sys.Signals.open([.Int, .Term])?
-        let code = provide { bloodbank.gate.Here(watch, g) } { task(o, s, words, mut show) }
+        let code = provide { bloodbank.gate.Here(watch, std.sync.Atomic.new(0u64), g) } { task(o, s, words, mut show) }
         try { std.sys.Signals.close(move watch)? } catch { _ => () }
         code
     } catch {
@@ -144,7 +144,9 @@ priv fn task(o: Options, s: bloodbank.settings.Settings, words: str, mut show: b
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
     let k = try { kit(s, o.net, mut show)? } catch { std.sys.IoError { kind, path } => { if kind != .Denied { tell("$path: $kind") }; return 2 } }
     let code: u8 = try {
-        let (t, e) = conversation(o, s, k, mut show)?
+        let old: Option<bloodbank.work.Talk> = .None
+        if o.again { match last_talk(k.host.site.project) { .Ok(t) => old = .Some(move t), .Err(why) => fail bloodbank.settings.Wrong { why } } }
+        let (t, e) = conversation(o, s, k, move old, mut show)?
         let text = speak(mut t, mut e, mut k, words, mut show)?
         show.final(text)
         show.note(sums(t))
@@ -232,16 +234,17 @@ priv fn sums(t: bloodbank.work.Talk) -> str {
     out
 }
 
-/// A new conversation, or the last one.
-priv fn conversation(o: Options, s: bloodbank.settings.Settings, k: bloodbank.work.Kit, mut show: bloodbank.screen.Screen) -> (bloodbank.work.Talk, Mind)
+/// The last conversation in this folder.
+priv fn last_talk(project: str) -> Result<bloodbank.work.Talk, str> needs { std.sys.Env, std.sys.Fs } {
+    let all = bloodbank.work.talks("${store(project)}/talks")
+    if all.len() == 0 { return .Err("there is no conversation to go on with in this folder") }
+    try { .Ok(bloodbank.work.Talk.load(all[0])?) } catch { bloodbank.work.Lost { why } => .Err(why) }
+}
+
+/// A new conversation, or one that goes on.
+priv fn conversation(o: Options, s: bloodbank.settings.Settings, k: bloodbank.work.Kit, move old: Option<bloodbank.work.Talk>, mut show: bloodbank.screen.Screen) -> (bloodbank.work.Talk, Mind)
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.settings.Wrong, bloodbank.work.Lost, std.sys.IoError } {
     let dir = "${store(k.host.site.project)}/talks"
-    let old: Option<bloodbank.work.Talk> = .None
-    if o.again {
-        let all = bloodbank.work.talks(dir)
-        if all.len() == 0 { fail bloodbank.settings.Wrong { why: "there is no conversation to go on with in this folder" } }
-        old = .Some(bloodbank.work.Talk.load(all[0])?)
-    }
     let name = match old { .Some(t) => if o.model.is_empty() { t.head.model.clone() } else { o.model.clone() }, _ => model_name(o, s)? }
     let c = bloodbank.settings.choose(config_dir(), s, name)?
     let mind = Mind { engine: bloodbank.work.Engine.none() }

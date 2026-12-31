@@ -1,0 +1,142 @@
+namespace bloodbank
+
+// `bloodbank` without a command: a conversation at the terminal.
+
+priv const IN_CHAT: str = """
+    /new            start over. The conversation so far stays on disk
+    /model [NAME]   the model for the rest of this conversation. It gets notes on what was said
+    /net            commands and pages may use the internet from now on, until you leave
+    /quit           leave. Ctrl-D does the same
+
+    Enter sends. Alt-Enter, Ctrl-J or a backslash before Enter makes a new line. Up and down bring back
+    what you said before. Ctrl-C stops the agent.
+    """
+
+/// Why the conversation ended.
+@derive(Eq)
+enum Ended { Left, Stopped, Failed }
+
+priv fn chat_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
+    let .Some(o) = options(args) else { return 2 }
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { tell("a conversation needs a terminal. For one task: bloodbank run \"...\". All commands: bloodbank help"); return 2 }
+    try {
+        let s = bloodbank.settings.load(config_dir())?
+        let project = std.sys.Fs.resolve(".")?
+        let show = bloodbank.screen.Screen.new(.Person, std.sys.Env.var("NO_COLOR") is .None)
+        let g = gate_for(o, s, project, true)
+        let k = try { kit(s, o.net, mut show)? } catch { std.sys.IoError { kind, path } => { if kind != .Denied { tell("$path: $kind") }; return 2 } }
+        let e = chat(o, s, g, mut k, mut show)
+        k.stop()
+        match e { .Left => 0, .Stopped => 143, .Failed => 1 }
+    } catch {
+        bloodbank.settings.Wrong { why } => { tell(why); 2 }
+        std.sys.IoError { kind, path } => { tell("$path: $kind"); 2 }
+    }
+}
+
+/// What the user said here before, in the last few conversations, the latest last.
+priv fn said_before(project: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let all = bloodbank.work.talks("${store(project)}/talks")
+    let out: Vec<str> = []
+    for i in 0u64..std.num.min(all.len(), 5) {
+        let t = try { bloodbank.work.Talk.load(all[std.num.min(all.len(), 5) - 1 - i])? } catch { _ => continue }
+        for l in t.lines { if l.who == "user" && (out.len() == 0 || out[out.len() - 1] != l.text) { out.push(l.text.clone()) } }
+    }
+    out
+}
+
+/// The conversation and who answers in it, or why there is none.
+priv fn begin(o: Options, s: bloodbank.settings.Settings, k: bloodbank.work.Kit, move old: Option<bloodbank.work.Talk>, mut show: bloodbank.screen.Screen) -> Result<(bloodbank.work.Talk, Mind), str>
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    try { .Ok(conversation(o, s, k, move old, mut show)?) } catch {
+        bloodbank.settings.Wrong { why } => .Err(why)
+        bloodbank.work.Lost { why } => .Err(why)
+        std.sys.IoError { kind, path } => .Err("$path: $kind")
+    }
+}
+
+priv fn chat(o: Options, s: bloodbank.settings.Settings, g: bloodbank.gate.Gate, mut k: bloodbank.work.Kit, mut show: bloodbank.screen.Screen) -> Ended
+needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
+    let project = k.host.site.project.clone()
+    let o = o.clone()
+    let g = g.clone()
+    let past = said_before(project)
+    let ends = std.sync.Atomic.new(0u64)
+    let old: Option<bloodbank.work.Talk> = .None
+    if o.again {
+        match last_talk(project) { .Ok(t) => old = .Some(move t), .Err(why) => { tell(why); return .Failed } }
+    }
+    let first = {
+        let .Ok(watch) = (try std.sys.Signals.open([.Int, .Term, .Hup])) else { tell("the terminal does not work as it should"); return .Failed }
+        let r = provide { bloodbank.gate.Here(watch, ends, g) } { begin(o, s, k, move old, mut show) }
+        let _ = try std.sys.Signals.close(move watch)
+        r
+    }
+    let (t, m) = match move first { .Ok(x) => move x, .Err(why) => { tell(why); return .Failed } }
+    show.note("BloodBank with ${t.head.model} in $project")
+    show.note(if g.way is .Always { "Commands run in a sandbox, and every question is answered with yes." } else if o.net { "Commands run in a sandbox: they write only in this folder. They may use the internet." } else { "Commands run in a sandbox: they write only in this folder and reach the internet only if you say so." })
+    show.note(if o.again { "Going on where you stopped. /help shows what else there is." } else { "/help shows what else there is." })
+    let empty: u64 = 0
+    let next = std.text.join(o.words, " ")
+    loop {
+        let text = next.clone()
+        if text.is_empty() {
+            let _ = try std.sys.Stdio.write_out("\n")
+            match bloodbank.screen.read_line(past.clone(), show.colour) {
+                .Text { text: x } => text = x
+                .Stop => { empty += 1; if empty > 1 { return .Left }; show.note("Ctrl-C again leaves."); continue }
+                .Bye => return .Left
+            }
+        }
+        next = ""
+        empty = 0
+        if past.len() == 0 || past[past.len() - 1] != text { past.push(text.clone()) }
+        let words = std.text.split_whitespace(text)
+        let other = ""
+        if text.starts_with("/") && !words[0][1..words[0].len()].contains("/") {
+            match words[0] {
+                "/help" => { show.note(IN_CHAT.trim()); continue }
+                "/quit" | "/exit" => return .Left
+                "/net" => { g.rules.push("net"); show.note("Commands and pages may use the internet now."); continue }
+                "/new" => other = t.head.model.clone()
+                "/model" => {
+                    if words.len() != 2 { show.note("Now it is ${t.head.model}. You have:\n${std.text.join(available(s).map({ a => "  ${a.0}  ${a.1}" }), "\n")}\nThe names: bloodbank models SERVICE. Then: /model SERVICE/MODEL"); continue }
+                    if words[1] == t.head.model { show.note("It is that one already."); continue }
+                    other = words[1].clone()
+                }
+                _ => { show.note("There is no ${bloodbank.screen.plain(words[0])}. /help shows what there is."); continue }
+            }
+        }
+        let .Ok(watch) = (try std.sys.Signals.open([.Int, .Term, .Hup])) else { tell("the terminal does not work as it should"); return .Failed }
+        if !other.is_empty() {
+            o.model = other.clone()
+            // With nothing said yet, there is nothing to hand over.
+            let was: Option<bloodbank.work.Talk> = if words[0] == "/new" || t.lines.len() == 0 { .None } else { .Some(t.clone()) }
+            let r = provide { bloodbank.gate.Here(watch, ends, g) } { begin(o, s, k, move was, mut show) }
+            let _ = try std.sys.Signals.close(move watch)
+            match move r {
+                .Ok((a, b)) => { t = move a; m = move b; show.note(if words[0] == "/new" { "A new conversation." } else { "Now with $other." }) }
+                .Err(why) => show.note(why)
+            }
+            continue
+        }
+        let r = provide { bloodbank.gate.Here(watch, ends, g) } { round(mut t, mut m, mut k, text, mut show) }
+        let _ = try std.sys.Signals.close(move watch)
+        if ends.load(.Relaxed) > 0 { return .Stopped }
+        if !r { return .Failed }
+    }
+}
+
+/// One message and what follows. False: it can't go on.
+priv fn round(mut t: bloodbank.work.Talk, mut m: Mind, mut k: bloodbank.work.Kit, text: str, mut show: bloodbank.screen.Screen) -> bool
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    t.input = 0
+    t.cached = 0
+    t.output = 0
+    t.before = 0
+    t.after = 0
+    try { let _ = speak(mut t, mut m, mut k, text, mut show)?; show.rest(); show.note(sums(t)); true } catch {
+        bloodbank.models.Trouble { why, stopped, .. } => { show.rest(); show.note(if stopped { "Stopped. Say what to do instead." } else { "$why" }); true }
+        bloodbank.work.Lost { why } => { show.rest(); tell(why); false }
+    }
+}

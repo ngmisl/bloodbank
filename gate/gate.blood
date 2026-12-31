@@ -127,9 +127,16 @@ pub fn answer(dir: str) -> Vec<Did> needs { bloodbank.models.Face, std.sys.Fs } 
     out
 }
 
-/// The user at this terminal, or whoever stands in for them.
-pub layer Here(watch: view std.sys.SignalWatcher, g: Gate): bloodbank.models.Face needs { std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
-    fn stopped() -> bool { try { std.sys.Signals.try_recv(watch)? is .Some(_) } catch { _ => false } }
+priv fn is_set(a: std.sync.Atomic<u64>) -> bool { a.load(.Relaxed) > 0 }
+priv fn set(a: std.sync.Atomic<u64>) { a.store(1, .Relaxed) }
+
+/// The user at this terminal, or whoever stands in for them. `ends` becomes 1 when all is to end, not just this answer.
+pub layer Here(watch: view std.sys.SignalWatcher, ends: view std.sync.Atomic<u64>, g: Gate): bloodbank.models.Face needs { std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
+    fn stopped() -> bool {
+        let .Some(x) = (try { std.sys.Signals.try_recv(watch)? } catch { _ => return false }) else { return is_set(ends) }
+        if x != .Int { set(ends) }
+        true
+    }
     fn may(rule: str, what: str) -> bool { decide(g, rule, what) }
 }
 
