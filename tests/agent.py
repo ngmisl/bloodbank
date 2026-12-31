@@ -1,0 +1,187 @@
+"""Runs BloodBank against a stand-in service (service.py), in all three interfaces.
+
+    python3 -I tests/agent.py PATH/TO/bloodbank [WORD IN A TEST'S NAME]
+"""
+import concurrent.futures, json, os, signal, subprocess, sys, tempfile, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from service import Service
+
+bank = os.path.abspath(sys.argv[1])
+only = sys.argv[2] if len(sys.argv) > 2 else ""
+base = tempfile.mkdtemp(prefix="bb-agent-")
+WIRES = {"chat": "completions", "responses": "responses", "messages": "messages"}
+j = json.dumps
+
+
+def last_result(b, wire):
+    """What the tools said last, as the service got it."""
+    if wire == "completions": return [x["content"] for x in b["messages"][1:] if x["role"] == "tool"]
+    if wire == "responses": return [x["output"] for x in b["input"] if x.get("type") == "function_call_output"]
+    return [y["content"] for x in b["messages"] if type(x["content"]) is list for y in x["content"] if y["type"] == "tool_result"]
+
+
+def echo(b, wire): return {"text": "GOT " + " | ".join(last_result(b, wire))}
+
+
+LONG = "x" * 60
+SCRIPTS = {
+    "hello": [{"text": "Grüße, 世界 🩸 and \"quotes\" \\ done"}],
+    "tools": [{"thought": "Let me see…", "text": "I write a file.", "calls": [("write", j({"path": "a.txt", "text": "äöü\nline 2\n"})), ("shell", j({"command": "wc -l a.txt; pwd"}))]}, echo],
+    "whole": [{"way": "whole", "calls": [("shell", j({"command": "echo first"})), ("shell", j({"command": "echo second"}))]}, echo],
+    "nameless": [{"way": "nameless", "calls": [("shell", j({"command": "echo first"})), ("shell", j({"command": "echo second"}))]}, echo],
+    "broken": [{"calls": [("shell", '{"command": "echo hi')]}, echo],
+    "unknown": [{"calls": [("fly", "{}")]}, echo],
+    "extra": [{"calls": [("shell", j({"command": "echo hi", "sudo": True}))]}, echo],
+    "busy": [[{"status": (429, "slow down", {"Retry-After": "1"})}, {"status": (529, "overloaded", {})}, {"text": "now it works"}]],
+    "breaks": [[{"text": "half of " + LONG, "breaks": True}, {"text": "the whole answer"}]],
+    "length": [{"text": "I will", "calls": [("shell", j({"command": "touch never"}))], "end": "length"}, echo],
+    "refusal": [{"text": "", "end": "refusal"}],
+    "stuck": [{"calls": [("shell", j({"command": "echo again"}))]}],
+    "strict": [[{"status": (400, "Unknown parameter: stream_options", {})}, {"text": "without it"}]],
+    "pause": [{"text": "searching", "end": "pause"}, {"text": "after the pause"}],
+    "slow": [{"text": "slowly " * 200, "slow": 0.2, "piece": 20}],
+    "sleep": [{"calls": [("shell", j({"command": "echo started; sleep 60"})), ("shell", j({"command": "touch never"}))]}, echo],
+    "full": [{"calls": [("shell", j({"command": "echo one"}))], "used": 8000}, {"text": "not reached"}],
+    "You": [{"text": "going on with the notes"}],
+    "This": [{"text": "NOTES: the user wants the file; one was printed; next step is to say it. " * 3}],
+    "toolong": [{"calls": [("shell", j({"command": "echo one"}))]}, {"status": (400, "This model's maximum context length is 9000 tokens", {})}],
+    "again": [{"text": "second answer"}],
+    "net": [{"calls": [("shell", j({"command": "echo out", "net": True}))]}, echo],
+    "secret": [{"calls": [("shell", j({"command": "env; cat .env; cat ~/.config/bloodbank/keys.json; ls -A ~"}))]}, echo],
+    "search": [{"calls": [("search", j({"query": "blood & bank"}))]}, echo],
+}
+
+results = []
+
+
+class Case:
+    """A home and a project of its own, so that tests can run side by side."""
+    def __init__(self, name, wire, settings={}, env={}, scripts=None, service=None):
+        self.name, self.wire = name, wire
+        self.dir = os.path.join(base, name + "-" + wire)
+        self.home, self.project = self.dir + "/home", self.dir + "/project"
+        os.makedirs(self.home + "/.config/bloodbank"); os.makedirs(self.project)
+        self.service = service or Service(scripts or SCRIPTS)
+        url = "http://127.0.0.1:%d" % self.service.port
+        self.url = url
+        s = {"model": "stand/big", "services": {"stand": {"url": url + "/v1", "api": wire, "key_env": "STAND_KEY"}}}
+        s.update(settings)
+        json.dump(s, open(self.home + "/.config/bloodbank/settings.json", "w"))
+        open(self.project + "/.env", "w").write("PASSWORD=topsecret\n")
+        self.env = {"PATH": os.environ["PATH"], "HOME": self.home, "STAND_KEY": "good-key", **env}
+
+    def run(self, *args, **k):
+        r = subprocess.run([bank, *args], cwd=self.project, env={**self.env, **k.get("env", {})}, input=k.get("input", ""), capture_output=True, text=True, timeout=k.get("timeout", 25))
+        self.out, self.err, self.code = r.stdout, r.stderr, r.returncode
+        return self
+
+    def expect(self, code=0, has=(), hasnt=(), err=()):
+        bad = []
+        if self.code != code: bad.append("exit %d, not %d" % (self.code, code))
+        for x in has:
+            if x not in self.out: bad.append("stdout lacks %r" % x)
+        for x in err:
+            if x not in self.err: bad.append("stderr lacks %r" % x)
+        for x in list(hasnt) + ["good-key"]:
+            if x in self.out or x in self.err: bad.append("shows %r" % x)
+        for said, why in self.service.wrong: bad.append("the service refused %r: %s" % (said[:40], why))
+        self.service.wrong.clear()
+        return bad
+
+
+def check(name, wire, bad, c=None):
+    results.append(not bad)
+    if bad: print("WRONG %s, %s:\n  %s\n  --- out: %s\n  --- err: %s" % (name, wire, "\n  ".join(bad), (c.out if c else "")[-1500:], (c.err if c else "")[-1500:]))
+
+
+def simple(name, wire, settings={}, flags=(), **want):
+    c = Case(name, wire, settings)
+    return c, c.run("run", *flags, name + " please").expect(**want)
+
+
+def t_hello(w):
+    c, bad = simple("hello", w, has=["Grüße, 世界 🩸 and \"quotes\" \\ done"])
+    if c.out != "Grüße, 世界 🩸 and \"quotes\" \\ done\n": bad.append("more than the answer")
+    return c, bad
+def t_tools(w):
+    c, bad = simple("tools", w, has=["2 a.txt", "/project"])
+    if open(c.project + "/a.txt").read() != "äöü\nline 2\n": bad.append("the file")
+    return c, bad
+def t_whole(w): return simple("whole", w, has=["first", "second"]) if w == "chat" else None
+def t_nameless(w): return simple("nameless", w, has=["first", "second"]) if w == "chat" else None
+def t_broken(w): return simple("broken", w, has=["INVALID_JSON"])
+def t_unknown(w): return simple("unknown", w, has=["there is no tool fly"])
+def t_extra(w): return simple("extra", w, has=["do not fit shell"])
+def t_busy(w): return simple("busy", w, has=["now it works"], err=["429: slow down", "529: overloaded"])
+def t_breaks(w): return simple("breaks", w, has=["the whole answer"], hasnt=["half"], err=["Trying again"])
+def t_length(w):
+    c, bad = simple("length", w, has=["did not run"])
+    if os.path.exists(c.project + "/never"): bad.append("a cut off call ran")
+    return c, bad
+def t_refusal(w): return simple("refusal", w, code=1, err=["declined"])
+def t_stuck(w): return simple("stuck", w, code=1, err=["six times"])
+def t_strict(w): return simple("strict", w, has=["without it"]) if w == "chat" else None
+def t_pause(w): return simple("pause", w, has=["after the pause"]) if w == "messages" else None
+def t_net(w): return simple("net", w, has=["the user did not allow this"])
+def t_net_yes(w):
+    c = Case("netyes", w)
+    return c, c.run("run", "--net", "net please").expect(has=["out"], hasnt=["did not allow"])
+def t_secret(w): return simple("secret", w, hasnt=["topsecret", "STAND_KEY"])
+def t_wrong_key(w):
+    c = Case("wrongkey", w)
+    return c, c.run("run", "hello", env={"STAND_KEY": "bad-key"}).expect(code=1, err=["does not accept the key", "bloodbank login stand"], hasnt=["bad-key"])
+def t_full(w):
+    c = Case("full", w, {"model": "stand/small"})
+    bad = c.run("run", "full please").expect(has=["going on with the notes"], err=["writes notes"])
+    first = c.service.seen[-1][1]
+    text = j(first, ensure_ascii=False)
+    if "NOTES: the user wants" not in text or "full please" not in text: bad.append("the notes or the user's words are missing")
+    return c, bad
+def t_toolong(w): 
+    c = Case("toolong", w)
+    bad = c.run("run", "toolong please").expect(has=["going on with the notes"], err=["too long for this model"])
+    if "toolong please" not in j(c.service.seen[-1][1]): bad.append("the user's words are missing")
+    return c, bad
+def t_again(w):
+    c = Case("again", w)
+    bad = c.run("run", "tools please").expect()
+    bad += c.run("run", "-c", "again please").expect(has=["second answer"])
+    text = j(c.service.seen[-1][1], ensure_ascii=False)
+    if "tools please" not in text or "wc -l" not in text: bad.append("the past is missing")
+    # Another model gets the tale, not the words of the first one's service.
+    bad += c.run("run", "-c", "-m", "stand/small", "again please").expect(has=["second answer"])
+    text = j(c.service.seen[-1][1], ensure_ascii=False)
+    if "tools please" not in text or "You take over" not in text: bad.append("the tale is missing")
+    return c, bad
+def t_search(w):
+    c = Case("search", w)
+    bad = c.run("run", "search please").expect(has=["no search service set up yet"])
+    bad += c.run("run", "search please", env={"SEARXNG_URL": c.url}).expect(has=["https://one.example/", "One hit", "asked: blood%20%26%20bank"])
+    return c, bad
+def stop(w, name, wait, settings={}):
+    c = Case(name + "stop", w, settings)
+    p = subprocess.Popen([bank, "run", name + " please"], cwd=c.project, env=c.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(wait); t = time.time(); p.send_signal(signal.SIGINT)
+    c.out, c.err = p.communicate(timeout=30); c.code = p.returncode
+    bad = c.expect(code=130)
+    if time.time() - t > 3: bad.append("took %.1f s to stop" % (time.time() - t))
+    if os.path.exists(c.project + "/never"): bad.append("went on after the stop")
+    return c, bad
+def t_stop_stream(w): return stop(w, "slow", 3)
+def t_stop_tool(w):
+    c, bad = stop(w, "sleep", 3)
+    bad += c.run("run", "-c", "again please").expect(has=["second answer"])
+    if "stopped by the user" not in j(c.service.seen[-1][1]): bad.append("the model does not learn of the stop")
+    return c, bad
+
+
+tests = {n[2:]: f for n, f in list(globals().items()) if n.startswith("t_") and only in n}
+def go(x):
+    name, wire = x
+    try:
+        r = tests[name](wire)
+        if r: check(name, wire, r[1], r[0])
+    except Exception as e: check(name, wire, ["%s: %s" % (type(e).__name__, e)])
+with concurrent.futures.ThreadPoolExecutor(6) as pool: list(pool.map(go, [(n, w) for n in tests for w in WIRES]))
+print("%d tests, %d wrong" % (len(results), results.count(False)))
+sys.exit(results.count(False) > 0)

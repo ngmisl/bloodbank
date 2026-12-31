@@ -64,7 +64,7 @@ pub fn load(dir: str) -> Settings needs { std.sys.Fs } fails { Wrong } {
         std.sys.IoError { kind, .. } => fail Wrong { why: "$file: $kind" }
         std.Malformed { .. } => fail Wrong { why: "$file is no text" }
     }
-    try { std.json.decode<Settings>(text)? } catch { std.json.Bad { .. } => fail Wrong { why: "$file: " } }
+    try { std.json.decode<Settings>(text)? } catch { e => fail Wrong { why: "$file: $e" } }
 }
 
 /// Writes the model into the settings and leaves everything else there as it is.

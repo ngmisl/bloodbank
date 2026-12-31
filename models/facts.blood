@@ -39,7 +39,8 @@ pub fn facts(p: Provider, model: str, given: u64) -> Facts needs { Face, std.sys
             return f
         }
         // OpenAI tells nothing about its models, so there is no need to ask.
-        if given > 0 || p.wire == .Responses { if given == 0 { f.window = 256000 }; return f }
+        if given > 0 { return f }
+        if p.base.starts_with("https://api.openai.com") { f.window = 256000; return f }
         for m in models(p)? { if m.id == model && m.window > 0 { f.window = m.window; f.known = true } }
     } catch { Trouble { .. } => (), std.json.Bad { .. } => () }
     f

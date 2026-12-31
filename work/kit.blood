@@ -68,7 +68,7 @@ pub fn in_short(name: str, args: str) -> str {
 
 pub fn Kit.call(mut k: Kit, name: str, args: str) -> bloodbank.hands.Answer needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let whole = try { let d = std.json.Doc.parse(args)?; d.root().is_object() } catch { _ => false }
-    if !whole { return bad(r#"{"INVALID_JSON": ${std.json.encode(bloodbank.models.first_chars(args, 2000))}}"#) }
+    if !whole { return bad("{\"INVALID_JSON\": ${std.json.encode(bloodbank.models.first_chars(args, 2000))}}") }
     for t in bloodbank.hands.tools(k.clojure) {
         if t.name != name { continue }
         if bloodbank.hands.asks(k.host, name, args) is .Some(a) {

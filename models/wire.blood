@@ -82,7 +82,7 @@ pub enum Piece { Text { text: str }, Thought { text: str }, Nothing }
 fn q(s: str) -> str { std.json.encode(s) }
 
 /// What the user said.
-pub fn said(w: Wire, text: str) -> str { r#"{"role":"user","content":${q(text)}}"# }
+pub fn said(w: Wire, text: str) -> str { "{\"role\":\"user\",\"content\":${q(text)}}" }
 
 /// What the tools answered, in the order of the calls. `bad` says that a tool failed.
 pub fn answered(w: Wire, results: [(str, str, bool)]) -> Vec<str> {
@@ -90,18 +90,18 @@ pub fn answered(w: Wire, results: [(str, str, bool)]) -> Vec<str> {
     let all = ""
     for (id, text, bad) in results {
         match w {
-            .Chat => out.push(r#"{"role":"tool","tool_call_id":${q(id)},"content":${q(text)}}"#)
-            .Responses => out.push(r#"{"type":"function_call_output","call_id":${q(id)},"output":${q(text)}}"#)
+            .Chat => out.push("{\"role\":\"tool\",\"tool_call_id\":${q(id)},\"content\":${q(text)}}")
+            .Responses => out.push("{\"type\":\"function_call_output\",\"call_id\":${q(id)},\"output\":${q(text)}}")
             .Messages => {
                 if !all.is_empty() { all.push(",") }
-                all.push(r#"{"type":"tool_result","tool_use_id":${q(id)},"content":${q(text)}"#)
+                all.push("{\"type\":\"tool_result\",\"tool_use_id\":${q(id)},\"content\":${q(text)}")
                 if bad { all.push(r#","is_error":true"#) }
                 all.push("}")
             }
         }
     }
     // Anthropic wants all of them in one message.
-    if !all.is_empty() { out.push(r#"{"role":"user","content":[$all]}"#) }
+    if !all.is_empty() { out.push("{\"role\":\"user\",\"content\":[$all]}") }
     out
 }
 
@@ -109,15 +109,15 @@ pub fn path_of(w: Wire) -> str { match w { .Chat => "/chat/completions", .Respon
 
 /// The request for the next answer.
 pub fn body(p: Provider, f: Frame, items: [str]) -> str {
-    let b = r#"{"model":${q(f.model)},"stream":true"#
+    let b = "{\"model\":${q(f.model)},\"stream\":true"
     let tools = ""
     for t in f.tools {
         if !tools.is_empty() { tools.push(",") }
         match p.wire {
-            .Chat => tools.push(r#"{"type":"function","function":{"name":${q(t.name)},"description":${q(t.about)},"parameters":${t.schema}}}"#)
-            .Responses => tools.push(r#"{"type":"function","name":${q(t.name)},"description":${q(t.about)},"parameters":${t.schema},"strict":false}"#)
+            .Chat => tools.push("{\"type\":\"function\",\"function\":{\"name\":${q(t.name)},\"description\":${q(t.about)},\"parameters\":${t.schema}}}")
+            .Responses => tools.push("{\"type\":\"function\",\"name\":${q(t.name)},\"description\":${q(t.about)},\"parameters\":${t.schema},\"strict\":false}")
             .Messages => {
-                tools.push(r#"{"name":${q(t.name)},"description":${q(t.about)},"input_schema":${t.schema}"#)
+                tools.push("{\"name\":${q(t.name)},\"description\":${q(t.about)},\"input_schema\":${t.schema}")
                 // Long files arrive while they are written, not after minutes of silence. Only the real one knows this.
                 if is_anthropic(p) { tools.push(r#","eager_input_streaming":true"#) }
                 tools.push("}")
@@ -127,27 +127,27 @@ pub fn body(p: Provider, f: Frame, items: [str]) -> str {
     match p.wire {
         .Chat => {
             if !p.no_usage { b.push(r#","stream_options":{"include_usage":true}"#) }
-            if !f.effort.is_empty() { b.push(r#","reasoning_effort":${q(f.effort)}"#) }
-            if !tools.is_empty() { b.push(r#","tools":[$tools]"#) }
-            b.push(r#","messages":[{"role":"system","content":${q(f.system)}}"#)
+            if !f.effort.is_empty() { b.push(",\"reasoning_effort\":${q(f.effort)}") }
+            if !tools.is_empty() { b.push(",\"tools\":[$tools]") }
+            b.push(",\"messages\":[{\"role\":\"system\",\"content\":${q(f.system)}}")
             for i in items { b.push(","); b.push(i) }
             b.push("]")
         }
         .Responses => {
             // Nothing stays at the service: its own notes come back sealed and go along with the next request.
-            b.push(r#","store":false,"instructions":${q(f.system)}"#)
+            b.push(",\"store\":false,\"instructions\":${q(f.system)}")
             if !p.no_secret { b.push(r#","include":["reasoning.encrypted_content"]"#) }
-            if !f.effort.is_empty() { b.push(r#","reasoning":{"effort":${q(f.effort)}}"#) }
-            if !f.mark.is_empty() { b.push(r#","prompt_cache_key":${q(f.mark)}"#) }
-            if !tools.is_empty() { b.push(r#","tools":[$tools]"#) }
-            b.push(r#","input":[${std.text.join(items, ",")}]"#)
+            if !f.effort.is_empty() { b.push(",\"reasoning\":{\"effort\":${q(f.effort)}}") }
+            if !f.mark.is_empty() { b.push(",\"prompt_cache_key\":${q(f.mark)}") }
+            if !tools.is_empty() { b.push(",\"tools\":[$tools]") }
+            b.push(",\"input\":[${std.text.join(items.to_vec(), ",")}]")
         }
         .Messages => {
-            b.push(r#","max_tokens":${f.longest},"cache_control":{"type":"ephemeral"},"system":${q(f.system)}"#)
+            b.push(",\"max_tokens\":${f.longest},\"cache_control\":{\"type\":\"ephemeral\"},\"system\":${q(f.system)}")
             if f.thinks { b.push(r#","thinking":{"type":"adaptive","display":"summarized"}"#) }
-            if !f.effort.is_empty() { b.push(r#","output_config":{"effort":${q(f.effort)}}"#) }
-            if !tools.is_empty() { b.push(r#","tools":[$tools]"#) }
-            b.push(r#","messages":[${std.text.join(items, ",")}]"#)
+            if !f.effort.is_empty() { b.push(",\"output_config\":{\"effort\":${q(f.effort)}}") }
+            if !tools.is_empty() { b.push(",\"tools\":[$tools]") }
+            b.push(",\"messages\":[${std.text.join(items.to_vec(), ",")}]")
         }
     }
     if !p.extra.is_empty() { b.push(","); b.push(p.extra) }
@@ -267,15 +267,15 @@ pub fn Stream.finish(move s: Stream) -> Reply {
     let keep: Vec<str> = []
     match wire {
         .Chat => {
-            let m = r#"{"role":"assistant","content":${if text.is_empty() && !calls.is_empty() { "null" } else { q(text) }}"#
-            if thought_back && !calls.is_empty() { m.push(r#","reasoning_content":${q(thought)}"#) }
-            if !details.is_empty() { m.push(r#","reasoning_details":[${std.text.join(details.map({ x => show_detail(x) }), ",")}]"#) }
+            let m = "{\"role\":\"assistant\",\"content\":${if text.is_empty() && !calls.is_empty() { "null" } else { q(text) }}"
+            if thought_back && !calls.is_empty() { m.push(",\"reasoning_content\":${q(thought)}") }
+            if !details.is_empty() { m.push(",\"reasoning_details\":[${std.text.join(details.map({ x => show_detail(x) }), ",")}]") }
             if !calls.is_empty() {
                 let all: Vec<str> = []
                 for p in parts {
-                    if p.kind is .Call { all.push(r#"{"id":${q(p.id)},"type":"function","function":{"name":${q(p.name)},"arguments":${q(if p.text.trim().is_empty() { "{}" } else { p.text.clone() })}}${p.seal}}"#) }
+                    if p.kind is .Call { all.push("{\"id\":${q(p.id)},\"type\":\"function\",\"function\":{\"name\":${q(p.name)},\"arguments\":${q(if p.text.trim().is_empty() { "{}" } else { p.text.clone() })}}${p.seal}}") }
                 }
-                m.push(r#","tool_calls":[${std.text.join(all, ",")}]"#)
+                m.push(",\"tool_calls\":[${std.text.join(all, ",")}]")
             }
             m.push("}")
             if !text.is_empty() || !calls.is_empty() { keep.push(m) }
@@ -285,13 +285,13 @@ pub fn Stream.finish(move s: Stream) -> Reply {
             let all: Vec<str> = []
             for p in parts {
                 match p.kind {
-                    .Text => if !p.text.is_empty() { all.push(r#"{"type":"text","text":${q(p.text)}}"#) }
-                    .Thought => all.push(r#"{"type":"thinking","thinking":${q(p.text)},"signature":${q(p.seal)}}"#)
-                    .Call => all.push(r#"{"type":"tool_use","id":${q(p.id)},"name":${q(p.name)},"input":${object(p.text)}}"#)
+                    .Text => if !p.text.is_empty() { all.push("{\"type\":\"text\",\"text\":${q(p.text)}}") }
+                    .Thought => all.push("{\"type\":\"thinking\",\"thinking\":${q(p.text)},\"signature\":${q(p.seal)}}")
+                    .Call => all.push("{\"type\":\"tool_use\",\"id\":${q(p.id)},\"name\":${q(p.name)},\"input\":${object(p.text)}}")
                     .Other => all.push(p.seal.clone())
                 }
             }
-            if !all.is_empty() { keep.push(r#"{"role":"assistant","content":[${std.text.join(all, ",")}]}"#) }
+            if !all.is_empty() { keep.push("{\"role\":\"assistant\",\"content\":[${std.text.join(all, ",")}]}") }
         }
     }
     Reply { keep: move keep, text: move text, calls: move calls, usage, end: move end }
@@ -390,7 +390,7 @@ priv fn take_call(mut s: Stream, t: std.json.DocNode) {
     if s.parts[i].name.is_empty() { s.parts[i].name = name }
     s.parts[i].text.push(args)
     // Gemini wants its signature back.
-    if t.get("extra_content") is .Some(x) { s.parts[i].seal = r#","extra_content":${raw(x)}"# }
+    if t.get("extra_content") is .Some(x) { s.parts[i].seal = ",\"extra_content\":${raw(x)}" }
 }
 
 priv fn take_responses(mut s: Stream, n: std.json.DocNode, data: str) -> Piece {

@@ -47,7 +47,7 @@ priv fn ask(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.sy
     let shown = bloodbank.screen.plain(what)
     // A question that hides its end would be a trap.
     let long = if shown.len() > 3000 { "${shown.len()} characters, the start is:\n${bloodbank.models.first_chars(shown, 3000)}" } else { shown }
-    let _ = try std.sys.Stdio.write_err_bytes("\nMay it ${long.replace("\n", "\n  ")}\n  y yes, once   a always in this project ($rule)   n no > ")
+    let _ = try std.sys.Stdio.write_err_bytes("\nMay it ${long.replace("\n", "\n  ")}\n  y yes, once   a always in this project (${bloodbank.models.first_chars(bloodbank.screen.plain(rule), 200)})   n no > ")
     let k = key()
     let _ = try std.sys.Stdio.write_err_bytes("${match k { 121 | 89 => "yes", 97 | 65 => "always", _ => "no" }}\n")
     if k == 97 || k == 65 {
