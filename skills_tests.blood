@@ -1,0 +1,20 @@
+namespace bloodbank.skills
+
+test "names and descriptions" {
+    assert front("---\nname: blood\ndescription: Write: Blood\n---\n# x") == ("blood", "Write: Blood")
+    assert front("---\nname: \"a b\"\ndescription: >\n  one\n  two\nother: x\n---\n") == ("a b", "one two")
+    assert front("# no front") == ("", "")
+    assert front("") == ("", "")
+}
+
+test "the first with a name wins, and what is no skill is passed over" {
+    provide { std.sys.MemFs } {
+        for (dir, text) in [("/a/x", "---\nname: one\ndescription: first\n---"), ("/a/y", "---\ndescription: by folder\n---"), ("/b/z", "---\nname: one\ndescription: second\n---")] {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/SKILL.md", text)?
+        }
+        std.sys.Fs.make_dir_all("/a/none")?
+        let s = find(["/a", "/missing", "/b"])
+        assert s.len() == 2 && s[0].about == "first" && s[1].name == "y"
+    }
+}

@@ -1,3 +1,4 @@
 *.log
 /bloodbank
 __pycache__/
+.build/

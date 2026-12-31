@@ -23,6 +23,8 @@ pub struct Site {
     tmp: str
     nest: str
     path: str
+    /// Where the pack is unpacked, or nothing. Commands see it as `BANK`.
+    bank: str = ""
     wishes: Wishes
     net: bool
     spaces: bool
@@ -30,6 +32,7 @@ pub struct Site {
 
 /// The home folder in the cage.
 pub const NEST: str = "/home/cage"
+pub const BANK: str = "/bank"
 
 priv fn is_there(p: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(p) ?? false }
 priv fn is_link(p: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.lstat(p)?.kind is .Symlink } catch { _ => false } }
@@ -71,6 +74,11 @@ pub fn plan(s: Site, run: [str], cwd: str) -> Plan needs { std.sys.Fs } {
     for w in s.wishes.write { if is_there(w) { p.binds.push(Bind { from: real(w), at: w.clone(), write: true }) } }
     p.binds.push(Bind { from: s.project.clone(), at: s.project.clone(), write: true })
     guard(mut p, s)
+    if !s.bank.is_empty() {
+        p.binds.push(Bind { from: real(s.bank), at: BANK })
+        dirs.push("$BANK/bin")
+        dirs.push("$BANK/also")
+    }
     p.env.push("PATH=${std.text.join(dirs, ":")}")
     p.env.push("HOME=$NEST")
     // These look for themselves in the home folder.

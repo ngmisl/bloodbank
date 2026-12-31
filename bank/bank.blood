@@ -1,0 +1,138 @@
+/// The pack: programs and texts that travel inside this one file, behind the program itself. The Blood team's
+/// tools, the readers for PDFs and pictures, the Blood skill and the playbook. `build.sh` puts them there.
+///
+/// At the end of the file: the packed files one after another, a list of them as JSON, its length in eight
+/// bytes, and `MARK`. Systems ignore what comes after a program, so it still starts.
+namespace bloodbank.bank
+
+priv const MARK: str = "BLOODBANK PACK 1"
+
+@derive(std.Json, Eq, Show)
+pub struct Entry {
+    /// Where it belongs, such as `bin/bgrep`.
+    name: str
+    at: u64
+    packed: u64
+    size: u64
+    hash: str
+    runs: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Index { files: Vec<Entry> }
+
+pub struct File { name: str, runs: bool, bytes: Vec<u8> }
+
+/// Something is wrong with the pack.
+@derive(Eq, Show)
+pub struct Damaged { why: str }
+
+priv fn hash_of(b: [u8]) -> str { std.enc.hex_32(std.hash.blake3(b)) }
+
+/// The program with these files behind it. A pack that it already has goes.
+pub fn pack(program: [u8], files: [File]) -> Vec<u8> {
+    let out: Vec<u8> = program[0..bare_len(program)].to_vec()
+    let index = Index { files: [] }
+    for f in files {
+        let packed = std.compress.zstd.compress(f.bytes)
+        index.files.push(Entry { name: f.name.clone(), at: out.len(), packed: packed.len(), size: f.bytes.len(), hash: hash_of(f.bytes), runs: f.runs })
+        out.append_move(move packed)
+    }
+    let tail = std.bytes.Bytes.new()
+    let list = std.json.encode(index)
+    tail.push_str(list)
+    tail.push_u64_le(list.len())
+    tail.push_str(MARK)
+    out.append_move(std.bytes.Bytes.into_vec(move tail))
+    out
+}
+
+priv const TAIL: u64 = 24
+
+priv fn number(b: [u8]) -> u64 { let n: u64 = 0; for i in 0u64..8 { n = n << 8 | b[7 - i].to_u64() }; n }
+
+priv fn bare_len(b: [u8]) -> u64 {
+    try { let i = index_in(b)?; if i.files.len() == 0 { b.len() } else { i.files[0].at } } catch { _ => b.len() }
+}
+
+/// The list at the end of `b`, the last bytes of a file or all of it.
+priv fn index_in(b: [u8]) -> Index fails { Damaged } {
+    let n = b.len()
+    if n < TAIL || b[n - 16..n] != std.bytes.of_str(MARK).view_of() { fail Damaged { why: "there is no pack" } }
+    let len = number(b[n - TAIL..n - 16])
+    if len > n - TAIL { fail Damaged { why: "the list is cut" } }
+    try { std.json.decode<Index>(std.text.from_utf8_slice(b[n - TAIL - len..n - TAIL])?)? } catch { _ => fail Damaged { why: "the list is no list" } }
+}
+
+/// What the program at `me` carries. `None` if it carries nothing, as when built without `build.sh`.
+pub fn index(me: str) -> Option<Index> needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(me, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let size = std.sys.Fs.size(fd)?
+        // Enough for hundreds of files.
+        let take = std.num.min<u64>(size, 262144)
+        .Some(index_in(std.sys.Fs.read_exact_at(fd, size - take, take)?)?)
+    } catch { _ => .None }
+}
+
+/// Unpacks into a folder of its own below `base`, once, and says where. Every file is checked by its hash.
+/// `tag` keeps two that start at once apart.
+pub fn unpack(me: str, base: str, tag: str) -> Option<str> needs { std.sys.Fs } fails { Damaged, std.sys.IoError } {
+    let .Some(i) = index(me) else { return .None }
+    let id = hash_of(std.bytes.of_str(std.json.encode(i)))
+    let to = "$base/pack-${id[0..16]}"
+    // The name appears only when all is in place.
+    if std.sys.Fs.exists("$to/complete")? { return .Some(to) }
+    let draft = "$base/.pack-$tag"
+    if std.sys.Fs.exists(draft)? { std.sys.Fs.remove_tree(draft)? }
+    std.sys.Fs.make_dir_all(draft)?
+    errdefer { try { std.sys.Fs.remove_tree(draft)? } catch { _ => () } }
+    let fd = std.sys.Fs.open(me, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    for f in i.files {
+        if !is_plain(f.name) { fail Damaged { why: "${f.name} is no name for a file" } }
+        let packed = std.sys.Fs.read_exact_at(fd, f.at, f.packed)?
+        let bytes = try { std.compress.zstd.decompress(packed, f.size)? } catch { _ => fail Damaged { why: "${f.name} can't be unpacked" } }
+        if bytes.len() != f.size || hash_of(bytes) != f.hash { fail Damaged { why: "${f.name} has changed" } }
+        let at = "$draft/${f.name}"
+        std.sys.Fs.make_dir_all(std.path.parent(at) ?? draft)?
+        let out = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(at), .Truncate, if f.runs { 0o755 } else { 0o644 })?
+        defer std.sys.Fs.close_quiet(move out)
+        std.sys.Fs.write_all(out, bytes)?
+    }
+    // Under the names that models know, for computers without the original. They come last in PATH.
+    std.sys.Fs.make_dir_all("$draft/also")?
+    for (name, tool) in [("rg", "bgrep"), ("fd", "bfd"), ("jq", "bjq"), ("awk", "bawk"), ("du", "bdu")] { if std.sys.Fs.exists("$draft/bin/$tool")? { std.sys.Fs.symlink("../bin/$tool", "$draft/also/$name")? } }
+    std.sys.Fs.write("$draft/complete", [])?
+    try { std.sys.Fs.rename(draft, to)? } catch {
+        std.sys.IoError { kind, path } => {
+            // Another one was faster.
+            if !(std.sys.Fs.exists("$to/complete")?) { fail std.sys.IoError { kind, path } }
+            std.sys.Fs.remove_tree(draft)?
+        }
+    }
+    .Some(to)
+}
+
+/// Stays below its folder.
+priv fn is_plain(name: str) -> bool {
+    if name.is_empty() || name.starts_with("/") || name.contains("\\") { return false }
+    for part in name.split("/") { if part.is_empty() || part == "." || part == ".." { return false } }
+    true
+}
+
+/// All files below a folder, for `pack`.
+pub fn gather(dir: str) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<File> = []
+    collect(dir, "", mut out)?
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+priv fn collect(dir: str, below: str, mut out: Vec<File>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        let at = "$dir/${e.name}"
+        if e.kind is .Dir { collect(at, "$below${e.name}/", mut out)? } else if e.kind is .File { out.push(File { name: "$below${e.name}", runs: below == "bin/", bytes: std.sys.Fs.read(at)? }) }
+    }
+}

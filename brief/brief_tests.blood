@@ -75,7 +75,10 @@ test "trouble never disappears" {
 test "the limit holds, and problems in the middle are kept first" {
     let t = bloodbank.tokens.Table.load()
     let lines: Vec<str> = []
-    for i in 0u64..5000 { lines.push(if i == 2500 { "fatal: the disk is full" } else { "line of ${std.enc.hex_32(std.hash.blake3("$i"))[0..12].replace("0", "x")} plain text" }) }
+    for i in 0u64..5000 {
+        let id = std.enc.hex_32(std.hash.blake3("$i"))
+        lines.push(if i == 2500 { "fatal: the disk is full" } else { "line of ${id.replace("0", "x")} plain text" })
+    }
     for max in [200u64, 500, 1000, 4000] {
         let b = of(t, lines, max)
         assert b.after <= max && b.cut

@@ -1,0 +1,45 @@
+namespace bloodbank.bank
+
+priv fn some() -> Vec<File> {
+    let big: Vec<u8> = []
+    for i in 0u64..200000 { big.push((i * i % 251).to_u8()) }
+    [File { name: "bin/a", runs: true, bytes: big }, File { name: "skills/x/SKILL.md", runs: false, bytes: std.bytes.of_str("مرحبا 🩸") }, File { name: "empty", runs: false, bytes: [] }]
+}
+
+test "packed, unpacked, and packed again" {
+    let program = std.bytes.of_str("a program")
+    let once = pack(program, some())
+    assert pack(once, some()) == once
+    let i = index_in(once)?
+    assert i.files.len() == 3 && i.files[0].at == 9 && bare_len(once) == 9
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/x")?
+        std.sys.Fs.write("/x/me", once.clone())?
+        let .Some(to) = unpack("/x/me", "/x/base", "1")? else { assert false; return }
+        for f in some() { assert std.sys.Fs.read("$to/${f.name}")? == f.bytes }
+        assert unpack("/x/me", "/x/base", "1")? == .Some(to)
+        std.sys.Fs.write("/x/bare", program.clone())?
+        assert unpack("/x/bare", "/x/base", "1")? is .None
+    }
+}
+
+test "a changed pack is refused" {
+    let once = pack(std.bytes.of_str("a program"), some())
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/x")?
+        for at in [20u64, 9, 40] {
+            let bad = once.clone()
+            bad[at] = bad[at] ^ 1
+            std.sys.Fs.write("/x/me", bad)?
+            let refused = try { let _ = unpack("/x/me", "/x/base", "1")?; false } catch { Damaged { .. } => true, _ => false }
+            assert refused
+            // Nothing half done is left.
+            assert std.sys.Fs.list("/x/base")?.len() == 0
+        }
+    }
+}
+
+test "names that would leave the folder" {
+    for n in ["../a", "/a", "a/../../b", "", "a//b", "./a", "a\\b"] { assert !is_plain(n) }
+    for n in ["bin/a", "a..b", "skills/blood/references/language.md"] { assert is_plain(n) }
+}

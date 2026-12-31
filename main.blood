@@ -10,6 +10,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             "cage" => cage_command(args[1..args.len()])
             "tokens" => tokens_command(args[1..args.len()])
             "brief" => brief_command(args[1..args.len()])
+            "pack" => pack_command(args[1..args.len()])
+            "skill" | "skills" => skill_command(args[1..args.len()])
             _ => 2
         }
     }
@@ -27,7 +29,7 @@ priv fn cage_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys
     if from == args.len() { std.sys.Stdio.eprintln("bloodbank cage: which command?"); return 2 }
     try {
         let here = std.sys.Fs.resolve(".")?
-        let s = site(here, bloodbank.cage.Wishes {}, net)?
+        let s = site(here, bank(), bloodbank.cage.Wishes {}, net)?
         let p = bloodbank.cage.plan(s, args[from..args.len()], here)
         let run = bloodbank.cage.start(std.sys.Process.self_path()?, p)?
         let o = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
@@ -38,19 +40,77 @@ priv fn cage_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys
     }
 }
 
-/// Where this program keeps what belongs to a project.
+priv fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "/root" }
+
+/// Where this program keeps its own things: what belongs to projects, the unpacked pack, the settings.
+priv fn state_dir() -> str needs { std.sys.Env } { "${std.sys.Env.var("XDG_STATE_HOME") ?? "${home()}/.local/state"}/bloodbank" }
+priv fn data_dir() -> str needs { std.sys.Env } { "${std.sys.Env.var("XDG_DATA_HOME") ?? "${home()}/.local/share"}/bloodbank" }
+priv fn config_dir() -> str needs { std.sys.Env } { "${std.sys.Env.var("XDG_CONFIG_HOME") ?? "${home()}/.config"}/bloodbank" }
+
 priv fn store(project: str) -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? "/root"
-    let base = std.sys.Env.var("XDG_STATE_HOME") ?? "$home/.local/state"
     let name = std.path.file_name(project) ?? "root"
-    "$base/bloodbank/$name-${std.enc.hex_32(std.hash.blake3(project))[0..12]}"
+    "${state_dir()}/$name-${std.enc.hex_32(std.hash.blake3(project))[0..12]}"
 }
 
-pub fn site(project: str, move wishes: bloodbank.cage.Wishes, net: bool) -> bloodbank.cage.Site needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+/// The pack that this program carries, unpacked. Nothing if it carries none.
+pub fn bank() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try { (bloodbank.bank.unpack(std.sys.Process.self_path()?, data_dir(), "${std.sys.Process.pid()}")? ?? "").clone() } catch {
+        bloodbank.bank.Damaged { why } => { std.sys.Stdio.eprintln("bloodbank: its own tools are damaged, going on without them: $why"); "" }
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodbank: its own tools could not be unpacked, going on without them: $path: $kind"); "" }
+    }
+}
+
+/// Skills, the user's own first. If Blood is installed, its own skill is the right one for that compiler.
+pub fn skills(project: str, bank: str) -> Vec<bloodbank.skills.Skill> needs { std.sys.Env, std.sys.Fs } {
+    let roots: Vec<str> = []
+    for d in [".bloodbank/skills", ".agents/skills", ".claude/skills"] { roots.push("$project/$d") }
+    roots.push("${config_dir()}/skills")
+    let blood = "${home()}/.blood/default/share"
+    roots.push(blood)
+    if !bank.is_empty() { roots.push("$bank/skills") }
+    bloodbank.skills.find(roots)
+}
+
+/// `bloodbank skills`: all of them. `bloodbank skill NAME [FILE]`: one of them, or a file that belongs to it.
+priv fn skill_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        let all = skills(std.sys.Fs.resolve(".")?, bank())
+        if args.len() == 0 { for s in all { std.sys.Stdio.write_out("${s.name}\n  ${s.about}\n  ${s.dir}\n")? }; return 0 }
+        for s in all { if s.name == args[0] { std.sys.Stdio.write_out(std.sys.Fs.read_text("${s.dir}/${if args.len() > 1 { args[1].clone() } else { "SKILL.md" }}")?)?; return 0 } }
+        std.sys.Stdio.eprintln("bloodbank: there is no skill ${args[0]}")
+        1
+    } catch {
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodbank skill: $path: $kind"); 2 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("bloodbank skill: this is no text"); 2 }
+    }
+}
+
+/// `bloodbank pack FOLDER OUT`: this program with everything in FOLDER behind it. For `build.sh`.
+priv fn pack_command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.len() != 2 { std.sys.Stdio.eprintln("bloodbank pack FOLDER OUT"); return 2 }
+    try {
+        let files = bloodbank.bank.gather(args[0])?
+        let all = bloodbank.bank.pack(std.sys.Fs.read(std.sys.Process.self_path()?)?, files)
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(args[1]), .Truncate, 0o755)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, all)?
+        std.sys.Stdio.eprintln("${files.len()} files packed, ${all.len() / 1000000} MB in all")
+        0
+    } catch { std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodbank pack: $path: $kind"); 2 } }
+}
+
+/// Fails if the project holds things that commands must not write, such as this program's own.
+pub fn site(project: str, bank: str, move wishes: bloodbank.cage.Wishes, net: bool) -> bloodbank.cage.Site needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for own in [home(), state_dir(), data_dir(), config_dir()] {
+        if project == "/" || own == project || own.starts_with("$project/") {
+            std.sys.Stdio.eprintln("bloodbank: start it in the folder of one project. Commands may write everywhere in it, so $project is too much.")
+            fail std.sys.IoError { kind: .Denied, path: project.clone() }
+        }
+    }
     let own = store(project)
     for d in ["tmp", "home"] { std.sys.Fs.make_dir_all("$own/$d")? }
     bloodbank.cage.Site {
-        project: project.clone(), home: std.sys.Env.var("HOME") ?? "/root", tmp: "$own/tmp", nest: "$own/home"
+        project: project.clone(), home: home(), bank: bank.clone(), tmp: "$own/tmp", nest: "$own/home"
         path: std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin", wishes, net, spaces: true
     }
 }

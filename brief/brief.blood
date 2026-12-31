@@ -48,8 +48,8 @@ priv fn fold_same(lines: [str]) -> Vec<str> {
         if l.trim().is_empty() { if out.len() > 0 { out.push("") }; i = n; continue }
         if n - i >= 3 { out.push("$l  [${n - i} times]"); i = n; continue }
         n = i
-        // Only where numbers are details of a sentence: a table of numbers is data, and so are places in code.
-        if words_in(l) >= 3 && match_path(l) is .None {
+        // Only where numbers are details of a sentence: a table of numbers is data, and so are places in code and names of files.
+        if words_in(l) >= 3 && match_path(l) is .None && folder_of(l).is_empty() {
             let shape = shape_of(l)
             while n < lines.len() && !matters(lines[n]) && shape_of(lines[n]) == shape { n += 1 }
         }

@@ -1,0 +1,59 @@
+/// Skills: what an agent reads only when it needs it. A folder with a `SKILL.md`, whose first lines name it and
+/// say when to use it, as other agents have them too. The Blood skill and the Blood playbook are always there.
+namespace bloodbank.skills
+
+pub struct Skill {
+    name: str
+    about: str
+    /// Its folder on this computer.
+    dir: str
+}
+
+/// From all of these folders, the first one with a name wins.
+pub fn find(roots: [str]) -> Vec<Skill> needs { std.sys.Fs } {
+    let out: Vec<Skill> = []
+    for root in roots {
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(root) ?? []
+        entries.sort_by { a, b => a.name.cmp(b.name) }
+        for e in entries {
+            let dir = "$root/${e.name}"
+            let .Some(s) = read(dir) else { continue }
+            if !out.any({ o => o.name == s.name }) { out.push(s) }
+        }
+    }
+    out
+}
+
+priv fn read(dir: str) -> Option<Skill> needs { std.sys.Fs } {
+    // Not through a link: a project could point it at anything on this computer.
+    let text = try { std.sys.Fs.read_regular_bounded_nofollow("$dir/SKILL.md", 262144)?.to_str()? } catch { _ => return .None }
+    let (name, about) = front(text)
+    .Some(Skill { name: if name.is_empty() { (std.path.file_name(dir) ?? "skill").clone() } else { name }, about, dir: dir.clone() })
+}
+
+/// `name` and `description` from the lines between two `---` at the top. A description may go on in the lines
+/// below it, if they are indented.
+pub fn front(text: str) -> (str, str) {
+    let name = ""
+    let about = ""
+    let key = ""
+    let lines: Vec<str> = text.lines()
+    if lines.len() == 0 || lines[0].trim() != "---" { return (name, about) }
+    for l in lines[1..lines.len()] {
+        if l.trim() == "---" { break }
+        let more = l.starts_with(" ") || l.starts_with("\t")
+        let at = l.find(":") ?? 0
+        if !more { key = if at > 0 { l[0..at].trim().clone() } else { "" } }
+        let value = if more { l.trim() } else if at > 0 { unquoted(l[at + 1..l.len()].trim()) } else { "" }
+        if key == "name" && !more { name = value.clone() }
+        if key == "description" && !one_of(value, [">", "|", ">-", "|-"]) { about = if about.is_empty() { value.clone() } else { "$about $value" } }
+    }
+    (name, about)
+}
+
+priv fn one_of(n: str, of: [str]) -> bool { for x in of { if n == x { return true } }; false }
+
+priv fn unquoted(v: str) -> str {
+    for q in ["\"", "'"] { if v.len() >= 2 && v.starts_with(q) && v.ends_with(q) { return v[1..v.len() - 1].clone() } }
+    v.clone()
+}
