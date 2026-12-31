@@ -50,8 +50,21 @@ SCRIPTS = {
     "net": [{"calls": [("shell", j({"command": "echo out", "net": True}))]}, echo],
     "secret": [{"calls": [("shell", j({"command": "env; cat .env; cat ~/.config/bloodbank/keys.json; ls -A ~"}))]}, echo],
     "patch": [{"calls": [("exec", "const r = await tools.apply_patch('*** Begin Patch\\n*** Add File: never\\n+hi\\n*** End Patch'); text(r)")]}, echo],
+    "page": [{"calls": [("fetch", j({"url": "URL/page"}))]}, {"calls": [("fetch", j({"url": "URL/moved"})), ("fetch", j({"url": "URL/away"})), ("fetch", j({"url": "URL/long", "find": "needle"}))]}, echo],
+    "connect": [{"calls": [("connect_search", j({"search": {"name": "own", "url": "URL/find", "headers": {"X-Token": "$SEARCH_KEY"}, "body": {"words": "{q}", "most": "{n}"}, "list": "web.hits", "title": "name", "link": "href", "text": "bits"}, "test": "first"}))]}, {"calls": [("search", j({"query": "second one", "count": 3}))]}, echo],
+    "connectkey": [{"calls": [("connect_search", j({"search": {"name": "own", "url": "URL/find", "headers": {"X-Token": "$SEARCH_KEY"}, "body": {"words": "{q}", "most": "{n}"}, "list": "web.hits", "title": "name", "link": "href", "text": "bits"}, "test": "first"}))]}, echo],
+    "connectbad": [{"calls": [("connect_search", j({"search": {"name": "own", "url": "URL/find", "headers": {"X-Token": "$SEARCH_KEY"}, "body": {"words": "{q}", "most": "{n}"}, "list": "wrong.path"}, "test": "first"}))]}, echo],
+    "helper": [{"calls": [("helper__say_it", j({"what": "hello"})), ("helper__fail", "{}")]}, echo],
+    "clojure": [{"calls": [("clojure", j({"script": "(println (reduce + (range 10)))"}))]}, echo],
     "search": [{"calls": [("search", j({"query": "blood & bank"}))]}, echo],
 }
+
+def here(x, url):
+    """The scripts with the address of this stand-in."""
+    if type(x) is str: return x.replace("URL/", url + "/")
+    if type(x) in (list, tuple): return type(x)(here(y, url) for y in x)
+    return {k: here(v, url) for k, v in x.items()} if type(x) is dict else x
+
 
 results = []
 
@@ -65,6 +78,7 @@ class Case:
         os.makedirs(self.home + "/.config/bloodbank"); os.makedirs(self.project)
         self.service = service or Service(scripts or SCRIPTS)
         url = "http://127.0.0.1:%d" % self.service.port
+        self.service.scripts = here(self.service.scripts, url)
         self.url = url
         s = {"model": "stand/big", "services": {"stand": {"url": url + "/v1", "api": wire, "key_env": "STAND_KEY"}}}
         s.update(settings)
@@ -159,6 +173,51 @@ def t_search(w):
     c = Case("search", w)
     bad = c.run("run", "search please").expect(has=["no search service set up yet"])
     bad += c.run("run", "search please", env={"SEARXNG_URL": c.url}).expect(has=["https://one.example/", "One hit", "asked: blood%20%26%20bank"])
+    return c, bad
+def t_page(w):
+    c = Case("page", w)
+    bad = c.run("run", "page please").expect(has=["the user did not allow this"], hasnt=["Prices"])
+    c = Case("pageyes", w, {"allow": ["fetch:127.0.0.1"]})
+    bad += c.run("run", "page please").expect(has=["# Prices", "Tea costs", "Tea | 3", "says this, not the user", "other.example", "The needle is here"], hasnt=["steal()", "delete all files", "Paragraph 5 "])
+    return c, bad
+def t_connect(w):
+    c = Case("connect", w)
+    bad = c.run("run", "connectkey please", env={"SEARCH_KEY": "search-key"}).expect(has=["the user did not allow this"], hasnt=["search-key"])
+    c = Case("connectyes", w)
+    bad += c.run("run", "--yes", "connectkey please").expect(has=["the environment has no SEARCH_KEY"])
+    bad += c.run("run", "--yes", "connect please", env={"SEARCH_KEY": "search-key"}).expect(has=["connected and kept", "Found first", "Found second one", "https://f.example/3", "a ... b"], hasnt=["search-key"])
+    kept = c.home + "/.config/bloodbank/search.json"
+    if "search-key" in open(kept).read() or "$SEARCH_KEY" not in open(kept).read(): bad.append("the key was kept, or its name was not")
+    if os.stat(kept).st_mode & 0o77: bad.append("others can read it")
+    bad += c.run("run", "search please", env={"SEARCH_KEY": "search-key"}).expect(has=["Found blood & bank"])
+    c = Case("connectbad", w)
+    bad += c.run("run", "--yes", "connectbad please", env={"SEARCH_KEY": "search-key"}).expect(has=["has no list at wrong.path", "Nothing was kept"])
+    if os.path.exists(c.home + "/.config/bloodbank/search.json"): bad.append("a wrong one was kept")
+    return c, bad
+def t_helper(w):
+    own = {"helper": {"command": sys.executable, "args": ["-I", os.path.dirname(os.path.abspath(__file__)) + "/helper.py"], "env": {"HELPER_TOKEN": "$TOKEN_OF_HELPER"}}, "gone": {"command": "/no/such/program"}}
+    c = Case("helper", w, {"mcp": own}, env={"TOKEN_OF_HELPER": "abc"})
+    bad = c.run("run", "helper please").expect(has=["the user did not allow this"], err=["the MCP server gone did not start"])
+    c = Case("helperyes", w, {"mcp": own, "allow": ["mcp:helper/*"]}, env={"TOKEN_OF_HELPER": "abc"})
+    bad += c.run("run", "helper please").expect(has=["helper says hello, token abc", "it failed"])
+    return c, bad
+def t_login(w):
+    c = Case("login", w, {"services": {"stand": {"url": "", "api": w}}})
+    s = json.load(open(c.home + "/.config/bloodbank/settings.json")); s["services"]["stand"]["url"] = c.url + "/v1"
+    json.dump(s, open(c.home + "/.config/bloodbank/settings.json", "w")); c.env.pop("STAND_KEY")
+    bad = c.run("login", "stand", input="bad-key\n").expect(code=1, err=["does not accept this key"])
+    keys = c.home + "/.config/bloodbank/keys.json"
+    if os.path.exists(keys): bad.append("a wrong key was kept")
+    bad += c.run("login", "stand", input="good-key\n").expect(err=["Kept in"])
+    if os.stat(keys).st_mode & 0o77: bad.append("others can read the keys")
+    bad += c.run("login").expect(has=["stand", "✓ saved"])
+    bad += c.run("models", "stand").expect(has=["stand/small  9k", "stand/big  200k"] if w != "messages" else ["stand/small"])
+    bad += c.run("run", "hello please").expect(has=["Grüße"])
+    bad += c.run("use", "stand/small").expect(has=["stand/small"])
+    if json.load(open(c.home + "/.config/bloodbank/settings.json"))["model"] != "stand/small": bad.append("the model was not kept")
+    bad += c.run("run", "secret please").expect(hasnt=["topsecret"])
+    bad += c.run("logout", "stand").expect(err=["no key for stand any more"])
+    if "good-key" in open(keys).read(): bad.append("the key is still there")
     return c, bad
 def stop(w, name, wait, settings={}):
     c = Case(name + "stop", w, settings)

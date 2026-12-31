@@ -58,7 +58,7 @@ priv fn state(all: [bloodbank.settings.Service.Here]) -> u8 needs { std.sys.Env,
     out.push("With a key:")
     let near: Vec<str> = []
     for h in all {
-        if bloodbank.models.is_near(h.base) { near.push("  ${pad(h.name)}${h.base}"); continue }
+        if bloodbank.models.is_near(h.base) { near.push("  ${pad(h.name)}${h.base}${match h.key { .Some(k) => if k.from == "saved" { "  ✓ saved" } else { "  ✓ ${k.from}" }, _ => "" }}"); continue }
         out.push("  ${pad(h.name)}${match h.key { .Some(k) => if k.from == "saved" { "✓ saved" } else { "✓ ${k.from}" }, _ => "-  ${h.page}" }}")
     }
     out.push("On this computer:")
