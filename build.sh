@@ -15,6 +15,8 @@ if [ "${1:-}" = --bare ]; then bare=yes; shift; fi
 out=${1:-$here/bloodbank}
 case $out in /*) ;; *) out=$here/$out ;; esac
 mkdir -p .build
+# The packages of Blood belong to the installed Blood, whichever it is.
+blood pkg update >.build/pkg.log 2>&1 || { cat .build/pkg.log; exit 1; }
 blood build bloodbank.main -o .build/bare >.build/bare.log 2>&1 || { cat .build/bare.log; exit 1; }
 if [ $bare = yes ]; then cp .build/bare "$out"; echo "built $out, without its tools"; exit 0; fi
 

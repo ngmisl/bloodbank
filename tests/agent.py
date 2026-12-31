@@ -55,7 +55,8 @@ SCRIPTS = {
     "connectkey": [{"calls": [("connect_search", j({"search": {"name": "own", "url": "URL/find", "headers": {"X-Token": "$SEARCH_KEY"}, "body": {"words": "{q}", "most": "{n}"}, "list": "web.hits", "title": "name", "link": "href", "text": "bits"}, "test": "first"}))]}, echo],
     "connectbad": [{"calls": [("connect_search", j({"search": {"name": "own", "url": "URL/find", "headers": {"X-Token": "$SEARCH_KEY"}, "body": {"words": "{q}", "most": "{n}"}, "list": "wrong.path"}, "test": "first"}))]}, echo],
     "helper": [{"calls": [("helper__say_it", j({"what": "hello"})), ("helper__fail", "{}")]}, echo],
-    "clojure": [{"calls": [("clojure", j({"script": "(println (reduce + (range 10)))"}))]}, echo],
+    "clojure": [{"calls": [("clojure", j({"script": "(println (reduce + (range 10)))"})), ("clojure", j({"script": "(sh \"touch never\") (println (slurp \".env\"))"}))]}, echo],
+    "papers": [{"calls": [("read", j({"path": "paper.pdf"})), ("read", j({"path": "receipt.png"}))]}, echo],
     "search": [{"calls": [("search", j({"query": "blood & bank"}))]}, echo],
 }
 
@@ -201,6 +202,23 @@ def t_helper(w):
     c = Case("helperyes", w, {"mcp": own, "allow": ["mcp:helper/*"]}, env={"TOKEN_OF_HELPER": "abc"})
     bad += c.run("run", "helper please").expect(has=["helper says hello, token abc", "it failed"])
     return c, bad
+def carried(what):
+    """Whether this build, or this computer, has it."""
+    return any(what in l and l.startswith("✓") for l in subprocess.run([bank, "doctor"], cwd=base, env={"PATH": os.environ["PATH"], "HOME": base}, capture_output=True, text=True).stdout.splitlines())
+def t_clojure(w): return simple("clojure", w, has=["45"], hasnt=["topsecret"]) if carried("Clojure") else None
+def t_papers(w):
+    picture = os.path.dirname(os.path.abspath(__file__)) + "/../.build/src/blood-ocr/samples/receipt.png"
+    if not carried("blood_pdf") or not os.path.exists(picture): return None
+    c = Case("papers", w)
+    lines = b"BT /F1 24 Tf 72 700 Td (Invoice 4711) Tj 0 -40 Td (Total: 12.50 euros) Tj ET"
+    parts = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", b"<< /Length %d >>\nstream\n%s\nendstream" % (len(lines), lines)]
+    out, at = b"%PDF-1.4\n", []
+    for i, x in enumerate(parts): at.append(len(out)); out += b"%d 0 obj\n%s\nendobj\n" % (i + 1, x)
+    end = len(out); out += b"xref\n0 6\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % x for x in at) + b"trailer << /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % end
+    open(c.project + "/paper.pdf", "wb").write(out)
+    open(c.project + "/receipt.png", "wb").write(open(picture, "rb").read())
+    return c, c.run("run", "papers please").expect(has=["Invoice 4711", "Total: 12.50 euros", "المبلغ المطلوب"])
 def t_login(w):
     c = Case("login", w, {"services": {"stand": {"url": "", "api": w}}})
     s = json.load(open(c.home + "/.config/bloodbank/settings.json")); s["services"]["stand"]["url"] = c.url + "/v1"
