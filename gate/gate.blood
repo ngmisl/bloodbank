@@ -34,7 +34,7 @@ pub fn covers(rules: [str], rule: str) -> bool {
 
 priv fn kept(file: str) -> Vec<str> needs { std.sys.Fs } { try { std.json.decode<Vec<str>>(std.sys.Fs.read_text(file)?)? } catch { _ => [] } }
 
-pub fn decide(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+pub fn decide(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     if g.way is .Always || covers(g.rules, rule) || covers(kept(g.file), rule) { return true }
     match g.way {
         .Ask => ask(g, rule, what)
@@ -43,7 +43,7 @@ pub fn decide(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.
     }
 }
 
-priv fn ask(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+priv fn ask(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let shown = bloodbank.screen.plain(what)
     // A question that hides its end would be a trap.
     let long = if shown.len() > 3000 { "${shown.len()} characters, the start is:\n${bloodbank.models.first_chars(shown, 3000)}" } else { shown }
@@ -60,7 +60,7 @@ priv fn ask(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.sy
 }
 
 /// One key, pressed after the question was there. What was typed before is thrown away, so that nobody says yes by accident.
-priv fn key() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } {
+priv fn key() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let fd: std.os.Fd = std.os.from_raw(0i32)
     let mode = try { std.sys.Tty.raw_mode(fd)? } catch { _ => { let _ = std.os.into_raw(move fd); return 110 } }
     let from = std.sys.Clock.now() + 300000000
@@ -131,7 +131,7 @@ priv fn is_set(a: std.sync.Atomic<u64>) -> bool { a.load(.Relaxed) > 0 }
 priv fn set(a: std.sync.Atomic<u64>) { a.store(1, .Relaxed) }
 
 /// The user at this terminal, or whoever stands in for them. `ends` becomes 1 when all is to end, not just this answer.
-pub layer Here(watch: view std.sys.SignalWatcher, ends: view std.sync.Atomic<u64>, g: Gate): bloodbank.models.Face needs { std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
+pub layer Here(watch: view std.sys.SignalWatcher, ends: view std.sync.Atomic<u64>, g: Gate): bloodbank.models.Face needs { std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     fn stopped() -> bool {
         let .Some(x) = (try { std.sys.Signals.try_recv(watch)? } catch { _ => return false }) else { return is_set(ends) }
         if x != .Int { set(ends) }
@@ -141,7 +141,7 @@ pub layer Here(watch: view std.sys.SignalWatcher, ends: view std.sync.Atomic<u64
 }
 
 /// A BloodBank that works for another program. When the folder is gone, the one above has ended.
-pub layer Below(dir: str, g: Gate): bloodbank.models.Face needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+pub layer Below(dir: str, g: Gate): bloodbank.models.Face needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     fn stopped() -> bool { !dir.is_empty() && !(std.sys.Fs.exists(dir) ?? false) }
     fn may(rule: str, what: str) -> bool { decide(g, rule, what) }
 }

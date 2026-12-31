@@ -14,7 +14,7 @@ struct Drawn { row: u64 = 0 }
 
 priv fn out(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
 
-priv fn size() -> (u64, u64) needs { std.sys.Tty } {
+priv fn size() -> (u64, u64) needs { std.sys.Tty, std.os.Libc } {
     let fd: std.os.Fd = std.os.from_raw(1i32)
     let r: (u64, u64) = try { let w = std.sys.Tty.winsize(fd)?; (w.cols.to_u64(), w.rows.to_u64()) } catch { _ => (80, 24) }
     let _ = std.os.into_raw(move fd)
@@ -22,7 +22,7 @@ priv fn size() -> (u64, u64) needs { std.sys.Tty } {
 }
 
 /// Draws the text again, where it stood. In raw mode, a line ends with both characters.
-priv fn draw(mut d: Drawn, l: Line, last: bool, colour: bool) needs { std.sys.Stdio, std.sys.Tty } {
+priv fn draw(mut d: Drawn, l: Line, last: bool, colour: bool) needs { std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let (width, height) = size()
     let a = laid(l.text, if last { l.text.len() } else { l.at }, width)
     // More than the terminal shows can't be drawn again. Then only the part around the cursor is seen.
@@ -46,7 +46,7 @@ priv fn draw(mut d: Drawn, l: Line, last: bool, colour: bool) needs { std.sys.St
 }
 
 /// Lets the user write one message.
-pub fn read_line(move old: Vec<str>, colour: bool) -> Said needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } {
+pub fn read_line(move old: Vec<str>, colour: bool) -> Said needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let fd: std.os.Fd = std.os.from_raw(0i32)
     let mode = try { std.sys.Tty.raw_mode(fd)? } catch { _ => { let _ = std.os.into_raw(move fd); return .Bye } }
     // Pasted text comes marked, so that its line ends do not send it.

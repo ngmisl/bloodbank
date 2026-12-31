@@ -14,7 +14,7 @@ priv const GET: [(str, str, str); 2] = [
     ("codex", "Codex from OpenAI", "npm install -g @openai/codex")
 ]
 
-priv fn login_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } {
+priv fn login_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     try {
         let s = bloodbank.settings.load(config_dir())?
         let all = bloodbank.settings.services(config_dir(), s)?

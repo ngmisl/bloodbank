@@ -117,7 +117,7 @@ priv fn place(h: bloodbank.hands.Host, clojure: bool, person: bool) -> bloodbank
 }
 
 /// `bloodbank run`: one task from start to end.
-priv fn run_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
+priv fn run_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let .Some(o) = options(args) else { return 2 }
     try {
         let words = std.text.join(o.words, " ")
@@ -205,7 +205,7 @@ priv fn program_of(name: str, searches: bool) -> bloodbank.work.Program needs { 
 }
 
 /// `bloodbank mcp`: the tools for another program.
-priv fn mcp_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } {
+priv fn mcp_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let net = false
     for a in args { if a == "--net" { net = true } else { tell("mcp knows only --net"); return 2 } }
     let above = std.sys.Env.var("BLOODBANK_ASK") ?? ""

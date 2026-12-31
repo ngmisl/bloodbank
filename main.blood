@@ -1,7 +1,7 @@
 namespace bloodbank
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
-    provide { bloodbank.cage.Kernel } {
+    provide { bloodbank.cage.Kernel, std.os.Libc } {
         let args = std.os.args()
         let what: str = if args.len() > 0 { args[0].clone() } else { "" }
         match what {

@@ -16,7 +16,7 @@ priv const IN_CHAT: str = """
 @derive(Eq)
 enum Ended { Left, Stopped, Failed }
 
-priv fn chat_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
+priv fn chat_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let .Some(o) = options(args) else { return 2 }
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { tell("a conversation needs a terminal. For one task: bloodbank run \"...\". All commands: bloodbank help"); return 2 }
     try {
@@ -56,7 +56,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
 }
 
 priv fn chat(o: Options, s: bloodbank.settings.Settings, g: bloodbank.gate.Gate, mut k: bloodbank.work.Kit, mut show: bloodbank.screen.Screen) -> Ended
-needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
+needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let project = k.host.site.project.clone()
     let o = o.clone()
     let g = g.clone()
