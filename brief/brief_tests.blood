@@ -1,0 +1,116 @@
+namespace bloodbank.brief
+
+priv fn of(t: bloodbank.tokens.Table, lines: [str], max: u64) -> Brief { brief(t, std.text.join(lines.to_vec(), "\n"), max) }
+
+test "colours, progress bars and signals to the terminal" {
+    assert clean("\u{1b}[1;31merror\u{1b}[0m: no\n") == "error: no\n"
+    assert clean(" 10%\r 50%\r100% done\n") == "100% done\n"
+    assert clean("a\r\nb\r\n") == "a\nb\n"
+    assert clean("\u{1b}]0;title\u{7}text \t \nx") == "text\nx"
+    assert clean("\u{1b}]8;;https://a.b\u{1b}\\link\u{1b}]8;;\u{1b}\\") == "link"
+    assert clean("ab\u{8}c") == "ac"
+    assert clean("مرحبا 🩸\n") == "مرحبا 🩸\n"
+    assert clean("\u{1b}é") == "é"
+}
+
+test "what counts as trouble" {
+    for l in ["error: x", "2 failed", "thread panicked", "WARNING: y", "10 errors", "0 errors, 3 warnings", "Permission denied", "E   assert 1 == 2", "✗ adds", "expected 1, got 2"] { assert matters(l) }
+    for l in ["0 errors", "all good", "37 passed, 0 failed", "found 0 vulnerabilities", "Finished in 3 s", "0 warnings, 0 errors"] { assert !matters(l) }
+}
+
+test "a short output stays as it is" {
+    let t = bloodbank.tokens.Table.load()
+    let b = brief(t, "test a ... ok\ntest b ... ok\ntest c ... ok\n", 4000)
+    assert !b.cut && b.text == "test a ... ok\ntest b ... ok\ntest c ... ok\n"
+}
+
+test "passed tests become a count, the failed one stays" {
+    let t = bloodbank.tokens.Table.load()
+    let lines: Vec<str> = []
+    for i in 0u64..200 { lines.push(if i == 77 { "test parser::case_$i ... FAILED" } else { "test parser::handles_error_$i ... ok" }) }
+    let b = of(t, lines, 4000)
+    assert b.cut && b.after < 60
+    assert b.text == "[77 passed]\ntest parser::case_77 ... FAILED\n[122 passed]"
+}
+
+test "a table of numbers is not folded, a log is" {
+    let t = bloodbank.tokens.Table.load()
+    let numbers: Vec<str> = []
+    let log: Vec<str> = []
+    for i in 0u64..300 { numbers.push("${i * 7},${i * i},x"); log.push("12:00:$i worker $i handled request $i") }
+    assert !of(t, numbers, 9000).cut
+    let b = of(t, log, 9000)
+    assert b.text.contains("[297 more like these]") && b.text.ends_with("handled request 299")
+}
+
+/// Every line that reports a problem comes through, whatever stands around it, as long as there is room.
+test "trouble never disappears" {
+    let t = bloodbank.tokens.Table.load()
+    let seed: u64 = 20261231
+    let kinds: [str; 14] = [
+        "test m::t# ... ok", "a/b_test.py::test_# PASSED [ #%]", "ok # - thing", "   Compiling crate# v1.#", "Downloading x-#.tar.gz", "=== RUN   Test#", "--- PASS: Test# (0.00s)",
+        "src/a.rs:#:let x = #;", "", "handled the request number # in time", "commit 0123456789abcdef#", "-rw-r--r-- 1 root root 1# Dec 31 20:45 f#.txt", "@@ -#,3 +#,4 @@", "/usr/lib/a/f#"
+    ]
+    let bad: [str; 8] = ["error[E#]: no", "test m::t# ... FAILED", "a/b_test.py::test_# FAILED", "not ok # - thing failed", "warning: unused #", "src/a.rs:#: error here", "Traceback of #", "panic: # at once"]
+    for round in 0u64..120 {
+        let lines: Vec<str> = []
+        let want: Vec<str> = []
+        let n = 30 + round * 3
+        let k: u64 = 0
+        for i in 0..n {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let r = seed >> 33
+            if r % 23 == 0 { let l = bad[r / 23 % bad.len()].replace("#", "$i"); want.push(l.clone()); lines.push(l) } else { if r % 5 == 0 { k = r / 5 % kinds.len() }; lines.push(kinds[k].replace("#", "$i")) }
+        }
+        let b = of(t, lines, 100000)
+        for w in want {
+            // Under the name of its file, a match starts with the number.
+            let short = if w.starts_with("src/a.rs:") { w[9..w.len()].clone() } else { w.clone() }
+            assert b.text.contains(short)
+        }
+        assert b.after <= b.before
+    }
+}
+
+test "the limit holds, and problems in the middle are kept first" {
+    let t = bloodbank.tokens.Table.load()
+    let lines: Vec<str> = []
+    for i in 0u64..5000 { lines.push(if i == 2500 { "fatal: the disk is full" } else { "line of ${std.enc.hex_32(std.hash.blake3("$i"))[0..12].replace("0", "x")} plain text" }) }
+    for max in [200u64, 500, 1000, 4000] {
+        let b = of(t, lines, max)
+        assert b.after <= max && b.cut
+        assert b.text.contains("fatal: the disk is full") && b.text.contains("lines left out]")
+    }
+}
+
+test "git diff: names of all files, a count for lock files" {
+    let t = bloodbank.tokens.Table.load()
+    let lines: Vec<str> = []
+    for f in 0u64..9 {
+        let name = if f == 4 { "package-lock.json" } else { "src/f$f.ts" }
+        for l in ["diff --git a/$name b/$name", "index 83db48f..bf2a3c1 100644", "--- a/$name", "+++ b/$name", "@@ -1,3 +1,40 @@"] { lines.push(l.clone()) }
+        for i in 0u64..40 { lines.push("+const value$i = compute($i, \"error $f\")") }
+        lines.push("-old")
+    }
+    let b = of(t, lines, 1200)
+    for f in 0u64..9 { if f != 4 { assert b.text.contains("=== src/f$f.ts") } }
+    assert b.text.contains("=== package-lock.json [made by a program: +40 -1 lines]") && b.after <= 1200
+}
+
+test "ls, matches and paths lose nothing but repetition" {
+    let t = bloodbank.tokens.Table.load()
+    let ls: Vec<str> = ["total 88"]
+    let hits: Vec<str> = []
+    let paths: Vec<str> = []
+    for i in 0u64..40 {
+        ls.push(if i % 5 == 0 { "drwxr-xr-x  2 root root     4096 Dec 31 20:45 dir $i" } else { "-rwxr-xr-x  1 root root ${1000 + i} Dec 31 20:45 run$i.sh" })
+        hits.push("src/deep/file${i / 10}.rs:$i:let a = $i")
+        paths.push("src/very/deep/folder${i / 20}/name$i.txt")
+    }
+    let a = of(t, ls, 4000).text
+    assert a.contains("dir 5/") && a.contains("1006 run6.sh*") && !a.contains("root")
+    let b = of(t, hits, 4000).text
+    assert b.starts_with("src/deep/file0.rs:\n 0:let a = 0") && b.contains(" 39:let a = 39")
+    let c = of(t, paths, 4000).text
+    assert c.starts_with("src/very/deep/folder0/: name0.txt name1.txt") && c.contains("name39.txt")
+}

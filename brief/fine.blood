@@ -1,0 +1,114 @@
+namespace bloodbank.brief
+
+/// Lines that only say that all goes well. Many of the same kind become one line with a count.
+@derive(Copy, Eq, Show)
+pub enum Fine {
+    Passed
+    Skipped
+    Built
+    Fetched
+    /// Dropped without a count: hints and headings that belong to other lines.
+    Hint
+}
+
+priv fn any_starts(lines: [str], with: str) -> bool { for l in lines { if l.starts_with(with) { return true } }; false }
+priv fn starts(l: str, with: [str]) -> bool { for w in with { if l.starts_with(w) { return true } }; false }
+
+pub fn fine(line: str) -> Option<Fine> {
+    let l = line.trim()
+    if l.is_empty() { return .None }
+    // cargo, Python's unittest: `test a::b ... ok`
+    if l.ends_with(" ... ok") || l.contains(" ... ok (") { return .Some(.Passed) }
+    if l.starts_with("test ") && l.contains(" ... ignored") || l.contains(" ... skipped") { return .Some(.Skipped) }
+    // pytest -v: `tests/a.py::test_b PASSED [ 10%]`
+    if l.contains("::") && (l.contains(" PASSED") || l.starts_with("PASSED ")) && !l.contains("FAILED") { return .Some(.Passed) }
+    if l.contains("::") && (l.contains(" SKIPPED") || l.starts_with("SKIPPED ")) { return .Some(.Skipped) }
+    if starts(l, ["--- PASS: ", "✓ ", "✔ ", "√ ", "PASS "]) { return .Some(.Passed) }
+    if starts(l, ["--- SKIP: ", "↓ "]) { return .Some(.Skipped) }
+    if starts(l, ["=== RUN ", "=== PAUSE ", "=== CONT ", "=== NAME "]) { return .Some(.Hint) }
+    // TAP: `ok 12 - name`, Go: `ok   package  0.01s`
+    if l.starts_with("ok ") && l.len() > 3 && !matters(l) { return .Some(if l.contains("# SKIP") || l.contains("# skip") { .Skipped } else { .Passed }) }
+    if l.starts_with("?") && l.contains("[no test files]") { return .Some(.Skipped) }
+    if matters(l) { return .None }
+    if starts(l, ["Compiling ", "Checking ", "Building ", "Fresh ", "Dirty ", "Scanning dependencies", "[javac]", "Processing "]) || is_step(l) || l.starts_with("> Task :") { return .Some(.Built) }
+    if starts(l, [
+        "Downloading ", "Downloaded ", "Collecting ", "Requirement already satisfied", "Using cached ", "Obtaining ", "Preparing metadata", "Installing build dependencies", "Getting requirements to build",
+        "go: downloading ", "npm http ", "[INFO] Download", "Get:", "Hit:", "Ign:", "Unpacking ", "Selecting previously", "Preparing to unpack", "Setting up ", "Processing triggers",
+        "Reading package lists", "Building dependency tree", "Reading state information", "remote: Counting", "remote: Compressing", "remote: Enumerating", "Receiving objects:", "Resolving deltas:",
+        "Enumerating objects:", "Counting objects:", "Compressing objects:", "Writing objects:", "Delta compression", "Pulling fs layer", "Waiting", "Verifying Checksum", "Download complete", "Pull complete", "Updating crates", "Locking ", "Adding "
+    ]) { return .Some(.Fetched) }
+    if l.starts_with("(use \"git ") || l.starts_with("make[") && (l.contains(": Entering directory") || l.contains(": Leaving directory")) { return .Some(.Hint) }
+    .None
+}
+
+/// CMake and ninja: `[ 12%] Building …`, `[12/340] CXX …`.
+priv fn is_step(l: str) -> bool {
+    if !l.starts_with("[") { return false }
+    let end = l.find("]") ?? 0
+    if end < 2 || end > 14 || end + 2 > l.len() { return false }
+    let inner = l[1..end].trim()
+    let digits: u64 = 0
+    for i in 0..inner.len() { let c = inner.byte(i); if c >= '0' && c <= '9' { digits += 1 } else if c != '%' && c != '/' && c != ' ' { return false } }
+    digits > 0 && (inner.contains("%") || inner.contains("/"))
+}
+
+priv fn told(kind: Fine, n: u64) -> str {
+    match kind {
+        .Passed => "[$n passed]"
+        .Skipped => "[$n skipped]"
+        .Built => "[$n build steps]"
+        .Fetched => "[$n lines about downloads]"
+        .Hint => ""
+    }
+}
+
+/// TAP, as Node's test runner prints it: a passed test takes seven lines (`# Subtest`, `ok`, and a block between
+/// `---` and `...`). Only its `ok` line stays, for `fold_fine` to count.
+priv fn fold_tap(lines: [str]) -> Vec<str> {
+    if !any_starts(lines, "TAP version") { return lines.to_vec() }
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines[i]
+        let t = l.trim()
+        // The heading says nothing that the result line does not say again.
+        if t.starts_with("# Subtest: ") { i += 1; continue }
+        out.push(l.clone())
+        i += 1
+        if t.starts_with("ok ") && i < lines.len() && lines[i].trim() == "---" {
+            let end = i
+            while end < lines.len() && lines[end].starts_with(" ") && lines[end].trim() != "..." && !matters(lines[end]) { end += 1 }
+            if end < lines.len() && lines[end].trim() == "..." { i = end + 1 }
+        }
+    }
+    out
+}
+
+/// Runs of such lines as one. A single one stays as it is.
+priv fn fold_fine(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let open: Vec<(Fine, u64, str)> = []
+    for l in lines {
+        match fine(l) {
+            .Some(.Hint) => {}
+            .Some(k) => {
+                let at: Option<u64> = .None
+                for i in 0..open.len() { if open[i].0 == k { at = .Some(i) } }
+                match at { .Some(i) => { open[i].1 += 1 }, .None => open.push((k, 1, l.clone())) }
+            }
+            .None => {
+                // An empty line between two of them does not part them.
+                if l.trim().is_empty() && open.len() > 0 { continue }
+                close(mut out, mut open)
+                out.push(l.clone())
+            }
+        }
+    }
+    close(mut out, mut open)
+    out
+}
+
+priv fn close(mut out: Vec<str>, mut open: Vec<(Fine, u64, str)>) {
+    for (k, n, first) in open { out.push(if n == 1 { first.clone() } else { told(k, n) }) }
+    open.clear()
+}

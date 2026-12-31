@@ -1,0 +1,152 @@
+namespace bloodbank.brief
+
+pub struct Brief {
+    text: str
+    /// Whether anything is missing that was in the output.
+    cut: bool
+    before: u64
+    after: u64
+}
+
+/// Up to here an output is passed on as it is.
+priv const SHORT: u64 = 300
+
+/// `max`: the most tokens the model gets.
+pub fn brief(t: bloodbank.tokens.Table, output: str, max: u64) -> Brief {
+    let whole = clean(output)
+    let before = bloodbank.tokens.count(t, output)
+    let cleaned = bloodbank.tokens.count(t, whole)
+    if cleaned <= std.num.min<u64>(SHORT, max) { return Brief { text: whole, cut: false, before, after: cleaned } }
+    let lines: Vec<str> = whole.lines()
+    lines = fold_log(lines)
+    lines = fold_diff(lines)
+    lines = fold_ls(lines)
+    lines = fold_tap(lines)
+    lines = fold_fine(lines)
+    lines = fold_frames(lines)
+    lines = fold_same(lines)
+    lines = fold_matches(lines)
+    lines = fold_paths(lines)
+    lines = shorten_lines(lines)
+    let text = std.text.join(lines, "\n")
+    let after = bloodbank.tokens.count(t, text)
+    // Marks cost tokens too. If they do not pay, leave it whole.
+    if after * 20 > cleaned * 19 { text = whole.clone(); after = cleaned; lines = whole.lines() }
+    if after > max { text = fit(t, lines, max); after = bloodbank.tokens.count(t, text) }
+    let cut = text != whole
+    Brief { cut, text, before, after }
+}
+
+/// Equal lines in a row, and, from six on, lines that differ only in their numbers: the first two and the last.
+priv fn fold_same(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines[i]
+        let n = i + 1
+        while n < lines.len() && lines[n] == l { n += 1 }
+        if l.trim().is_empty() { if out.len() > 0 { out.push("") }; i = n; continue }
+        if n - i >= 3 { out.push("$l  [${n - i} times]"); i = n; continue }
+        n = i
+        // Only where numbers are details of a sentence: a table of numbers is data, and so are places in code.
+        if words_in(l) >= 3 && match_path(l) is .None {
+            let shape = shape_of(l)
+            while n < lines.len() && !matters(lines[n]) && shape_of(lines[n]) == shape { n += 1 }
+        }
+        if n - i >= 6 {
+            out.push(l.clone()); out.push(lines[i + 1].clone())
+            out.push("[${n - i - 3} more like these]")
+            out.push(lines[n - 1].clone())
+            i = n
+            continue
+        }
+        out.push(l.clone())
+        i += 1
+    }
+    while out.len() > 0 && out[out.len() - 1].is_empty() { out.truncate(out.len() - 1) }
+    out
+}
+
+/// The line with every number (also hexadecimal of eight and more) as `#`.
+priv fn shape_of(l: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < l.len() {
+        let e = i
+        let digits = false
+        while e < l.len() && (l.byte(e) >= '0' && l.byte(e) <= '9' || l.byte(e) >= 'a' && l.byte(e) <= 'f') { if l.byte(e) <= '9' { digits = true }; e += 1 }
+        let decimal = i
+        while decimal < l.len() && l.byte(decimal) >= '0' && l.byte(decimal) <= '9' { decimal += 1 }
+        if digits && e - i >= 8 { b.push_byte('#'); i = e } else if decimal > i { b.push_byte('#'); i = decimal } else { b.push_byte(l.byte(i)); i += 1 }
+    }
+    b.to_str() ?? l.clone()
+}
+
+/// Words of at least three letters.
+priv fn words_in(l: str) -> u64 {
+    let (n, run) = (0u64, 0u64)
+    for i in 0..l.len() {
+        let c = l.byte(i) | 0x20
+        if c >= 'a' && c <= 'z' { run += 1; if run == 3 { n += 1 } } else { run = 0 }
+    }
+    n
+}
+
+priv const LONG: u64 = 600
+
+/// A very long line keeps its beginning and its end.
+priv fn shorten_lines(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in lines {
+        if l.len() <= LONG { out.push(l.clone()); continue }
+        let a = LONG * 2 / 3
+        let b = l.len() - LONG / 4
+        while l.byte(a) & 0xc0 == 0x80 { a -= 1 }
+        while l.byte(b) & 0xc0 == 0x80 { b += 1 }
+        out.push("${l[0..a]} [${b - a} characters] ${l[b..l.len()]}")
+    }
+    out
+}
+
+/// At most `max` tokens: a third from the beginning, a third from the end, and in between the lines that report
+/// problems, each with the line after it. If even those are too many, the first of them. What is left over goes
+/// to the beginning. In a `git diff` the names of the files count instead, so that none of them is missing.
+priv fn fit(t: bloodbank.tokens.Table, lines: [str], max: u64) -> str {
+    let n = lines.len()
+    let cost: Vec<u64> = []
+    for l in lines { cost.push(bloodbank.tokens.count(t, l) + 1) }
+    let keep: Vec<bool> = Vec.filled(n, false)
+    let left = max - std.num.min<u64>(max, 40)
+    let part = left / 3
+    let diff = any_starts(lines, "=== ") && any_starts(lines, "@@ ")
+    let used: u64 = 0
+    let i: u64 = 0
+    while i < n && used + cost[i] <= part { keep[i] = true; used += cost[i]; i += 1 }
+    let from_end: u64 = 0
+    let k = n
+    while k > i && from_end + cost[k - 1] <= part { k -= 1; keep[k] = true; from_end += cost[k] }
+    used += from_end
+    let hidden: u64 = 0
+    // Each gap needs a mark of its own.
+    for j in i..k {
+        if !(if diff { lines[j].starts_with("=== ") } else { matters(lines[j]) }) { continue }
+        for m in [j, j + 1] { if m < k && !keep[m] { if used + cost[m] + 8 <= left { keep[m] = true; used += cost[m] + 8 } else if m == j { hidden += 1 } } }
+    }
+    while i < k {
+        if !keep[i] { if used + cost[i] > left { break }; keep[i] = true; used += cost[i] }
+        i += 1
+    }
+    let out: Vec<str> = []
+    let j: u64 = 0
+    while j < n {
+        if keep[j] { out.push(lines[j].clone()); j += 1; continue }
+        let e = j
+        while e < n && !keep[e] { e += 1 }
+        // The mark costs more than a short line.
+        if e - j == 1 && cost[j] <= 9 { out.push(lines[j].clone()); j = e; continue }
+        out.push("[${e - j} lines left out]")
+        j = e
+    }
+    if hidden > 0 { out.push("[$hidden of the lines left out may report problems]") }
+    std.text.join(out, "\n")
+}

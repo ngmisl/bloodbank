@@ -9,6 +9,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             "cage-inner" => bloodbank.cage.inner()
             "cage" => cage_command(args[1..args.len()])
             "tokens" => tokens_command(args[1..args.len()])
+            "brief" => brief_command(args[1..args.len()])
             _ => 2
         }
     }
@@ -74,4 +75,16 @@ priv fn tokens_command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodbank tokens: $path: $kind"); 2 }
         std.Malformed { .. } => { std.sys.Stdio.eprintln("bloodbank tokens: this is no text"); 2 }
     }
+}
+
+/// `bloodbank brief [MAX]`: shortens what comes in, as the model would see it. The saving goes to stderr.
+priv fn brief_command(args: [str]) -> u8 needs { std.sys.Stdio } {
+    try {
+        let t = bloodbank.tokens.Table.load()
+        let max = if args.len() > 0 { std.num.parse_u64(args[0])? } else { 4000 }
+        let b = bloodbank.brief.brief(t, std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?, max)
+        std.sys.Stdio.write_out("${b.text}\n")?
+        std.sys.Stdio.eprintln("${b.before} tokens before, ${b.after} after")
+        0
+    } catch { _ => { std.sys.Stdio.eprintln("bloodbank brief: this is no text"); 2 } }
 }

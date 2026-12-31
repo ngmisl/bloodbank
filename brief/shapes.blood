@@ -1,0 +1,181 @@
+namespace bloodbank.brief
+
+// Known shapes of output, said with fewer words. Each works on lines and leaves what it does not know.
+
+priv fn is_hash(s: str) -> bool {
+    if s.len() < 7 { return false }
+    for i in 0..s.len() { let c = s.byte(i); if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false } }
+    true
+}
+
+/// `git log`: a line for each commit, if there are more than three. With few, the whole messages count.
+priv fn fold_log(lines: [str]) -> Vec<str> {
+    let commits: u64 = 0
+    for l in lines { if l.starts_with("commit ") && is_hash(first_word(l[7..l.len()])) { commits += 1 } }
+    if commits <= 3 { return lines.to_vec() }
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines[i]
+        if !(l.starts_with("commit ") && is_hash(first_word(l[7..l.len()]))) { out.push(l.clone()); i += 1; continue }
+        let hash = first_word(l[7..l.len()])
+        let refs = l[7 + hash.len()..l.len()]
+        let who: str = ""
+        let when: str = ""
+        let title: str = ""
+        let more: u64 = 0
+        i += 1
+        while i < lines.len() && !lines[i].starts_with("commit ") {
+            let m = lines[i]
+            if title.is_empty() && starts(m, ["Author:", "Date:", "Merge:", "AuthorDate:", "Commit:", "CommitDate:"]) {
+                if m.starts_with("Author:") { let w = m[7..m.len()].trim(); let at = w.find(" <") ?? w.len(); who = w[0..at].clone() } else if m.starts_with("Date:") { when = m[5..m.len()].trim().clone() }
+            } else if m.starts_with("    ") && !who.is_empty() { if title.is_empty() { title = m.trim().clone() } else if !m.trim().is_empty() { more += 1 } } else if !m.is_empty() { break }
+            i += 1
+        }
+        if title.is_empty() { out.push(l.clone()); if !who.is_empty() { out.push("($who, $when)") }; continue }
+        out.push("${hash[0..std.num.min<u64>(hash.len(), 9)]}$refs $title ($who, $when)${if more > 0 { " [$more more lines]" } else { "" }}")
+    }
+    out
+}
+
+priv fn first_word(s: str) -> str { let end = s.find(" ") ?? s.len(); s[0..end].clone() }
+
+/// Files that programs write: nobody reads their changes line by line.
+priv fn is_made(path: str) -> bool {
+    for n in ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "Cargo.lock", "poetry.lock", "uv.lock", "Gemfile.lock", "composer.lock", "go.sum", "flake.lock", "package.lock", ".min.js", ".min.css", ".map", ".snap"] { if path.ends_with(n) { return true } }
+    false
+}
+
+/// `git diff`: one line for a file's name instead of four, and only a count for files that programs write.
+priv fn fold_diff(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        if !lines[i].starts_with("diff --git ") { out.push(lines[i].clone()); i += 1; continue }
+        let l = lines[i]
+        let at = l.find(" b/") ?? 0
+        let name = if at > 0 { l[at + 3..l.len()] } else { l[11..l.len()] }
+        let notes: Vec<str> = []
+        i += 1
+        // The head: until the first piece of the change or the next file.
+        while i < lines.len() && !lines[i].starts_with("@@") && !lines[i].starts_with("diff --git ") {
+            let h = lines[i]
+            if h.starts_with("new file") { notes.push("new") } else if h.starts_with("deleted file") { notes.push("deleted") } else if h.starts_with("rename from ") { notes.push("was ${h[12..h.len()]}") } else if h.starts_with("old mode") || h.starts_with("new mode") || h.starts_with("Binary") { notes.push(h.clone()) } else if !starts(h, ["index ", "--- ", "+++ ", "similarity ", "dissimilarity ", "rename to ", "copy "]) { break }
+            i += 1
+        }
+        let head = "=== $name${if notes.len() > 0 { " (${std.text.join(notes, ", ")})" } else { "" }}"
+        if is_made(name) {
+            let (plus, minus) = (0u64, 0u64)
+            while i < lines.len() && !lines[i].starts_with("diff --git ") && (lines[i].is_empty() || starts(lines[i], ["@@", "+", "-", " ", "\\"])) { if lines[i].starts_with("+") { plus += 1 } else if lines[i].starts_with("-") { minus += 1 }; i += 1 }
+            out.push("$head [made by a program: +$plus -$minus lines]")
+        } else { out.push(head) }
+    }
+    out
+}
+
+/// `path:12:text` for many lines of one file: the path once.
+priv fn fold_matches(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let .Some(path) = match_path(lines[i]) else { out.push(lines[i].clone()); i += 1; continue }
+        let n = i
+        while n < lines.len() && lines[n].starts_with("$path:") && match_path(lines[n]) is .Some(p2) && p2 == path { n += 1 }
+        if n - i < 2 { out.push(lines[i].clone()); i += 1; continue }
+        out.push("$path:")
+        while i < n { out.push(" ${lines[i][path.len() + 1..lines[i].len()]}"); i += 1 }
+    }
+    out
+}
+
+priv fn match_path(l: str) -> Option<str> {
+    let at = l.find(":") ?? 0
+    if at == 0 || at > 200 { return .None }
+    let k = at + 1
+    while k < l.len() && l.byte(k) >= '0' && l.byte(k) <= '9' { k += 1 }
+    let path = l[0..at]
+    if k == at + 1 || k >= l.len() || l.byte(k) != ':' || path.contains(" ") || !(path.contains("/") || path.contains(".")) { return .None }
+    .Some(path.clone())
+}
+
+/// A list of paths: the folder once, then the names in it.
+priv fn fold_paths(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let dir = folder_of(lines[i])
+        let n = i
+        while !dir.is_empty() && n < lines.len() && folder_of(lines[n]) == dir { n += 1 }
+        if n - i < 3 { out.push(lines[i].clone()); i += 1; continue }
+        let names: Vec<str> = []
+        while i < n { names.push(lines[i][dir.len()..lines[i].len()].clone()); i += 1 }
+        out.push("$dir: ${std.text.join(names, " ")}")
+    }
+    out
+}
+
+priv fn folder_of(l: str) -> str {
+    if l.is_empty() || l.len() > 300 { return "" }
+    let last: u64 = 0
+    for i in 0..l.len() {
+        let c = l.byte(i)
+        if c <= ' ' || c == ':' || c == '"' || c == '(' || c == '=' || c == '<' || c == ',' || c == ';' || c == '*' { return "" }
+        if c == '/' { last = i + 1 }
+    }
+    if last == l.len() { "" } else { l[0..last].clone() }
+}
+
+/// `ls -l`, from ten entries on: size and name. A `/` marks folders, `*` programs, `->` links.
+priv fn fold_ls(lines: [str]) -> Vec<str> {
+    let n: u64 = 0
+    for l in lines { if is_ls(l) { n += 1 } }
+    if n < 10 { return lines.to_vec() }
+    let out: Vec<str> = []
+    for l in lines {
+        if l.starts_with("total ") && l.len() < 20 { continue }
+        if !is_ls(l) { out.push(l.clone()); continue }
+        let words: Vec<str> = []
+        let at: u64 = 0
+        // Eight columns, then the name, which may have spaces.
+        while words.len() < 8 && at < l.len() {
+            while at < l.len() && l.byte(at) == ' ' { at += 1 }
+            let end = at
+            while end < l.len() && l.byte(end) != ' ' { end += 1 }
+            words.push(l[at..end].clone())
+            at = end
+        }
+        let name = if at + 1 < l.len() { l[at + 1..l.len()] } else { "" }
+        if name == "." || name == ".." { continue }
+        out.push(if l.starts_with("d") { "$name/" } else if l.starts_with("l") { name.clone() } else { "${words[4]} $name${if l.byte(3) == 'x' { "*" } else { "" }}" })
+    }
+    out
+}
+
+priv fn is_ls(l: str) -> bool {
+    if l.len() < 40 || !(l.starts_with("-") || l.starts_with("d") || l.starts_with("l")) { return false }
+    for i in 1u64..10 { let c = l.byte(i); if !(c == 'r' || c == 'w' || c == 'x' || c == '-' || c == 's' || c == 'S' || c == 't' || c == 'T') { return false } }
+    let k: u64 = if l.byte(10) == ' ' { 11 } else { 12 }
+    while l.byte(k) == ' ' { k += 1 }
+    l.byte(k) >= '0' && l.byte(k) <= '9'
+}
+
+/// Steps of a stack trace inside libraries, three or more in a row.
+priv fn fold_frames(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let n = i
+        while n < lines.len() && is_library_frame(lines[n]) { n += 1; if n < lines.len() && lines[n - 1].trim().starts_with("File \"") && !lines[n].trim().starts_with("File \"") && lines[n].starts_with("    ") && !matters(lines[n]) { n += 1 } }
+        if n - i < 3 { out.push(lines[i].clone()); i += 1; continue }
+        out.push("    [${n - i} lines of the trace inside libraries]")
+        i = n
+    }
+    out
+}
+
+priv fn is_library_frame(line: str) -> bool {
+    let l = line.trim()
+    if !(l.starts_with("at ") || l.starts_with("File \"") || l.starts_with("from ")) { return false }
+    for w in ["node_modules/", "node:internal", "(node:", "site-packages/", "/usr/lib/", "/usr/local/lib/", "/rustc/", ".cargo/registry", "java.base/", "sun.reflect", "org.junit", "jdk.internal", "/gems/"] { if l.contains(w) { return true } }
+    false
+}

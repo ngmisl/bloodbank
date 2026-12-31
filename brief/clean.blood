@@ -1,0 +1,84 @@
+/// Shortens what commands print, so that a model pays only for what tells it something. The idea is rtk's
+/// (https://github.com/rtk-ai/rtk); the rules and the code are our own.
+///
+/// What it promises: lines that report a problem stay, whatever is left out is counted in [brackets], and a
+/// short output is not touched, apart from colours and progress bars.
+namespace bloodbank.brief
+
+/// Without colours and other signals to a terminal, and with every line as it looked in the end: a progress
+/// bar that redraws itself a hundred times is one line.
+pub fn clean(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let b = text
+    let n = b.len()
+    let line: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let c = b.byte(i)
+        if c == 27 { i = after_escape(b, i); continue }
+        if c == '\r' {
+            // Before a line end it means nothing, elsewhere the line starts again.
+            let k = i
+            while k < n && b.byte(k) == '\r' { k += 1 }
+            if k < n && b.byte(k) != '\n' { out.truncate(line) }
+            i = k
+            continue
+        }
+        if c == 8 { if out.len() > line { out.truncate(out.len() - 1) }; i += 1; continue }
+        if c == '\n' {
+            while out.len() > line && (out.byte(out.len() - 1) == ' ' || out.byte(out.len() - 1) == '\t') { out.truncate(out.len() - 1) }
+            out.push_byte(c)
+            line = out.len()
+            i += 1
+            continue
+        }
+        if c >= 32 || c == '\t' { out.push_byte(c) }
+        i += 1
+    }
+    out.to_str() ?? text.clone()
+}
+
+priv fn after_escape(b: str, from: u64) -> u64 {
+    let n = b.len()
+    let i = from + 1
+    if i >= n { return n }
+    let c = b.byte(i)
+    i += 1
+    if c == '[' { while i < n && !(b.byte(i) >= 0x40 && b.byte(i) <= 0x7e) { i += 1 }; return std.num.min<u64>(i + 1, n) }
+    if c == ']' || c == 'P' || c == '_' || c == '^' {
+        // Until a bell or ESC \. Never past the line: a broken one would swallow everything.
+        while i < n && b.byte(i) != 7 && b.byte(i) != 27 && b.byte(i) != '\n' { i += 1 }
+        if i < n && b.byte(i) == 7 { return i + 1 }
+        if i + 1 < n && b.byte(i) == 27 && b.byte(i + 1) == '\\' { return i + 2 }
+        return i
+    }
+    if c == '(' || c == ')' || c == '#' || c == '%' { return std.num.min<u64>(i + 1, n) }
+    // Never into the middle of a character.
+    if c >= 0x80 { i - 1 } else { i }
+}
+
+priv const TROUBLE: [str; 43] = [
+    "error", "fail", "panic", "fatal", "exception", "traceback", "denied", "cannot", "can't", "could not", "couldn't", "not found",
+    "no such", "undefined", "unexpected", "assert", "warning", "refused", "rejected", "invalid", "missing", "abort", "segfault", "segmentation",
+    "killed", "timed out", "timeout", "conflict", "mismatch", "unresolved", "unknown", "leak", "deadlock", "overflow", "core dumped",
+    "vulnerab", "expected", "wrong", "corrupt", "critical", "✗", "✕", "✖"
+]
+
+/// Whether a line may report a problem. Better one too many than one too few.
+pub fn matters(line: str) -> bool {
+    let l = line.lower()
+    for w in TROUBLE { if l.contains(w) { return !harmless(l) } }
+    false
+}
+
+/// `0 errors, 0 warnings` and the like report that there is no problem.
+priv fn harmless(l: str) -> bool {
+    let left: str = l.clone()
+    for z in ["0 failed", "0 failures", "0 failure", "0 errors", "0 error", "0 warnings", "0 warning", "no errors", "no error", "no failures", "no warnings", "no vulnerabilities", "0 vulnerabilities"] {
+        // `10 errors` ends in `0 errors` too.
+        if left.starts_with(z) { left = left[z.len()..left.len()].clone() }
+        for before in [" ", "(", ",", ":", ";", "="] { left = left.replace("$before$z", "$before") }
+    }
+    for w in TROUBLE { if left.contains(w) { return false } }
+    true
+}
