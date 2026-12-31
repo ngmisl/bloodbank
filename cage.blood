@@ -18,13 +18,7 @@ pub struct Plan {
     /// Exists, but empty: files with secrets inside the project.
     hide: Vec<str> = []
     net: bool = false
-    /// Whether to use namespaces. Without them, only file rules and the filter: see `Level`.
-    spaces: bool = true
 }
-
-/// How tight the cage is on this computer.
-@derive(Copy, Eq, Show)
-pub enum Level { Full, Reduced, Nothing }
 
 /// The exit code when the command never ran because there is no cage.
 pub const NOT_BUILT: u8 = 97
@@ -68,9 +62,8 @@ pub fn outer() -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, s
         let c = here()
         let me = std.sys.Process.self_path()?
         tie(c, false)?
-        if p.spaces { leave(p.net)? } else { adopt(c)? }
+        leave(p.net)?
         let exit = std.sys.run_raw_inherit(half(me, "cage-inner", text)?, as_is())?
-        if !p.spaces { end_children() }
         code_of(exit)
     } catch {
         NoCage { why } => refused(why)
@@ -80,7 +73,7 @@ pub fn outer() -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, s
     }
 }
 
-priv fn refused(why: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("no cage, so nothing ran: $why"); NOT_BUILT }
+priv fn refused(why: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("no sandbox, so nothing ran: $why. What to do about it: bloodbank doctor"); NOT_BUILT }
 
 /// The inner half: builds the cage around itself, then starts the command and waits. When it ends,
 /// everything the command left running ends too.
@@ -90,13 +83,13 @@ pub fn inner() -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, s
         let p = std.json.decode<Plan>(std.sys.Env.var(PLAN) ?? "")?
         let c = here()
         tie(c, true)?
-        if p.spaces { furnish(c, p)? }
+        furnish(c, p)?
         go(p.cwd)?
         guard_self()
-        give_up(c, p.spaces)?
-        rule(c, p, p.spaces)?
+        give_up(c)?
+        rule(c, p)?
         // With the network of this computer, sockets of its other programs would be in reach too.
-        silence(c, if p.spaces { .Usual { local: !p.net || rules_version() >= 6 } } else if p.net { .Usual { local: false } } else { .Nothing })?
+        silence(c, !p.net || rules_version() >= 6)?
         let env = std.sys.EnvMap.empty()
         for e in p.env { let at = e.find("=") ?? 0; env = env.set(e[0..at], e[at + 1..e.len()])? }
         program = found(p.run[0], env.get("PATH") ?? "/usr/bin:/bin")
@@ -121,15 +114,4 @@ priv fn found(program: str, path: str) -> str needs { std.sys.Fs } {
         if kind_of(at) is .Some(.File) { return at }
     }
     ""
-}
-
-/// Without a namespace of their own, programs left in the background have to be ended one by one.
-priv fn end_children() needs { std.sys.Fs, std.sys.Process } {
-    for round in 0u64..50 {
-        let left = std.sys.Fs.read_text("/proc/self/task/${std.sys.Process.pid()}/children") ?? ""
-        let some = false
-        for id in left.split(" ") { let n = std.num.parse_i64(id.trim()) ?? 0
-            if n > 1 { try { std.sys.Process.kill(n.to_u64(), 9)? } catch { _ => () }; some = true } }
-        if !some { return }
-    }
 }

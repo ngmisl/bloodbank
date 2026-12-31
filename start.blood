@@ -16,6 +16,9 @@ pub const HELP: str = """
     bloodbank models SERVICE [WORD]  the models of a service
     bloodbank use SERVICE/MODEL      the model for next time
 
+    bloodbank add clojure            let the agent write Clojure scripts: fetches Babashka
+    bloodbank doctor                 what works on this computer, and what to do about the rest
+
     bloodbank mcp [--net]            the agent's tools for any other agent, over MCP
     bloodbank cage [--net] COMMAND   run a command as the agent's commands run
     bloodbank tool NAME ARGUMENTS    run one tool of the agent
@@ -54,7 +57,7 @@ priv fn options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
 
 /// Where a program is, if the user has it.
 pub fn program(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
-    for d in (std.sys.Env.var("PATH") ?? "").split(":") {
+    for d in "${std.sys.Env.var("PATH") ?? ""}:${more_dir()}".split(":") {
         if !d.starts_with("/") { continue }
         if try { std.sys.Fs.stat("$d/$name")?.kind is .File } catch { _ => false } { return "$d/$name" }
     }

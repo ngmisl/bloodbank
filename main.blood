@@ -20,6 +20,8 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
             "use" => use_command(args[1..args.len()])
             "login" => login_command(args[1..args.len()])
             "logout" => logout_command(args[1..args.len()])
+            "add" => add_command(args[1..args.len()])
+            "doctor" => doctor_command()
             "help" | "--help" | "-h" => { let _ = try std.sys.Stdio.write_out(HELP); 0 }
             _ => if what.is_empty() || what.starts_with("-") { chat_command(args) } else { std.sys.Stdio.eprintln("bloodbank: there is no command $what\n\n$HELP"); 2 }
         }
@@ -124,7 +126,7 @@ pub fn site(project: str, bank: str, move wishes: bloodbank.cage.Wishes, net: bo
     }
     bloodbank.cage.Site {
         project: project.clone(), home: home(), bank: bank.clone(), tmp: "$own/tmp", nest: "$own/home"
-        path: std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin", wishes, net, way_out: move way_out, spaces: true
+        path: "${std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"}:${more_dir()}", wishes, net, way_out: move way_out
     }
 }
 

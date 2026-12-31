@@ -1,0 +1,117 @@
+namespace bloodbank
+
+// Programs that BloodBank can use but does not carry, fetched from their makers.
+
+/// Where they go. Commands in the cage see this folder too, but can't write it.
+priv fn more_dir() -> str needs { std.sys.Env } { "${data_dir()}/more" }
+
+/// Fetches an address into a file, or fails with what curl says.
+priv fn fetch_to(url: str, file: str) needs { std.sys.Process } fails { bloodbank.settings.Wrong } {
+    let o = try { std.sys.run_bytes(std.sys.Command { program: "curl", args: ["-q", "-fsSL", "--proto", "=https", "--retry", "2", "--connect-timeout", "20", "--max-time", "900", "-o", file.clone(), url.clone()], cwd: "", stdout: .Null, stderr: .Capture, timeout_ns: 920000000000 }, 100000)? } catch {
+        std.sys.IoError { kind, .. } => fail bloodbank.settings.Wrong { why: "curl did not start: $kind" }
+    }
+    if !(o.status is .Code { code: 0 }) { fail bloodbank.settings.Wrong { why: "$url could not be fetched: ${std.text.from_utf8_lossy(o.stderr).trim()}" } }
+}
+
+/// `bloodbank add clojure`
+priv fn add_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.len() != 1 || args[0] != "clojure" { tell("add what? There is: bloodbank add clojure"); return 2 }
+    let dir = "${more_dir()}/new-${std.sys.Process.pid()}"
+    let r: Result<str, str> = try { .Ok(add_clojure(dir)?) } catch {
+        bloodbank.settings.Wrong { why } => .Err(why)
+        std.sys.IoError { kind, path } => .Err("$path: $kind")
+        std.Malformed { .. } => .Err("what came is damaged")
+    }
+    let _ = try std.sys.Fs.remove_tree(dir)
+    match r {
+        .Ok(version) => { let _ = try std.sys.Stdio.write_out("The agent can write Clojure scripts now, with Babashka $version. They run in the sandbox like every command.\n"); 0 }
+        .Err(why) => { tell(why); 1 }
+    }
+}
+
+priv fn add_clojure(dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.settings.Wrong, std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all(dir)?
+    // The same places as in the installer of its makers.
+    fetch_to("https://raw.githubusercontent.com/babashka/babashka/master/resources/BABASHKA_RELEASED_VERSION", "$dir/version")?
+    let version = std.sys.Fs.read_text("$dir/version")?.trim().clone()
+    for b in std.bytes.of_str(version) { if !(b == 46 || (b >= 48 && b <= 57)) { fail bloodbank.settings.Wrong { why: "Babashka's newest version has a strange name" } } }
+    let machine = if !(std.os.host_cpu() is .X86_64) { "aarch64" } else { "amd64" }
+    let from = "https://github.com/babashka/babashka/releases/download/v$version/babashka-$version-linux-$machine-static.tar.gz"
+    std.sys.Stdio.eprintln("fetching $from")
+    fetch_to(from, "$dir/bb.tar.gz")?
+    fetch_to("$from.sha256", "$dir/sum")?
+    let want = std.text.split_whitespace(std.sys.Fs.read_text("$dir/sum")?)
+    let is = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("$dir/bb.tar.gz")?))
+    if want.len() == 0 || want[0].lower() != is { fail bloodbank.settings.Wrong { why: "what came is not what Babashka's makers published. Nothing was kept" } }
+    let o = std.sys.run_bytes(std.sys.Command { program: "tar", args: ["-xzf", "$dir/bb.tar.gz", "-C", dir.clone(), "bb"], cwd: "", stdout: .Null, stderr: .Capture, timeout_ns: 120000000000 }, 100000)?
+    if !(o.status is .Code { code: 0 }) { fail bloodbank.settings.Wrong { why: "tar could not unpack it: ${std.text.from_utf8_lossy(o.stderr).trim()}" } }
+    let t = std.sys.run_bytes(std.sys.Command { program: "$dir/bb", args: ["-e", "(+ 1 2)"], cwd: dir.clone(), env: .Some([]), stdout: .Capture, stderr: .Null, timeout_ns: 30000000000 }, 1000)?
+    if !(t.status is .Code { code: 0 }) || std.text.from_utf8_lossy(t.stdout).trim() != "3" { fail bloodbank.settings.Wrong { why: "Babashka does not run on this computer" } }
+    std.sys.Fs.rename("$dir/bb", "${more_dir()}/bb")?
+    version
+}
+
+priv fn number_in(file: str) -> i64 needs { std.sys.Fs } { try { std.num.parse_i64(std.sys.Fs.read_text(file)?.trim())? } catch { _ => -1 } }
+
+/// What keeps the sandbox from working here, and what changes it.
+priv fn why_no_cage(said: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let me = std.sys.Process.self_path() ?? "/path/to/bloodbank"
+    if number_in("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") == 1 {
+        return """
+            Ubuntu allows this only to programs that it knows. Let it know BloodBank, once:
+
+                sudo tee /etc/apparmor.d/bloodbank <<'END'
+                abi <abi/4.0>,
+                include <tunables/global>
+                profile bloodbank $me flags=(unconfined) {
+                  userns,
+                }
+                END
+                sudo apparmor_parser -r /etc/apparmor.d/bloodbank
+
+            Do it again if you move the file.
+            """
+    }
+    if number_in("/proc/sys/kernel/unprivileged_userns_clone") == 0 { return "This system has turned off what it needs. On again, until the next start: sudo sysctl kernel.unprivileged_userns_clone=1" }
+    if number_in("/proc/sys/user/max_user_namespaces") == 0 { return "This system has turned off what it needs. On again, until the next start: sudo sysctl user.max_user_namespaces=15000" }
+    if std.sys.Fs.exists("/.dockerenv") ?? false { return "This is a container, and it does not allow a sandbox within it. Docker does with: --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined" }
+    "It said: $said"
+}
+
+/// `bloodbank doctor`
+priv fn doctor_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let out: Vec<str> = []
+    let bad = false
+    let say = ""
+    // A real command in a real cage, in a folder of its own.
+    let dir = "${state_dir()}/doctor-${std.sys.Process.pid()}"
+    let cage: Result<str, str> = try {
+        std.sys.Fs.make_dir_all("$dir/project")?
+        for d in ["tmp", "nest"] { std.sys.Fs.make_dir_all("$dir/$d")? }
+        let s = bloodbank.cage.Site { project: "$dir/project", home: home(), tmp: "$dir/tmp", nest: "$dir/nest", path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", wishes: bloodbank.cage.Wishes {}, net: false }
+        let c = bloodbank.cage.command(std.sys.Process.self_path()?, bloodbank.cage.plan(s, ["sh", "-c", "echo in; ls ${home()} 2>/dev/null | head -1; (echo x > /usr/x) 2>/dev/null && echo wrote; true"], "$dir/project", false))
+        c.timeout_ns = 20000000000
+        let o = std.sys.run_bytes(c, 100000)?
+        let text = std.text.from_utf8_lossy(o.stdout).trim().clone()
+        if text == "in" { .Ok(text) } else { .Err(text) }
+    } catch { std.sys.IoError { kind, path } => .Err("$path: $kind") }
+    let _ = try std.sys.Fs.remove_tree(dir)
+    match cage {
+        .Ok(_) => out.push("✓ sandbox: commands see only the project, and write only there")
+        .Err(said) => { bad = true; out.push("✗ sandbox: it does not work here, so BloodBank runs no commands.\n  ${why_no_cage(said).trim().replace("\n", "\n  ")}") }
+    }
+    if program("curl").is_empty() { bad = true; out.push("✗ curl: missing. BloodBank talks to models with it") } else { out.push("✓ curl") }
+    let tools = bank()
+    out.push(if tools.is_empty() { "- its own tools: this build carries none. Build it with: sh build.sh" } else { "✓ its own tools: ${std.text.join((std.sys.Fs.list("$tools/bin") ?? []).map({ e => e.name.clone() }), ", ")}" })
+    out.push(if program("bb").is_empty() { "- Clojure scripts: not yet. Add them with: bloodbank add clojure" } else { "✓ Clojure scripts, with ${program("bb")}" })
+    try {
+        let s = bloodbank.settings.load(config_dir())?
+        let all = available(s)
+        if all.len() == 0 { bad = true; out.push("✗ models: none yet. Start with: bloodbank login") } else { out.push("✓ models: ${std.text.join(all.map({ a => a.0.clone() }), ", ")}${if s.model.is_empty() { "" } else { ". You use ${s.model}" }}") }
+        let found = bloodbank.web.searches(config_dir(), s.search)
+        out.push(if found.len() == 0 { "- web search: none of your own. claude and codex search themselves. For others: tell the agent what you have, it connects it" } else { "✓ web search: ${std.text.join(found.map({ x => x.name.clone() }), ", ")}" })
+        if s.mcp.len() > 0 { out.push("✓ MCP servers in your settings: ${std.text.join(s.mcp.keys(), ", ")}") }
+    } catch { bloodbank.settings.Wrong { why } => { bad = true; out.push("✗ settings: $why") } }
+    let _ = try std.sys.Stdio.write_out("${std.text.join(out, "\n")}\n")
+    if bad { 1 } else { 0 }
+}

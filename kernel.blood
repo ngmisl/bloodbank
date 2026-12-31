@@ -134,9 +134,6 @@ pub fn tie(c: Calls, own_session: bool) needs { Kernel } fails { NoCage } {
     if own_session { let _ = Kernel.setsid() ?? 0 }
 }
 
-/// Programs that outlive their parent come to this one, so that it can end them.
-pub fn adopt(c: Calls) needs { Kernel } fails { NoCage } { prctl(c, "adopting", 36, 1, 0)? }
-
 /// The inner network has only the loopback, and it is off at first.
 priv fn loopback(c: Calls) needs { Kernel } fails { NoCage } {
     try {
@@ -213,24 +210,20 @@ pub fn furnish(c: Calls, p: Plan) needs { Kernel, std.sys.Fs } fails { NoCage } 
 }
 
 /// Gives up every power, for good, also for the programs started later.
-pub fn give_up(c: Calls, spaces: bool) needs { Kernel } fails { NoCage } {
-    if spaces {
-        for cap in 0u64..64 { let _ = Kernel.numbers(c.prctl, 24, cap, 0, 0, 0) ?? 0 }
-        // Being root inside means nothing either: no root powers on exec, and that stays so.
-        prctl(c, "securebits", 28, 0xef, 0)?
-        powers(c, 0)?
-    }
+pub fn give_up(c: Calls) needs { Kernel } fails { NoCage } {
+    for cap in 0u64..64 { let _ = Kernel.numbers(c.prctl, 24, cap, 0, 0, 0) ?? 0 }
+    // Being root inside means nothing either: no root powers on exec, and that stays so.
+    prctl(c, "securebits", 28, 0xef, 0)?
+    powers(c, 0)?
     prctl(c, "no new powers", 38, 1, 0)?
     // No core dumps: they would write memory into the project.
     let zero: Vec<u8> = Vec.filled(16, 0)
     try { let _ = Kernel.with_bytes(c.setrlimit, 4, mut zero, 0, 0)? } catch { std.os.Errno { code } => fail no("limits", std.os.Errno { code }) }
-    if spaces {
-        // Counted for this cage alone.
-        let many = std.bytes.Bytes.new()
-        many.push_u64_le(4096); many.push_u64_le(4096)
-        let m = many.view_of().to_vec()
-        try { let _ = Kernel.with_bytes(c.setrlimit, 6, mut m, 0, 0)? } catch { std.os.Errno { code } => fail no("limits", std.os.Errno { code }) }
-    }
+    // How many processes: counted for this cage alone.
+    let many = std.bytes.Bytes.new()
+    many.push_u64_le(4096); many.push_u64_le(4096)
+    let m = many.view_of().to_vec()
+    try { let _ = Kernel.with_bytes(c.setrlimit, 6, mut m, 0, 0)? } catch { std.os.Errno { code } => fail no("limits", std.os.Errno { code }) }
 }
 
 /// Which version of the kernel's file rules (Landlock) is there. 0: none.
@@ -243,25 +236,23 @@ priv const ALL_FILES: u64 = 0xffff
 priv const ON_FILE: u64 = 1 | 2 | 4 | 0x4000 | 0x8000
 
 /// File rules on top: only these paths, only in this way. They hold for all programs started later.
-pub fn rule(c: Calls, p: Plan, inside: bool) needs { Kernel, std.sys.Fs } fails { NoCage } {
+pub fn rule(c: Calls, p: Plan) needs { Kernel, std.sys.Fs } fails { NoCage } {
     let version = rules_version()
-    if version < 1 { if inside { return }; fail NoCage { why: "this kernel has no file rules (Landlock)" } }
+    // An old kernel: what the cage does not show can't be reached anyway.
+    if version < 1 { return }
     let known: u64 = if version == 1 { 0x1fff } else if version == 2 { 0x3fff } else if version < 5 { 0x7fff } else { ALL_FILES }
     let set = std.bytes.Bytes.new()
     set.push_u64_le(known)
-    // Without a network of its own to take away, at least no TCP.
-    set.push_u64_le(if version >= 4 && !p.net && !inside { 3 } else { 0 })
+    set.push_u64_le(0)
     // No sockets without a path, and no signals, to anything outside.
     set.push_u64_le(if version >= 6 { 3 } else { 0 })
     let size: u64 = if version < 4 { 8 } else if version < 6 { 16 } else { 24 }
     try {
         let rules = Kernel.bytes_first(444, set, size, 0)?
         let ways: Vec<(str, u64)> = []
-        for b in p.binds { ways.push((if inside { b.at.clone() } else { b.from.clone() }, if b.write { ALL_FILES & (1 << 6 | 1 << 11 ^ ALL_FILES) } else { READ | RUN })) }
+        for b in p.binds { ways.push((b.at.clone(), if b.write { ALL_FILES & (1 << 6 | 1 << 11 ^ ALL_FILES) } else { READ | RUN })) }
         for d in ["null", "zero", "full", "random", "urandom", "pts"] { ways.push(("/dev/$d", 2 | 4 | 8 | 0x4000 | 0x8000)) }
-        if inside {
-            ways.push(("/", 8)); ways.push(("/proc", READ)); ways.push(("/etc", READ)); ways.push(("/dev/shm", ALL_FILES & (1 << 6 | 1 << 11 ^ ALL_FILES)))
-        }
+        ways.push(("/", 8)); ways.push(("/proc", READ)); ways.push(("/etc", READ)); ways.push(("/dev/shm", ALL_FILES & (1 << 6 | 1 << 11 ^ ALL_FILES)))
         for (path, rights) in ways {
             let .Some(kind) = kind_of(path) else { continue }
             let dir = kind is .Dir
@@ -281,8 +272,8 @@ pub fn rule(c: Calls, p: Plan, inside: bool) needs { Kernel, std.sys.Fs } fails 
 }
 
 /// The filter for system calls: last, because the cage itself needs some of what it forbids.
-pub fn silence(c: Calls, s: Sockets) needs { Kernel } fails { NoCage } {
-    let steps = filter(c, s)
+pub fn silence(c: Calls, local: bool) needs { Kernel } fails { NoCage } {
+    let steps = filter(c, local)
     let code = packed(steps)
     let at = Kernel.address(mut code, [], 0)
     let b = std.bytes.Bytes.new()

@@ -29,7 +29,6 @@ pub struct Site {
     net: bool
     /// What programs need to reach the network from here, such as the address of a proxy: `NAME=value`.
     way_out: Vec<str> = []
-    spaces: bool
 }
 
 /// The home folder in the cage.
@@ -52,7 +51,7 @@ priv const ETC: [str; 26] = [
 ]
 
 pub fn plan(s: Site, run: [str], cwd: str, net: bool) -> Plan needs { std.sys.Fs } {
-    let p = Plan { run: run.to_vec(), cwd: cwd.clone(), env: [], binds: [], net, spaces: s.spaces }
+    let p = Plan { run: run.to_vec(), cwd: cwd.clone(), env: [], binds: [], net }
     // First, because tools or the project may live below them.
     p.binds.push(Bind { from: s.tmp.clone(), at: "/tmp", write: true })
     p.binds.push(Bind { from: s.nest.clone(), at: NEST, write: true })
