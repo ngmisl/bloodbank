@@ -1,0 +1,141 @@
+namespace bloodbank.cage
+
+// What a command may see, for a project on this computer.
+
+/// What the user allows beyond the usual. All paths of this computer.
+@derive(std.Json, Eq, Show)
+pub struct Wishes {
+    /// More places to read.
+    read: Vec<str> = []
+    /// More places to write.
+    write: Vec<str> = []
+    /// Files that would be hidden, because they look like secrets, but are needed.
+    show: Vec<str> = []
+    /// Names of settings of the environment that commands get, with their values.
+    env: Vec<str> = []
+}
+
+pub struct Site {
+    project: str
+    /// The home folder: only what tools need from it is shown.
+    home: str
+    /// Two folders of this program, for `/tmp` and for the home folder that commands see.
+    tmp: str
+    nest: str
+    path: str
+    wishes: Wishes
+    net: bool
+    spaces: bool
+}
+
+/// The home folder in the cage.
+pub const NEST: str = "/home/cage"
+
+priv fn is_there(p: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(p) ?? false }
+priv fn is_link(p: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.lstat(p)?.kind is .Symlink } catch { _ => false } }
+priv fn real(p: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(p) ?? p.clone() }
+priv fn within(path: str, dirs: [str]) -> bool { for d in dirs { if under(path, d) { return true } }; false }
+priv fn one_of(n: str, of: [str]) -> bool { for x in of { if n == x { return true } }; false }
+priv fn ends(n: str, with: [str]) -> bool { for w in with { if n.ends_with(w) { return true } }; false }
+priv fn under(path: str, dir: str) -> bool { path == dir || path.starts_with("$dir/") || dir == "/" }
+
+/// The parts of `/etc` that programs need, and none that hold passwords.
+priv const ETC: [str; 26] = [
+    "passwd", "group", "nsswitch.conf", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "localtime", "timezone",
+    "os-release", "ssl/certs", "ssl/openssl.cnf", "ca-certificates", "pki/tls/certs", "pki/ca-trust", "alternatives", "protocols", "services",
+    "mime.types", "magic", "fonts", "java-21-openjdk", "java-17-openjdk", "java-11-openjdk", "maven", "crypto-policies", "static"
+]
+
+pub fn plan(s: Site, run: [str], cwd: str) -> Plan needs { std.sys.Fs } {
+    let p = Plan { run: run.to_vec(), cwd: cwd.clone(), env: [], binds: [], net: s.net, spaces: s.spaces }
+    for d in ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt", "/nix/store", "/gnu/store", "/snap"] {
+        if is_link(d) { p.links.push(Link { at: d.clone(), to: std.sys.Fs.read_link(d) ?? "usr$d" }) } else if is_folder(d) { read(mut p, d) }
+    }
+    for e in ETC { if is_there("/etc/$e") { read(mut p, "/etc/$e") } }
+    if s.net { for e in ["resolv.conf", "hosts"] { if is_there("/etc/$e") { read(mut p, "/etc/$e") } } }
+    // Tools that live in the home folder, as far as PATH names them.
+    let dirs: Vec<str> = []
+    for d in s.path.split(":") {
+        if !d.starts_with("/") || !is_folder(d) || dirs.contains(d) { continue }
+        dirs.push(d.clone())
+        if within(d, ["/usr", "/bin", "/sbin", "/opt", "/nix/store", "/gnu/store", "/snap"]) { continue }
+        // `~/.tool/bin` needs its neighbours, but `~/bin` and `~/.local/bin` must not bring in everything.
+        let up = std.path.parent(d) ?? "/"
+        let alone = !d.ends_with("/bin") || !under(up, s.home) || up == s.home || up == "${s.home}/.local" || up == "${s.home}/.cargo"
+        read(mut p, if alone { d } else { up })
+        if up == "${s.home}/.cargo" { for x in ["${s.home}/.rustup", "$up/registry"] { if is_folder(x) { read(mut p, x) } } }
+    }
+    for w in s.wishes.read { if is_there(w) { read(mut p, w) } }
+    p.binds.push(Bind { from: s.tmp.clone(), at: "/tmp", write: true })
+    p.binds.push(Bind { from: s.nest.clone(), at: NEST, write: true })
+    for w in s.wishes.write { if is_there(w) { p.binds.push(Bind { from: real(w), at: w.clone(), write: true }) } }
+    p.binds.push(Bind { from: s.project.clone(), at: s.project.clone(), write: true })
+    guard(mut p, s)
+    p.env.push("PATH=${std.text.join(dirs, ":")}")
+    p.env.push("HOME=$NEST")
+    for e in ["TMPDIR=/tmp", "LANG=C.UTF-8", "TERM=dumb", "NO_COLOR=1", "GIT_TERMINAL_PROMPT=0", "PAGER=cat", "GIT_PAGER=cat", "DEBIAN_FRONTEND=noninteractive"] { p.env.push(e.clone()) }
+    p
+}
+
+priv fn read(mut p: Plan, at: str) needs { std.sys.Fs } { p.binds.push(Bind { from: real(at), at: at.clone() }) }
+
+/// Within the project: what would run outside later is read-only, what looks like a secret is empty.
+priv fn guard(mut p: Plan, s: Site) needs { std.sys.Fs } {
+    let git = "${s.project}/.git"
+    if is_folder(git) && !is_link(git) { guard_git(mut p, git) } else if is_there(git) {
+        // A worktree: its history lives elsewhere. Believed only if that place points back here, because a
+        // command could have written this file.
+        let to = (std.sys.Fs.read_text(git) ?? "").trim()
+        if to.starts_with("gitdir: ") {
+            let dir = to[8..to.len()]
+            let common = std.path.parent(std.path.parent(dir) ?? "/") ?? "/"
+            if dir.contains("/worktrees/") && (std.sys.Fs.read_text("$dir/gitdir") ?? "").trim() == git && is_there("$common/HEAD") {
+                guard_git(mut p, common)
+            }
+        }
+        read(mut p, git)
+    }
+    // Settings that editors, shells, other agents and this program follow.
+    for name in [".bloodbank", ".envrc", ".vscode", ".idea", ".claude", ".codex", ".mcp.json", ".cursor", ".gitmodules", ".husky"] {
+        let at = "${s.project}/$name"
+        if is_there(at) && !is_link(at) { read(mut p, at) }
+    }
+    let seen: u64 = 0
+    walk(mut p, s, s.project, 0, mut seen)
+}
+
+/// The folder itself is bound too, so that it can't be moved away and replaced by one with other hooks.
+priv fn guard_git(mut p: Plan, git: str) needs { std.sys.Fs } {
+    p.binds.push(Bind { from: git.clone(), at: git.clone(), write: true })
+    for name in ["hooks", "config", "config.worktree", "modules", "info/attributes"] { if is_there("$git/$name") { read(mut p, "$git/$name") } }
+}
+
+/// How many entries of the project are looked at: a limit, so that a huge project does not take forever.
+priv const LOOK_AT: u64 = 20000
+
+priv fn walk(mut p: Plan, s: Site, dir: str, depth: u64, mut seen: u64) needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        seen += 1
+        if seen > LOOK_AT || p.hide.len() >= 200 { return }
+        let at = "$dir/${e.name}"
+        if e.kind is .Dir {
+            if e.name == ".git" { if depth > 0 { guard_git(mut p, at) }; continue }
+            if one_of(e.name, ["node_modules", "target", ".venv", "venv", "vendor", "dist", "build", "__pycache__", ".cache"]) || depth >= 6 { continue }
+            if secret_folder(e.name) && !shown(s, at) { p.hide.push(at) } else { walk(mut p, s, at, depth + 1, mut seen) }
+        } else if e.kind is .File && secret_file(e.name) && !shown(s, at) { p.hide.push(at) }
+    }
+}
+
+priv fn shown(s: Site, at: str) -> bool { s.wishes.show.any { w => at == w || at == "${s.project}/$w" } }
+
+pub fn secret_folder(name: str) -> bool { one_of(name, [".ssh", ".gnupg", ".aws", ".kube", ".docker"]) }
+
+/// By its name. Examples and templates are no secrets, and neither are public keys.
+pub fn secret_file(name: str) -> bool {
+    let n = name.lower()
+    if ends(n, [".example", ".sample", ".template", ".dist", ".pub", ".md"]) { return false }
+    if n == ".env" || n.starts_with(".env.") || n.ends_with(".env") { return true }
+    if ends(n, [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".age", ".tfstate"]) { return true }
+    one_of(n, [".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "credentials.json", "secrets.json", "secrets.yaml", "secrets.yml", "service-account.json"])
+}

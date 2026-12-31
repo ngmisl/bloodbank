@@ -1,0 +1,117 @@
+namespace bloodbank.cage
+
+// The filter for system calls, as a little program for the kernel (classic BPF). Every instruction is
+// 8 bytes: what to do (u16), how far to jump if yes and if no (u8 each), and a number (u32).
+
+@derive(Copy, Eq, Show)
+pub struct Step { code: u16, yes: u8, no: u8, k: u32 }
+
+priv const LOAD: u16 = 0x20      // load 4 bytes of the call's record
+priv const AND: u16 = 0x54
+priv const IF_EQ: u16 = 0x15
+priv const IF_GE: u16 = 0x35
+priv const ANSWER: u16 = 0x06
+
+pub const ALLOW: u32 = 0x7fff0000
+pub const KILL: u32 = 0x80000000
+/// The call fails with this error, and the program can go on.
+pub fn refuse(errno: u32) -> u32 { 0x00050000 | errno }
+
+priv const EPERM: u32 = 1
+priv const ENOSYS: u32 = 38
+priv const EAFNOSUPPORT: u32 = 97
+
+/// New namespaces, in the flags of clone: mount, cgroup, uts, ipc, user, pid, net, time.
+priv const NEW_SPACES: u32 = 0x7E020080
+
+/// What sockets a program in the cage may open.
+@derive(Copy, Eq, Show)
+pub enum Sockets {
+    /// No sockets at all: where the network can't be taken away in another way.
+    Nothing
+    /// Only the ones for the internet, and for sockets between local programs if `local`.
+    Usual { local: bool }
+}
+
+pub fn filter(c: Calls, sockets: Sockets) -> Vec<Step> {
+    let p: Vec<Step> = []
+    p.push(Step { code: LOAD, yes: 0, no: 0, k: 4 })
+    p.push(Step { code: IF_EQ, yes: 1, no: 0, k: c.arch })
+    p.push(Step { code: ANSWER, yes: 0, no: 0, k: KILL })
+    p.push(Step { code: LOAD, yes: 0, no: 0, k: 0 })
+    if c.odd_from > 0 {
+        p.push(Step { code: IF_GE, yes: 0, no: 1, k: c.odd_from })
+        p.push(Step { code: ANSWER, yes: 0, no: 0, k: refuse(ENOSYS) })
+    }
+    for n in c.never {
+        p.push(Step { code: IF_EQ, yes: 0, no: 1, k: n })
+        p.push(Step { code: ANSWER, yes: 0, no: 0, k: refuse(EPERM) })
+    }
+    // The flags of clone3 are in memory, where a filter can't look. Told that it does not exist,
+    // libraries use clone, whose flags are visible.
+    p.push(Step { code: IF_EQ, yes: 0, no: 1, k: c.clone3 })
+    p.push(Step { code: ANSWER, yes: 0, no: 0, k: refuse(ENOSYS) })
+    p.push(Step { code: IF_EQ, yes: 0, no: 5, k: c.clone })
+    p.push(Step { code: LOAD, yes: 0, no: 0, k: 16 })
+    p.push(Step { code: AND, yes: 0, no: 0, k: NEW_SPACES })
+    p.push(Step { code: IF_EQ, yes: 0, no: 1, k: 0 })
+    p.push(Step { code: ANSWER, yes: 0, no: 0, k: ALLOW })
+    p.push(Step { code: ANSWER, yes: 0, no: 0, k: refuse(EPERM) })
+    // TIOCSTI and TIOCLINUX type into the terminal of whoever started this.
+    p.push(Step { code: IF_EQ, yes: 0, no: 5, k: c.ioctl.to_u32() })
+    p.push(Step { code: LOAD, yes: 0, no: 0, k: 24 })
+    p.push(Step { code: IF_EQ, yes: 1, no: 0, k: 0x5412 })
+    p.push(Step { code: IF_EQ, yes: 0, no: 1, k: 0x541C })
+    p.push(Step { code: ANSWER, yes: 0, no: 0, k: refuse(EPERM) })
+    p.push(Step { code: ANSWER, yes: 0, no: 0, k: ALLOW })
+    match sockets {
+        .Nothing => {
+            p.push(Step { code: IF_EQ, yes: 0, no: 1, k: c.socket.to_u32() })
+            p.push(Step { code: ANSWER, yes: 0, no: 0, k: refuse(EAFNOSUPPORT) })
+        }
+        .Usual { local } => {
+            let kinds: Vec<u32> = [2, 10]
+            if local { kinds.push(1) }
+            // Skips to the last answer if it is another call.
+            p.push(Step { code: IF_EQ, yes: 0, no: (kinds.len() * 2 + 6).to_u8(), k: c.socket.to_u32() })
+            p.push(Step { code: LOAD, yes: 0, no: 0, k: 16 })
+            for k in kinds {
+                p.push(Step { code: IF_EQ, yes: 0, no: 1, k })
+                p.push(Step { code: ANSWER, yes: 0, no: 0, k: ALLOW })
+            }
+            // Netlink only to ask for the network's addresses.
+            p.push(Step { code: IF_EQ, yes: 0, no: 3, k: 16 })
+            p.push(Step { code: LOAD, yes: 0, no: 0, k: 32 })
+            p.push(Step { code: IF_EQ, yes: 0, no: 1, k: 0 })
+            p.push(Step { code: ANSWER, yes: 0, no: 0, k: ALLOW })
+            p.push(Step { code: ANSWER, yes: 0, no: 0, k: refuse(EAFNOSUPPORT) })
+        }
+    }
+    p.push(Step { code: ANSWER, yes: 0, no: 0, k: ALLOW })
+    p
+}
+
+pub fn packed(p: [Step]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(p.len() * 8)
+    for s in p { b.push_u16_le(s.code); b.push_byte(s.yes); b.push_byte(s.no); b.push_u32_le(s.k) }
+    b.view_of().to_vec()
+}
+
+/// What the kernel would answer, for the tests. `args` holds the lower halves of the arguments.
+pub fn answer(p: [Step], arch: u32, call: u32, args: [u32]) -> u32 {
+    let a: u32 = 0
+    let i: u64 = 0
+    while i < p.len() {
+        let s = p[i]
+        i += 1
+        match s.code {
+            0x20 => { a = if s.k == 0 { call } else if s.k == 4 { arch } else { let n = (s.k - 16).to_u64() / 8; if n < args.len() { args[n] } else { 0 } } }
+            0x54 => { a = a & s.k }
+            0x15 => { i += if a == s.k { s.yes.to_u64() } else { s.no.to_u64() } }
+            0x35 => { i += if a >= s.k { s.yes.to_u64() } else { s.no.to_u64() } }
+            0x06 => { return s.k }
+            _ => { return KILL }
+        }
+    }
+    KILL
+}

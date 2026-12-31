@@ -1,0 +1,8 @@
+/// `bloodbank`: an agent harness. The model talks, the tools work in a cage.
+Package {
+    name: "bloodbank"
+    version: "0.1.0"
+    entry: "bloodbank.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio, .Tty, .Scheduler]
+    ffi: Ffi { symbols: ["syscall", "mount", "umount2", "unshare", "setsid", "chdir", "memmove", "open", "close", "getuid", "getgid"] }
+}

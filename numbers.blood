@@ -1,0 +1,66 @@
+namespace bloodbank.cage
+
+// The numbers of the kernel. They differ between processors, so there is a table for each.
+
+/// The system calls the cage makes or forbids.
+pub struct Calls {
+    /// What the kernel calls this processor in a filter.
+    arch: u32
+    /// On x86-64 there is a second, older set of numbers from here on. Nothing uses it: all refused.
+    odd_from: u32
+    prctl: i64
+    pivot_root: i64
+    capset: i64
+    seccomp: i64
+    setrlimit: i64
+    socket: i64
+    ioctl: i64
+    clone: u32
+    clone3: u32
+    /// Never needed to build or test software, and the usual ways out of a sandbox.
+    never: Vec<u32>
+}
+
+pub fn calls_for(x86: bool) -> Calls {
+    if x86 {
+        Calls {
+            arch: 0xC000003E, odd_from: 0x40000000
+            prctl: 157, pivot_root: 155, capset: 126, seccomp: 317, setrlimit: 160, socket: 41, ioctl: 16, clone: 56, clone3: 435
+            never: [
+                101, 310, 311, 312,             // ptrace, process_vm_readv, process_vm_writev, kcmp
+                165, 166, 155, 161,             // mount, umount2, pivot_root, chroot
+                428, 429, 430, 431, 432, 433, 442, // open_tree, move_mount, fsopen, fsconfig, fsmount, fspick, mount_setattr
+                272, 308,                       // unshare, setns
+                175, 313, 176, 246, 320, 169,   // init_module, finit_module, delete_module, kexec_load, kexec_file_load, reboot
+                321, 298, 323,                  // bpf, perf_event_open, userfaultfd
+                425, 426, 427,                  // io_uring: its work does not pass this filter
+                248, 249, 250,                  // add_key, request_key, keyctl
+                303, 304,                       // name_to_handle_at, open_by_handle_at
+                167, 168, 163, 179, 443,        // swapon, swapoff, acct, quotactl, quotactl_fd
+                164, 227, 305, 159,             // settimeofday, clock_settime, clock_adjtime, adjtimex
+                172, 173, 103, 153, 170, 171,   // iopl, ioperm, syslog, vhangup, sethostname, setdomainname
+                438, 300, 301, 156, 174, 177, 178, 180, 212, 134, 136, 139 // pidfd_getfd, fanotify_init, fanotify_mark, and calls long gone
+            ]
+        }
+    } else {
+        Calls {
+            arch: 0xC00000B7, odd_from: 0
+            prctl: 167, pivot_root: 41, capset: 91, seccomp: 277, setrlimit: 164, socket: 198, ioctl: 29, clone: 220, clone3: 435
+            never: [
+                117, 270, 271, 272,
+                40, 39, 41, 51,
+                428, 429, 430, 431, 432, 433, 442,
+                97, 268,
+                105, 273, 106, 104, 294, 142,
+                280, 241, 282,
+                425, 426, 427,
+                217, 218, 219,
+                264, 265,
+                224, 225, 89, 60, 443,
+                170, 112, 266, 171,
+                116, 58, 161, 162,
+                438, 262, 263, 18, 42
+            ]
+        }
+    }
+}

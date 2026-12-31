@@ -1,0 +1,6 @@
+namespace bloodbank.cage
+
+test "what looks like a secret" {
+    for n in [".env", ".env.local", "prod.env", "server.key", "cert.pem", "id_rsa", ".npmrc", "Secrets.yaml", "terraform.tfstate"] { assert secret_file(n) }
+    for n in [".env.example", "env.ts", "id_rsa.pub", "keyboard.md", "monkey.txt", "environment", "package.json", ".envrc"] { assert !secret_file(n) }
+}

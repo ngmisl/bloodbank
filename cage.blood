@@ -1,0 +1,130 @@
+namespace bloodbank.cage
+
+/// One place of the real file system that exists in the cage.
+@derive(std.Json, Eq, Show)
+pub struct Bind { from: str, at: str, write: bool = false }
+
+@derive(std.Json, Eq, Show)
+pub struct Link { at: str, to: str }
+
+/// All that a command gets. What is not here does not exist for it.
+@derive(std.Json)
+pub struct Plan {
+    run: Vec<str>
+    cwd: str
+    env: Vec<str>
+    binds: Vec<Bind>
+    links: Vec<Link> = []
+    /// Exists, but empty: files with secrets inside the project.
+    hide: Vec<str> = []
+    net: bool = false
+    /// Whether to use namespaces. Without them, only file rules and the filter: see `Level`.
+    spaces: bool = true
+}
+
+/// How tight the cage is on this computer.
+@derive(Copy, Eq, Show)
+pub enum Level { Full, Reduced, Nothing }
+
+/// The exit code when the command never ran because there is no cage.
+pub const NOT_BUILT: u8 = 97
+
+priv fn here() -> Calls { calls_for(std.os.host_cpu() is .X86_64) }
+
+/// Where the plan travels: other users of the computer can see a command line, but not this.
+pub const PLAN: str = "BLOODBANK_PLAN"
+
+/// How to start a command in the cage: `me` is this program.
+pub fn start(me: str, p: Plan) -> std.sys.RawCommand fails { std.Malformed } {
+    half(me, "cage-outer", std.json.encode(p))?
+}
+
+priv fn half(me: str, which: str, plan: str) -> std.sys.RawCommand fails { std.Malformed } {
+    let c = raw([me.clone(), which.clone()])
+    c.env = .Some(std.sys.EnvMap.from([(PLAN, plan.clone())])?)
+    c
+}
+
+priv fn raw(words: [str]) -> std.sys.RawCommand {
+    let argv: Vec<std.bytes.Bytes> = []
+    for w in words { let b = std.bytes.Bytes.new(); b.push_str(w); argv.push(move b) }
+    std.sys.RawCommand.new(move argv)
+}
+
+priv fn as_is() -> std.sys.SpawnOptions { std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true } }
+
+priv fn code_of(e: std.sys.Exit) -> u8 { match e { .Code { code } => code, .Signal { number } => 128 + number, _ => 1 } }
+
+/// The outer half: leaves the world, starts the inner half there and waits for it.
+pub fn outer() -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        let text = std.sys.Env.var(PLAN) ?? ""
+        let p = std.json.decode<Plan>(text)?
+        let c = here()
+        let me = std.sys.Process.self_path()?
+        tie(c, false)?
+        if p.spaces { leave(p.net)? } else { adopt(c)? }
+        let exit = std.sys.run_raw_inherit(half(me, "cage-inner", text)?, as_is())?
+        if !p.spaces { end_children() }
+        code_of(exit)
+    } catch {
+        NoCage { why } => refused(why)
+        std.json.Bad { .. } => refused("the plan is damaged")
+        std.Malformed { .. } => refused("the plan is damaged")
+        std.sys.IoError { kind, path } => refused("$path: $kind")
+    }
+}
+
+priv fn refused(why: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("no cage, so nothing ran: $why"); NOT_BUILT }
+
+/// The inner half: builds the cage around itself, then starts the command and waits. When it ends,
+/// everything the command left running ends too.
+pub fn inner() -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let program = ""
+    try {
+        let p = std.json.decode<Plan>(std.sys.Env.var(PLAN) ?? "")?
+        let c = here()
+        tie(c, true)?
+        if p.spaces { furnish(c, p)? }
+        go(p.cwd)?
+        guard_self()
+        give_up(c, p.spaces)?
+        rule(c, p, p.spaces)?
+        // With the network of this computer, sockets of its other programs would be in reach too.
+        silence(c, if p.spaces { .Usual { local: !p.net || rules_version() >= 6 } } else if p.net { .Usual { local: false } } else { .Nothing })?
+        let env = std.sys.EnvMap.empty()
+        for e in p.env { let at = e.find("=") ?? 0; env = env.set(e[0..at], e[at + 1..e.len()])? }
+        program = found(p.run[0], env.get("PATH") ?? "/usr/bin:/bin")
+        if program.is_empty() { std.sys.Stdio.eprintln("${p.run[0]}: not found in the cage"); return 127 }
+        let words = p.run.clone()
+        words[0] = program.clone()
+        let cmd = raw(words)
+        cmd.env = .Some(env)
+        code_of(std.sys.run_raw_inherit(cmd, as_is())?)
+    } catch {
+        NoCage { why } => refused(why)
+        std.json.Bad { .. } => refused("the plan is damaged")
+        std.Malformed { .. } => refused("a setting of the environment is damaged")
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$program: $kind"); 126 }
+    }
+}
+
+priv fn found(program: str, path: str) -> str needs { std.sys.Fs } {
+    if program.contains("/") { return program.clone() }
+    for dir in path.split(":") {
+        let at = "$dir/$program"
+        if kind_of(at) is .Some(.File) { return at }
+    }
+    ""
+}
+
+/// Without a namespace of their own, programs left in the background have to be ended one by one.
+priv fn end_children() needs { std.sys.Fs, std.sys.Process } {
+    for round in 0u64..50 {
+        let left = std.sys.Fs.read_text("/proc/self/task/${std.sys.Process.pid()}/children") ?? ""
+        let some = false
+        for id in left.split(" ") { let n = std.num.parse_i64(id.trim()) ?? 0
+            if n > 1 { try { std.sys.Process.kill(n.to_u64(), 9)? } catch { _ => () }; some = true } }
+        if !some { return }
+    }
+}

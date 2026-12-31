@@ -1,0 +1,289 @@
+namespace bloodbank.cage
+
+// The only file that talks to the kernel directly. Linux only.
+
+shareable extern service Kernel {
+    fn numbers(call: i64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn with_bytes(call: i64, a: u64, @ptr mut b: [u8], c: u64, d: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn bytes_first(call: i64, @ptr a: [u8], b: u64, c: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn bytes_twice(call: i64, @ptr mut a: [u8], @ptr b: [u8]) -> i64 fails { std.os.Errno } = "syscall"
+    fn bytes_third(call: i64, a: u64, b: u64, @ptr c: [u8], d: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn bytes_third_mut(call: i64, a: u64, b: u64, @ptr mut c: [u8]) -> i64 fails { std.os.Errno } = "syscall"
+    fn two_paths(call: i64, a: std.ffi.CStr, b: std.ffi.CStr) -> i64 fails { std.os.Errno } = "syscall"
+    fn path_bytes(call: i64, a: u64, b: std.ffi.CStr, c: u64, @ptr d: [u8], e: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn mount(source: std.ffi.CStr, target: std.ffi.CStr, kind: std.ffi.CStr, flags: u64, data: std.ffi.CStr) -> i32 fails { std.os.Errno } = "mount"
+    fn umount(target: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "umount2"
+    fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
+    fn setsid() -> i32 fails { std.os.Errno } = "setsid"
+    fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir"
+    fn open(path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "open"
+    fn close(fd: i32) -> i32 = "close"
+    fn getuid() -> u32 = "getuid"
+    fn getgid() -> u32 = "getgid"
+    /// Gives back where the bytes are: moving nothing to them returns their address.
+    fn address(@ptr mut to: [u8], @ptr from: [u8], n: u64) -> u64 = "memmove"
+}
+
+/// Why the cage could not be built. Nothing runs then.
+pub struct NoCage { why: str }
+
+priv fn no(what: str, e: std.os.Errno) -> NoCage { NoCage { why: "$what: ${e.message()}" } }
+
+priv const BIND: u64 = 4096
+priv const REC: u64 = 16384
+priv const PRIVATE: u64 = 1 << 18
+priv const NOSUID: u64 = 2
+priv const NODEV: u64 = 4
+priv const NOEXEC: u64 = 8
+
+priv fn mount(source: str, target: str, kind: str, flags: u64, data: str) needs { Kernel } fails { NoCage } {
+    provide { std.mem.Arena } {
+        try {
+            let s = std.ffi.CStr.from_str(source)?
+            let t = std.ffi.CStr.from_str(target)?
+            let k = std.ffi.CStr.from_str(kind)?
+            let d = std.ffi.CStr.from_str(data)?
+            let _ = Kernel.mount(s, t, k, flags, d)?
+        } catch { std.os.Errno { code } => fail no("mounting $target", std.os.Errno { code }), std.Malformed { .. } => fail NoCage { why: "a path has a zero in it" } }
+    }
+}
+
+/// What is at the end of any links, if anything.
+pub fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind) } catch { _ => .None }
+}
+
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } { kind_of(path) is .Some(.Dir) }
+
+/// Everything under this mount: read-only if `ro`, and never with device files or setuid programs.
+priv fn restrict(path: str, ro: bool, all: bool) needs { Kernel } fails { NoCage } {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(if ro { 7 } else { 6 })
+    b.push_u64_le(0); b.push_u64_le(0); b.push_u64_le(0)
+    provide { std.mem.Arena } {
+        try {
+            let p = std.ffi.CStr.from_str(path)?
+            let _ = Kernel.path_bytes(442, HERE, p, if all { 0x8000 } else { 0 }, b, 32)?
+        } catch { std.os.Errno { code } => fail no("restricting $path", std.os.Errno { code }), std.Malformed { .. } => fail NoCage { why: "a path has a zero in it" } }
+    }
+}
+
+/// AT_FDCWD
+priv const HERE: u64 = 0xffffffffffffff9c
+
+priv fn go(path: str) needs { Kernel } fails { NoCage } {
+    provide { std.mem.Arena } {
+        try { let _ = Kernel.chdir(std.ffi.CStr.from_str(path)?)? } catch { std.os.Errno { code } => fail no("going to $path", std.os.Errno { code }), std.Malformed { .. } => fail NoCage { why: "a path has a zero in it" } }
+    }
+}
+
+priv fn new_root(c: Calls, root: str, old: str) needs { Kernel } fails { NoCage } {
+    provide { std.mem.Arena } {
+        try { let _ = Kernel.two_paths(c.pivot_root, std.ffi.CStr.from_str(root)?, std.ffi.CStr.from_str(old)?)? } catch { std.os.Errno { code } => fail no("changing the root", std.os.Errno { code }), std.Malformed { .. } => fail NoCage { why: "a path has a zero in it" } }
+    }
+}
+
+priv fn prctl(c: Calls, what: str, option: u64, a: u64, b: u64) needs { Kernel } fails { NoCage } {
+    try { let _ = Kernel.numbers(c.prctl, option, a, b, 0, 0)? } catch { std.os.Errno { code } => fail no(what, std.os.Errno { code }) }
+}
+
+/// This program's own memory can't be read by others of the same user, and it leaves no core dump.
+pub fn guard_self() needs { Kernel } {
+    let c = calls_for(std.os.host_cpu() is .X86_64)
+    let _ = Kernel.numbers(c.prctl, 4, 0, 0, 0, 0) ?? 0
+}
+
+/// New namespaces, in which this user has power over mounts and the network, but over nothing outside.
+pub fn leave(net: bool) needs { Kernel, std.sys.Fs } fails { NoCage } {
+    let uid = Kernel.getuid()
+    let gid = Kernel.getgid()
+    // user, mount, pid, ipc, uts, cgroup, and net unless it stays
+    let flags: i32 = 0x10000000 | 0x00020000 | 0x20000000 | 0x08000000 | 0x04000000 | 0x02000000
+    if !net { flags = flags | 0x40000000 }
+    try { let _ = Kernel.unshare(flags)? } catch { std.os.Errno { code } => fail no("new namespaces", std.os.Errno { code }) }
+    for (file, text) in [("/proc/self/setgroups", "deny"), ("/proc/self/uid_map", "$uid $uid 1"), ("/proc/self/gid_map", "$gid $gid 1")] {
+        try { write_there(file, text)? } catch { std.sys.IoError { kind, .. } => fail NoCage { why: "writing $file: $kind" } }
+    }
+    // What the inner half needs to build the cage: SETPCAP, NET_ADMIN, SYS_ADMIN. Without this, whoever is
+    // not root would lose them at the start of the inner half. It gives them up before the command starts.
+    let c = calls_for(std.os.host_cpu() is .X86_64)
+    powers(c, 1 << 8 | 1 << 12 | 1 << 21)?
+    for cap in [8u64, 12u64, 21u64] { prctl(c, "keeping what is needed to build", 47, 2, cap)? }
+}
+
+/// Exactly these powers (capabilities below 32), to use and to pass on.
+priv fn powers(c: Calls, these: u32) needs { Kernel } fails { NoCage } {
+    let head = std.bytes.Bytes.new()
+    head.push_u32_le(0x20080522); head.push_u32_le(0)
+    let sets = std.bytes.Bytes.new()
+    for _ in 0u64..3 { sets.push_u32_le(these) }
+    for _ in 0u64..3 { sets.push_u32_le(0) }
+    let h = head.view_of().to_vec()
+    try { let _ = Kernel.bytes_twice(c.capset, mut h, sets)? } catch { std.os.Errno { code } => fail no("capabilities", std.os.Errno { code }) }
+}
+
+priv fn write_there(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.WriteOnly)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}
+
+/// Dies with its parent, and has no terminal.
+pub fn tie(c: Calls, own_session: bool) needs { Kernel } fails { NoCage } {
+    prctl(c, "tying to the parent", 1, 9, 0)?
+    if own_session { let _ = Kernel.setsid() ?? 0 }
+}
+
+/// Programs that outlive their parent come to this one, so that it can end them.
+pub fn adopt(c: Calls) needs { Kernel } fails { NoCage } { prctl(c, "adopting", 36, 1, 0)? }
+
+/// The inner network has only the loopback, and it is off at first.
+priv fn loopback(c: Calls) needs { Kernel } fails { NoCage } {
+    try {
+        let s = Kernel.numbers(c.socket, 2, 2 | 0x80000, 0, 0, 0)?
+        let r: Vec<u8> = Vec.filled(40, 0)
+        r[0] = 'l'; r[1] = 'o'; r[16] = 0x41
+        let _ = Kernel.bytes_third_mut(c.ioctl, s.to_u64(), 0x8914, mut r)?
+        let _ = Kernel.close(s.to_i32())
+    } catch { std.os.Errno { code } => fail no("loopback", std.os.Errno { code }) }
+}
+
+/// Builds the new file system from the plan and moves into it. What is not in the plan does not exist.
+pub fn furnish(c: Calls, p: Plan) needs { Kernel, std.sys.Fs } fails { NoCage } {
+    try {
+        mount("none", "/", "none", REC | PRIVATE, "")?
+        mount("tmpfs", "/tmp", "tmpfs", NOSUID | NODEV, "mode=0755")?
+        std.sys.Fs.make_dir_all("/tmp/new")?
+        std.sys.Fs.make_dir_all("/tmp/old")?
+        mount("/tmp/new", "/tmp/new", "none", BIND | REC, "")?
+        new_root(c, "/tmp", "/tmp/old")?
+        go("/")?
+        // Stands where a hidden file is. Not even its owner may read it, so that a program fails loudly
+        // instead of going on with an empty file (or committing one).
+        std.sys.Fs.close(move std.sys.Fs.open_mode_os(std.path.OsPath.from_str("/hidden"), std.sys.OpenHow.ReadWriteCreateNew, 0)?)?
+        for d in ["/new/proc", "/new/dev"] { std.sys.Fs.make_dir_all(d)? }
+        // While the old one is still there: the kernel wants to see a whole one to give a new one.
+        // Some containers have none, and then programs inside do without.
+        // Read-only as a whole: for root, some files in it (`sys/kernel/core_pattern`) change this computer.
+        if try { mount("proc", "/new/proc", "proc", NOSUID | NODEV | NOEXEC, "")?; true } catch { _ => false } { restrict("/new/proc", true, true)? }
+        mount("tmpfs", "/new/dev", "tmpfs", NOSUID, "mode=0755,size=64k")?
+        for name in ["null", "zero", "full", "random", "urandom"] {
+            std.sys.Fs.write("/new/dev/$name", [])?
+            mount("/old/dev/$name", "/new/dev/$name", "none", BIND, "")?
+        }
+        std.sys.Fs.make_dir_all("/new/dev/shm")?
+        mount("tmpfs", "/new/dev/shm", "tmpfs", NOSUID | NODEV, "size=256m")?
+        std.sys.Fs.make_dir_all("/new/dev/pts")?
+        mount("devpts", "/new/dev/pts", "devpts", NOSUID | NOEXEC, "newinstance,ptmxmode=0666,mode=620")?
+        for (name, to) in [("ptmx", "pts/ptmx"), ("fd", "/proc/self/fd"), ("stdin", "/proc/self/fd/0"), ("stdout", "/proc/self/fd/1"), ("stderr", "/proc/self/fd/2")] { std.sys.Fs.symlink(to, "/new/dev/$name")? }
+        for l in p.links { std.sys.Fs.symlink(l.to, "/new${l.at}")? }
+        for b in p.binds {
+            let from = "/old${b.from}"
+            let to = "/new${b.at}"
+            if is_folder(from) { std.sys.Fs.make_dir_all(to)? } else {
+                std.sys.Fs.make_dir_all(std.path.parent(to) ?? "/new")?
+                if !std.sys.Fs.exists(to)? { std.sys.Fs.write(to, [])? }
+            }
+            mount(from, to, "none", BIND | REC, "")?
+            restrict(to, !b.write, true)?
+        }
+        for h in p.hide {
+            let to = "/new$h"
+            if is_folder(to) { mount("tmpfs", to, "tmpfs", NOSUID | NODEV, "mode=0000,size=4k")? } else { mount("/hidden", to, "none", BIND, "")? }
+            restrict(to, true, true)?
+        }
+        go("/new")?
+        new_root(c, ".", ".")?
+        provide { std.mem.Arena } { let _ = Kernel.umount(std.ffi.CStr.from_str(".")?, 2)? }
+        go("/")?
+        restrict("/", true, false)?
+        if !p.net { loopback(c)? }
+    } catch {
+        NoCage { why } => fail NoCage { why }
+        std.sys.IoError { kind, path } => fail NoCage { why: "$path: $kind" }
+        std.os.Errno { code } => fail no("the new root", std.os.Errno { code })
+        std.Malformed { .. } => fail NoCage { why: "a path has a zero in it" }
+    }
+}
+
+/// Gives up every power, for good, also for the programs started later.
+pub fn give_up(c: Calls, spaces: bool) needs { Kernel } fails { NoCage } {
+    if spaces {
+        for cap in 0u64..64 { let _ = Kernel.numbers(c.prctl, 24, cap, 0, 0, 0) ?? 0 }
+        // Being root inside means nothing either: no root powers on exec, and that stays so.
+        prctl(c, "securebits", 28, 0xef, 0)?
+        powers(c, 0)?
+    }
+    prctl(c, "no new powers", 38, 1, 0)?
+    // No core dumps: they would write memory into the project.
+    let zero: Vec<u8> = Vec.filled(16, 0)
+    try { let _ = Kernel.with_bytes(c.setrlimit, 4, mut zero, 0, 0)? } catch { std.os.Errno { code } => fail no("limits", std.os.Errno { code }) }
+    if spaces {
+        // Counted for this cage alone.
+        let many = std.bytes.Bytes.new()
+        many.push_u64_le(4096); many.push_u64_le(4096)
+        let m = many.view_of().to_vec()
+        try { let _ = Kernel.with_bytes(c.setrlimit, 6, mut m, 0, 0)? } catch { std.os.Errno { code } => fail no("limits", std.os.Errno { code }) }
+    }
+}
+
+/// Which version of the kernel's file rules (Landlock) is there. 0: none.
+pub fn rules_version() -> i64 needs { Kernel } { Kernel.numbers(444, 0, 0, 1, 0, 0) ?? 0 }
+
+priv const RUN: u64 = 1
+priv const READ: u64 = 4 | 8
+priv const ALL_FILES: u64 = 0xffff
+/// The rights that make sense for a single file.
+priv const ON_FILE: u64 = 1 | 2 | 4 | 0x4000 | 0x8000
+
+/// File rules on top: only these paths, only in this way. They hold for all programs started later.
+pub fn rule(c: Calls, p: Plan, inside: bool) needs { Kernel, std.sys.Fs } fails { NoCage } {
+    let version = rules_version()
+    if version < 1 { if inside { return }; fail NoCage { why: "this kernel has no file rules (Landlock)" } }
+    let known: u64 = if version == 1 { 0x1fff } else if version == 2 { 0x3fff } else if version < 5 { 0x7fff } else { ALL_FILES }
+    let set = std.bytes.Bytes.new()
+    set.push_u64_le(known)
+    // Without a network of its own to take away, at least no TCP.
+    set.push_u64_le(if version >= 4 && !p.net && !inside { 3 } else { 0 })
+    // No sockets without a path, and no signals, to anything outside.
+    set.push_u64_le(if version >= 6 { 3 } else { 0 })
+    let size: u64 = if version < 4 { 8 } else if version < 6 { 16 } else { 24 }
+    try {
+        let rules = Kernel.bytes_first(444, set, size, 0)?
+        let ways: Vec<(str, u64)> = []
+        for b in p.binds { ways.push((if inside { b.at.clone() } else { b.from.clone() }, if b.write { ALL_FILES & (1 << 6 | 1 << 11 ^ ALL_FILES) } else { READ | RUN })) }
+        for d in ["null", "zero", "full", "random", "urandom", "pts"] { ways.push(("/dev/$d", 2 | 4 | 8 | 0x4000 | 0x8000)) }
+        if inside {
+            ways.push(("/", 8)); ways.push(("/proc", READ)); ways.push(("/dev/shm", ALL_FILES & (1 << 6 | 1 << 11 ^ ALL_FILES)))
+        }
+        for (path, rights) in ways {
+            let .Some(kind) = kind_of(path) else { continue }
+            let dir = kind is .Dir
+            let fd = provide { std.mem.Arena } { Kernel.open(std.ffi.CStr.from_str(path)?, 0x200000 | 0x80000)? }
+            let r = std.bytes.Bytes.new()
+            r.push_u64_le(rights & known & (if dir { ALL_FILES } else { ON_FILE }))
+            r.push_u32_le(fd.to_u32())
+            let _ = Kernel.bytes_third(445, rules.to_u64(), 1, r, 0)?
+            let _ = Kernel.close(fd)
+        }
+        let _ = Kernel.numbers(446, rules.to_u64(), 0, 0, 0, 0)?
+        let _ = Kernel.close(rules.to_i32())
+    } catch {
+        std.os.Errno { code } => fail no("file rules", std.os.Errno { code })
+        std.Malformed { .. } => fail NoCage { why: "a path has a zero in it" }
+    }
+}
+
+/// The filter for system calls: last, because the cage itself needs some of what it forbids.
+pub fn silence(c: Calls, s: Sockets) needs { Kernel } fails { NoCage } {
+    let steps = filter(c, s)
+    let code = packed(steps)
+    let at = Kernel.address(mut code, [], 0)
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(steps.len())
+    b.push_u64_le(at)
+    let program = b.view_of().to_vec()
+    try { let _ = Kernel.bytes_third(c.seccomp, 1, 0, program, 0)? } catch { std.os.Errno { code } => fail no("the filter", std.os.Errno { code }) }
+    // Until here the kernel reads the code at its address.
+    if code.is_empty() { fail NoCage { why: "an empty filter" } }
+}
