@@ -8,6 +8,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             "cage-outer" => bloodbank.cage.outer()
             "cage-inner" => bloodbank.cage.inner()
             "cage" => cage_command(args[1..args.len()])
+            "tokens" => tokens_command(args[1..args.len()])
             _ => 2
         }
     }
@@ -50,5 +51,27 @@ pub fn site(project: str, move wishes: bloodbank.cage.Wishes, net: bool) -> bloo
     bloodbank.cage.Site {
         project: project.clone(), home: std.sys.Env.var("HOME") ?? "/root", tmp: "$own/tmp", nest: "$own/home"
         path: std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin", wishes, net, spaces: true
+    }
+}
+
+/// `bloodbank tokens [--ids] [FILE...]`: how many tokens a text has.
+priv fn tokens_command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let t = bloodbank.tokens.Table.load()
+        let ids = args.len() > 0 && args[0] == "--ids"
+        let files: Vec<str> = args[(if ids { 1 } else { 0 })..args.len()].to_vec()
+        if files.len() == 0 { files.push("-") }
+        for f in files {
+            let text = if f == "-" { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? } else { std.sys.Fs.read_text(f)? }
+            if ids {
+                let out = ""
+                for k in bloodbank.tokens.encode(t, text) { std.text.push_u64(mut out, k.id.to_u64()); out.push(" ") }
+                std.sys.Stdio.write_out("$out\n")?
+            } else { std.sys.Stdio.write_out("${bloodbank.tokens.count(t, text)}\t$f\n")? }
+        }
+        0
+    } catch {
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodbank tokens: $path: $kind"); 2 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("bloodbank tokens: this is no text"); 2 }
     }
 }

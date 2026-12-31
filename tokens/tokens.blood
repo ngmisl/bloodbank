@@ -1,0 +1,188 @@
+/// Counts tokens exactly as OpenAI's newer models do (o200k_base). A port of Microsoft's Tokenizer
+/// (MIT, see THIRD_PARTY.md) to Blood, with a heap for long words.
+namespace bloodbank.tokens
+
+pub struct Table {
+    /// All tokens, one after the other, and where each starts.
+    words: Vec<u8>
+    starts: Vec<u32>
+    /// Finds a token by its bytes: the token's number + 1, or 0.
+    slots: Vec<u32>
+    /// The class of every character up to U+07FF, then ranges.
+    near: Vec<u8>
+    ranges: Vec<u32>
+}
+
+priv const NONE: u32 = 0xffffffff
+priv const SLOTS: u64 = 1 << 19
+
+/// Takes some milliseconds: do it once.
+pub fn Table.load() -> Table {
+    let raw = unpack(WORDS, WORDS_SIZE)
+    let starts: Vec<u32> = Vec.with_capacity(COUNT + 1)
+    let at: u64 = COUNT
+    for i in 0..COUNT { starts.push(at.to_u32()); at += raw[i].to_u64() }
+    starts.push(at.to_u32())
+    let slots: Vec<u32> = Vec.filled(SLOTS, 0)
+    for i in 0..COUNT {
+        let h = hash(raw, starts[i].to_u64(), starts[i + 1].to_u64())
+        while slots[h] != 0 { h = (h + 1) & (SLOTS - 1) }
+        slots[h] = i.to_u32() + 1
+    }
+    let r = unpack(RANGES, RANGES_SIZE)
+    let ranges: Vec<u32> = []
+    for i in 0..r.len() / 4 { ranges.push(r[i * 4].to_u32() | r[i * 4 + 1].to_u32() << 8 | r[i * 4 + 2].to_u32() << 16 | r[i * 4 + 3].to_u32() << 24) }
+    let near: Vec<u8> = []
+    let k: u64 = 0
+    for c in 0u32..0x800 {
+        while k + 1 < ranges.len() && ranges[k + 1] & 0xffffff <= c { k += 1 }
+        near.push((ranges[k] >> 24).to_u8())
+    }
+    Table { words: raw, starts, slots, near, ranges }
+}
+
+priv fn unpack(packed: str, size: u64) -> Vec<u8> {
+    try { std.compress.deflate.inflate_zlib(std.enc.base64_decode_vec(packed, .Standard)?, std.compress.deflate.Options { max_out: size })? } catch { _ => [] }
+}
+
+priv fn hash(b: [u8], from: u64, to: u64) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in from..to { h = (h ^ b[i].to_u64()).wrapping_mul(0x100000001b3) }
+    (h ^ h >> 29) & (SLOTS - 1)
+}
+
+/// The token of exactly these bytes, or `NONE`.
+priv fn find(t: Table, b: [u8], from: u64, to: u64) -> u32 {
+    let n = to - from
+    let h = hash(b, from, to)
+    loop {
+        let s = t.slots[h]
+        if s == 0 { return NONE }
+        let start = t.starts[s.to_u64() - 1].to_u64()
+        if t.starts[s.to_u64()].to_u64() - start == n {
+            let same = true
+            for i in 0..n { if t.words[start + i] != b[from + i] { same = false; break } }
+            if same { return s - 1 }
+        }
+        h = (h + 1) & (SLOTS - 1)
+    }
+}
+
+/// Merges the bytes `from..to` pair by pair, always the pair that comes first in the table, and of equal
+/// ones the leftmost. `each` gets the end of every token.
+priv fn merge(t: Table, b: [u8], from: u64, to: u64, mut out: Vec<Token>) {
+    let whole = find(t, b, from, to)
+    if whole != NONE { out.push(Token { id: whole, end: to.to_u32() }); return }
+    let n = to - from
+    if n <= 64 { merge_short(t, b, from, n, mut out) } else { merge_long(t, b, from, n, mut out) }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Token { id: u32, end: u32 }
+
+priv fn merge_short(t: Table, b: [u8], from: u64, n: u64, mut out: Vec<Token>) {
+    // Where each part starts, and the rank of the part joined with the next one.
+    let at: Vec<u64> = []
+    let rank: Vec<u32> = []
+    for i in 0..=n { at.push(from + i); rank.push(if i + 2 <= n { find(t, b, from + i, from + i + 2) } else { NONE }) }
+    loop {
+        let best: u64 = 0
+        for i in 0..rank.len() { if rank[i] < rank[best] { best = i } }
+        if rank[best] == NONE { break }
+        let _ = at.remove(best + 1) ?? 0
+        let _ = rank.remove(best + 1) ?? 0
+        rank[best] = if best + 2 < at.len() { find(t, b, at[best], at[best + 2]) } else { NONE }
+        if best > 0 { rank[best - 1] = find(t, b, at[best - 1], at[best + 1]) }
+    }
+    for i in 0..at.len() - 1 { out.push(Token { id: find(t, b, at[i], at[i + 1]), end: at[i + 1].to_u32() }) }
+}
+
+/// The same for long words, where looking through all parts each time would take too long.
+priv fn merge_long(t: Table, b: [u8], from: u64, n: u64, mut out: Vec<Token>) {
+    // A chain of parts: part i starts at byte i, and ends where the next one starts.
+    let next: Vec<u32> = []
+    let before: Vec<u32> = []
+    let rank: Vec<u32> = []
+    let heap: Vec<u64> = []
+    for i in 0..n {
+        next.push(i.to_u32() + 1)
+        before.push(if i == 0 { NONE } else { i.to_u32() - 1 })
+        rank.push(if i + 2 <= n { find(t, b, from + i, from + i + 2) } else { NONE })
+        if rank[i] != NONE { put(mut heap, rank[i].to_u64() << 32 | i) }
+    }
+    while heap.len() > 0 {
+        let top = take(mut heap)
+        let i = top & 0xffffffff
+        if rank[i] == NONE || rank[i].to_u64() != top >> 32 { continue }
+        let gone = next[i].to_u64()
+        let after = next[gone].to_u64()
+        next[i] = after.to_u32()
+        rank[gone] = NONE
+        if after < n { before[after] = i.to_u32() }
+        rank[i] = if after < n { find(t, b, from + i, from + next[after].to_u64()) } else { NONE }
+        if rank[i] != NONE { put(mut heap, rank[i].to_u64() << 32 | i) }
+        if before[i] != NONE {
+            let p = before[i].to_u64()
+            rank[p] = find(t, b, from + p, from + after)
+            if rank[p] != NONE { put(mut heap, rank[p].to_u64() << 32 | p) }
+        }
+    }
+    let i: u64 = 0
+    while i < n { let e = next[i].to_u64(); out.push(Token { id: find(t, b, from + i, from + e), end: (from + e).to_u32() }); i = e }
+}
+
+priv fn put(mut h: Vec<u64>, x: u64) {
+    h.push(x)
+    let i = h.len() - 1
+    while i > 0 && h[(i - 1) / 2] > h[i] { let p = (i - 1) / 2; let v = h[p]; h[p] = h[i]; h[i] = v; i = p }
+}
+
+priv fn take(mut h: Vec<u64>) -> u64 {
+    let top = h[0]
+    let last = h.pop() ?? 0
+    if h.len() == 0 { return top }
+    h[0] = last
+    let i: u64 = 0
+    loop {
+        let c = i * 2 + 1
+        if c >= h.len() { break }
+        if c + 1 < h.len() && h[c + 1] < h[c] { c += 1 }
+        if h[c] >= h[i] { break }
+        let v = h[c]; h[c] = h[i]; h[i] = v
+        i = c
+    }
+    top
+}
+
+/// All tokens of a text, each with where it ends in the bytes. Special tokens such as `<|endoftext|>` are
+/// ordinary text here.
+pub fn encode(t: Table, text: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let from: u64 = 0
+    while from < text.len() {
+        let to = cut(t, text, from)
+        merge(t, text, from, to, mut out)
+        from = to
+    }
+    out
+}
+
+pub fn count(t: Table, text: str) -> u64 { encode(t, text).len() }
+
+/// The longest beginning of `text` that is at most `max` tokens.
+pub fn head(t: Table, text: str, max: u64) -> str {
+    let all = encode(t, text)
+    if all.len() <= max { return text.clone() }
+    let end: u64 = if max == 0 { 0 } else { all[max - 1].end.to_u64() }
+    while end > 0 && text.byte(end) & 0xc0 == 0x80 { end -= 1 }
+    text[0..end]
+}
+
+/// The longest end of `text` that is at most `max` tokens.
+pub fn tail(t: Table, text: str, max: u64) -> str {
+    let all = encode(t, text)
+    if all.len() <= max { return text.clone() }
+    let start = all[all.len() - max - 1].end.to_u64()
+    while start < text.len() && text.byte(start) & 0xc0 == 0x80 { start += 1 }
+    text[start..text.len()]
+}

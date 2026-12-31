@@ -73,6 +73,8 @@ pub fn plan(s: Site, run: [str], cwd: str) -> Plan needs { std.sys.Fs } {
     guard(mut p, s)
     p.env.push("PATH=${std.text.join(dirs, ":")}")
     p.env.push("HOME=$NEST")
+    // These look for themselves in the home folder.
+    for (name, dir) in [("RUSTUP_HOME", ".rustup"), ("BLOOD_HOME", ".blood")] { if is_folder("${s.home}/$dir") { p.env.push("$name=${s.home}/$dir") } }
     for e in ["TMPDIR=/tmp", "LANG=C.UTF-8", "TERM=dumb", "NO_COLOR=1", "GIT_TERMINAL_PROMPT=0", "PAGER=cat", "GIT_PAGER=cat", "DEBIAN_FRONTEND=noninteractive"] { p.env.push(e.clone()) }
     p
 }

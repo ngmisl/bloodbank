@@ -1,0 +1,97 @@
+namespace bloodbank.tokens
+
+// Cuts a text into words, as this pattern does (from left to right, the first way that fits, each part as
+// long as possible):
+//
+//   1  [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?
+//   2  [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?
+//   3  \p{N}{1,3}
+//   4   ?[^\s\p{L}\p{N}]+[\r\n/]*
+//   5  \s*[\r\n]+
+//   6  \s+(?!\S)
+//   7  \s+
+
+priv const UPPER: u8 = 1
+priv const LOWER: u8 = 2
+priv const LETTER: u8 = 3
+priv const MARK: u8 = 4
+priv const NUMBER: u8 = 5
+priv const SPACE: u8 = 6
+
+/// The character at `i`: its class and how many bytes it has.
+priv fn at(t: Table, s: str, i: u64) -> (u8, u64) {
+    let a = s.byte(i).to_u32()
+    if a < 0x80 { return (t.near[a.to_u64()], 1) }
+    let n: u64 = if a < 0xe0 { 2 } else if a < 0xf0 { 3 } else { 4 }
+    let c = if n == 2 { a & 0x1f } else if n == 3 { a & 0x0f } else { a & 0x07 }
+    for k in 1..n { c = c << 6 | (s.byte(i + k) & 0x3f).to_u32() }
+    if c < 0x800 { return (t.near[c.to_u64()], n) }
+    let lo: u64 = 0
+    let hi = t.ranges.len()
+    while hi - lo > 1 { let mid = (lo + hi) / 2; if t.ranges[mid] & 0xffffff <= c { lo = mid } else { hi = mid } }
+    ((t.ranges[lo] >> 24).to_u8(), n)
+}
+
+priv fn is_letter(k: u8) -> bool { k >= UPPER && k <= LETTER }
+/// In both sets of ways 1 and 2.
+priv fn is_both(k: u8) -> bool { k == LETTER || k == MARK }
+priv fn is_first(k: u8) -> bool { k == UPPER || k == LETTER || k == MARK }
+priv fn is_second(k: u8) -> bool { k == LOWER || k == LETTER || k == MARK }
+priv fn is_line(b: u8) -> bool { b == '\n' || b == '\r' }
+
+/// Where the word that starts at `from` ends.
+priv fn cut(t: Table, s: str, from: u64) -> u64 {
+    let n = s.len()
+    let (k, w) = at(t, s, from)
+    // Ways 1 and 2, with a character in front that is no letter, no number and no line end, or without.
+    let open = !is_letter(k) && k != NUMBER && !is_line(s.byte(from))
+    if open && from + w < n { let e = word(t, s, from + w, true); if e > 0 { return ending(s, e) } }
+    if is_letter(k) || k == MARK { let e = word(t, s, from, true); if e > 0 { return ending(s, e) } }
+    if open && from + w < n { let e = word(t, s, from + w, false); if e > 0 { return ending(s, e) } }
+    if is_letter(k) || k == MARK { let e = word(t, s, from, false); if e > 0 { return ending(s, e) } }
+    if k == NUMBER {
+        let e = from + w
+        for _ in 0u64..2 { if e >= n { break }; let (k2, w2) = at(t, s, e); if k2 != NUMBER { break }; e += w2 }
+        return e
+    }
+    let i = if s.byte(from) == ' ' { from + 1 } else { from }
+    let e = i
+    while e < n { let (k2, w2) = at(t, s, e); if k2 == SPACE || is_letter(k2) || k2 == NUMBER { break }; e += w2 }
+    if e > i { while e < n && (is_line(s.byte(e)) || s.byte(e) == '/') { e += 1 }; return e }
+    // White space: up to the last line end in it, else all but the last, if something follows.
+    let last_line: u64 = 0
+    let last: u64 = from
+    e = from
+    while e < n { let (k2, w2) = at(t, s, e); if k2 != SPACE { break }; last = e; if is_line(s.byte(e)) { last_line = e + 1 }; e += w2 }
+    if last_line > 0 { return last_line }
+    if e == n || last == from { return e }
+    last
+}
+
+/// First set, then second set. With `lower` at least one of the second is needed (way 1), else at least one
+/// of the first (way 2). Gives the end, or 0 if it does not fit.
+priv fn word(t: Table, s: str, from: u64, lower: bool) -> u64 {
+    let n = s.len()
+    let e = from
+    // Where the first set could stop so that the second still gets one: after the last that is in both.
+    let back: u64 = 0
+    while e < n { let (k, w) = at(t, s, e); if !is_first(k) { break }; e += w; if is_both(k) { back = e } }
+    let first = e
+    while e < n { let (k, w) = at(t, s, e); if !is_second(k) { break }; e += w }
+    if lower { if e > first { e } else { back } } else if first > from { e } else { 0 }
+}
+
+/// With a short ending such as 's or 'll, in capitals or not.
+priv fn ending(s: str, e: u64) -> u64 {
+    if e + 1 >= s.len() || s.byte(e) != '\'' { return e }
+    let a = s.byte(e + 1) | 0x20
+    if a == 's' || a == 't' || a == 'm' || a == 'd' { return e + 2 }
+    if e + 2 >= s.len() {
+        return e
+    }
+    // The long s, which counts as a small form of S.
+    if s.byte(e + 1) == 0xc5 && s.byte(e + 2) == 0xbf { return e + 3 }
+    let b = s.byte(e + 2) | 0x20
+    if a == 'r' && b == 'e' || a == 'v' && b == 'e' || a == 'l' && b == 'l' { return e + 3 }
+    e
+}

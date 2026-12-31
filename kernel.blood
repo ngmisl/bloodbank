@@ -187,6 +187,12 @@ pub fn furnish(c: Calls, p: Plan) needs { Kernel, std.sys.Fs } fails { NoCage } 
             mount(from, to, "none", BIND | REC, "")?
             restrict(to, !b.write, true)?
         }
+        if !p.net {
+            std.sys.Fs.make_dir_all("/new/etc")?
+            let hosts = std.bytes.Bytes.new()
+            hosts.push_str("127.0.0.1 localhost\n::1 localhost\n")
+            std.sys.Fs.write("/new/etc/hosts", hosts.view_of().to_vec())?
+        }
         for h in p.hide {
             let to = "/new$h"
             if is_folder(to) { mount("tmpfs", to, "tmpfs", NOSUID | NODEV, "mode=0000,size=4k")? } else { mount("/hidden", to, "none", BIND, "")? }
@@ -254,7 +260,7 @@ pub fn rule(c: Calls, p: Plan, inside: bool) needs { Kernel, std.sys.Fs } fails 
         for b in p.binds { ways.push((if inside { b.at.clone() } else { b.from.clone() }, if b.write { ALL_FILES & (1 << 6 | 1 << 11 ^ ALL_FILES) } else { READ | RUN })) }
         for d in ["null", "zero", "full", "random", "urandom", "pts"] { ways.push(("/dev/$d", 2 | 4 | 8 | 0x4000 | 0x8000)) }
         if inside {
-            ways.push(("/", 8)); ways.push(("/proc", READ)); ways.push(("/dev/shm", ALL_FILES & (1 << 6 | 1 << 11 ^ ALL_FILES)))
+            ways.push(("/", 8)); ways.push(("/proc", READ)); ways.push(("/etc", READ)); ways.push(("/dev/shm", ALL_FILES & (1 << 6 | 1 << 11 ^ ALL_FILES)))
         }
         for (path, rights) in ways {
             let .Some(kind) = kind_of(path) else { continue }

@@ -1,0 +1,41 @@
+namespace bloodbank.tokens
+
+/// Made with the npm package tiktoken 1.0.22.
+priv const WANT: [(str, str); 10] = [
+    ("", ""),
+    ("Hello, world!", "13225 11 2375 0"),
+    ("I can't, we'LL and they're HTTPServer camelCase", "40 8535 11 581 6 7454 326 18940 21929 6444 83330 6187"),
+    ("  two\n\n\n   three \t x  ", "220 1920 2499 256 3407 14593 1215 256"),
+    ("1234567 ٣٤٥", "7633 19354 22 220 81473 98713 97336"),
+    ("日本語のテキスト 🩸🏦", "9048 40909 3385 16056 18368 38236 9552 102 116 52622 99"),
+    ("السلام عليكم", "131610 94785"),
+    ("fn main() {\n    let x = 1\n}\n", "13682 2758 416 405 271 1632 1215 314 220 16 198 739"),
+    ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525 117525"),
+    ("https://example.com/a/b?c=d&e=f\r\n//////\n", "4172 1684 18582 1136 23839 7611 30 66 56413 63734 40464 370 1426 22704"),
+]
+
+test "the same tokens as OpenAI's own program" {
+    let t = Table.load()
+    for (text, want) in WANT {
+        let got: Vec<str> = []
+        for k in encode(t, text) { got.push("${k.id}") }
+        assert std.text.join(got, " ") == want
+        assert count(t, text) == got.len()
+    }
+}
+
+test "head and tail cut at tokens and never inside a character" {
+    let t = Table.load()
+    for (text, _) in WANT {
+        let n = count(t, text)
+        for max in 0..=n + 1 {
+            let h = head(t, text, max)
+            let e = tail(t, text, max)
+            assert text.starts_with(h) && text.ends_with(e)
+            assert h.len() <= text.len() && e.len() <= text.len()
+            if max >= n { assert h == text && e == text }
+        }
+    }
+    assert head(t, "one two three", 2) == "one two"
+    assert tail(t, "one two three", 2) == " two three"
+}
