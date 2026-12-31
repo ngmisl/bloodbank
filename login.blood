@@ -1,0 +1,104 @@
+namespace bloodbank
+
+// One command to sign in everywhere. Programs with a plan sign in themselves: BloodBank only starts them.
+
+priv fn run_here(words: [str]) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let argv: Vec<std.bytes.Bytes> = []
+    for w in words { let b = std.bytes.Bytes.new(); b.push_str(w); argv.push(move b) }
+    let o = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    match std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), o)? { .Code { code } => code, .Signal { number } => 128 + number, _ => 1 }
+}
+
+priv const GET: [(str, str, str); 2] = [
+    ("claude", "Claude Code from Anthropic", "npm install -g @anthropic-ai/claude-code"),
+    ("codex", "Codex from OpenAI", "npm install -g @openai/codex")
+]
+
+priv fn login_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } {
+    try {
+        let s = bloodbank.settings.load(config_dir())?
+        let all = bloodbank.settings.services(config_dir(), s)?
+        if args.len() == 0 { return state(all)? }
+        let name = args[0].clone()
+        for (program_name, what, how) in GET {
+            if name != program_name { continue }
+            if program(name).is_empty() { tell("this goes through $what, which is not installed here. Install it, for example with: $how"); return 1 }
+            std.sys.Stdio.eprintln("Now $what signs you in. BloodBank does not see your password or what the program gets for it.")
+            let words: Vec<str> = if name == "claude" { [program(name), "auth", "login"] } else { [program(name), "login"] }
+            return run_here(words)?
+        }
+        let .Some(i) = all.find_index({ h => h.name == name }) else { tell("there is no service $name. See all with: bloodbank login"); return 2 }
+        let h = all[i]
+        if bloodbank.models.is_near(h.base) && !h.own { std.sys.Stdio.eprintln("$name runs on this computer at ${h.base} and needs no key."); return 0 }
+        if !h.page.is_empty() { std.sys.Stdio.eprintln("You get a key for $name at ${h.page}") }
+        let typed = if std.sys.Stdio.is_tty(0) { std.sys.Tty.prompt_no_echo("Key for $name (it stays hidden): ", 4000)?.to_str()? } else { std.sys.Stdio.read_all_bytes(4000)?.to_str()? }
+        let key = typed.trim().clone()
+        if key.is_empty() { tell("no key, so nothing changed"); return 1 }
+        let p = bloodbank.models.Provider { name: name.clone(), base: h.base.clone(), wire: h.wire, key: key.clone() }
+        // Tried out before it is kept. Not every service has a list of models, so only a clear no counts.
+        let no = provide { bloodbank.gate.Nobody } {
+            try { let _ = bloodbank.models.models(p)?; "" } catch { bloodbank.models.Trouble { why, code, .. } => if code == 401 || code == 403 { why.clone() } else { std.sys.Stdio.eprintln("The key could not be tried out: $why"); "" } }
+        }
+        if !no.is_empty() { tell("$name does not accept this key, so it was not kept: $no"); return 1 }
+        bloodbank.settings.keep_key(config_dir(), name, key)?
+        std.sys.Stdio.eprintln("Kept in ${config_dir()}/keys.json, which only you can read. The agent's commands can't see it.\nSee the models with: bloodbank models $name")
+        if h.key is .Some(k) { if k.from != "saved" { std.sys.Stdio.eprintln("But ${k.from} is set too, and wins.") } }
+        0
+    } catch {
+        bloodbank.settings.Wrong { why } => { tell(why); 2 }
+        std.sys.IoError { kind, path } => { tell(if kind is .UnexpectedEof { "nothing changed" } else { "$path: $kind" }); 1 }
+        std.Malformed { .. } => { tell("this is no key"); 1 }
+    }
+}
+
+/// What is set up, and what could be.
+priv fn state(all: [bloodbank.settings.Service.Here]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let out: Vec<str> = ["With a plan, through the makers' own programs:"]
+    for (name, what, how) in GET { out.push("  ${pad(name)}${if program(name).is_empty() { "$what is not installed. $how" } else { signed_in(name) }}") }
+    out.push("With a key:")
+    let near: Vec<str> = []
+    for h in all {
+        if bloodbank.models.is_near(h.base) { near.push("  ${pad(h.name)}${h.base}"); continue }
+        out.push("  ${pad(h.name)}${match h.key { .Some(k) => if k.from == "saved" { "✓ saved" } else { "✓ ${k.from}" }, _ => "-  ${h.page}" }}")
+    }
+    out.push("On this computer:")
+    for n in near { out.push(n.clone()) }
+    out.push("\nSign in with: bloodbank login NAME. Any other service that speaks like OpenAI or Anthropic goes into ${config_dir()}/settings.json")
+    std.sys.Stdio.write_out("${std.text.join(out, "\n")}\n")?
+    0
+}
+
+priv fn pad(s: str) -> str { let out = s.clone(); while out.len() < 13 { out.push(" ") }; out }
+
+/// What the program itself says about it.
+pub fn signed_in(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let args: Vec<str> = if name == "claude" { ["auth", "status", "--json"] } else { ["login", "status"] }
+    let o = try { std.sys.run_bytes(std.sys.Command { program: program(name), args, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 20000000000 }, 100000)? } catch { _ => return "does not answer" }
+    let text = "${std.text.from_utf8_lossy(o.stdout)}${if name == "codex" { std.text.from_utf8_lossy(o.stderr) } else { "" }}"
+    if name == "claude" {
+        return try {
+            let d = std.json.Doc.parse(text)?
+            let n = d.root()
+            let yes = match n.get("loggedIn") { .Some(v) => v.as_bool() ?? false, _ => false }
+            let plan = match n.get("subscriptionType") { .Some(v) => v.as_str() ?? "", _ => "" }
+            if yes { "✓ signed in${if plan.is_empty() { "" } else { ", plan: $plan" }}" } else { "-  not signed in" }
+        } catch { _ => "does not say whether you are signed in" }
+    }
+    for l in text.lines() { if l.lower().contains("logged in") && !l.lower().contains("not logged in") { return "✓ ${l.trim()}" } }
+    "-  not signed in"
+}
+
+priv fn logout_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.len() != 1 { tell("log out where? Like this: bloodbank logout nanogpt"); return 2 }
+    try {
+        for p in bloodbank.models.PROGRAMS {
+            if args[0] != p { continue }
+            // This signs the program out for everything, not just here.
+            std.sys.Stdio.eprintln("$p belongs to you and not to BloodBank. Sign out there: ${if p == "claude" { "claude auth logout" } else { "codex logout" }}")
+            return 1
+        }
+        bloodbank.settings.keep_key(config_dir(), args[0], "")?
+        std.sys.Stdio.eprintln("BloodBank has no key for ${args[0]} any more. The service itself still knows it: delete it there if it should end.")
+        0
+    } catch { std.sys.IoError { kind, path } => { tell("$path: $kind"); 1 } }
+}

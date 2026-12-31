@@ -1,0 +1,110 @@
+namespace bloodbank.work
+
+// A conversation, kept in a file line by line as it goes on, so that nothing is lost when the power goes out.
+
+@derive(std.Json)
+pub struct Head {
+    started: str
+    project: str
+    /// As the user names it: service/model.
+    model: str
+    effort: str = ""
+    system: str
+    tools: Vec<bloodbank.hands.Tool>
+    window: u64
+    longest: u64
+    thinks: bool = false
+    mark: str
+}
+
+/// Something that was said. `items` is what the service gets of it, word for word.
+@derive(std.Json)
+pub struct Line { who: str, text: str, items: Vec<str> = [], used: u64 = 0 }
+
+pub struct Talk {
+    file: str
+    head: Head
+    lines: Vec<Line>
+    /// All items of all lines.
+    items: Vec<str>
+    /// How long the conversation is: what the service counted last, and an estimate of what came after.
+    used: u64 = 0
+    fresh: u64 = 0
+    /// Of the whole work, for the user.
+    input: u64 = 0
+    cached: u64 = 0
+    output: u64 = 0
+    before: u64 = 0
+    after: u64 = 0
+}
+
+pub struct Lost { why: str }
+
+pub fn Talk.new(dir: str, move head: Head) -> Talk needs { std.sys.Fs } fails { Lost } {
+    let file = "$dir/${head.mark}.jsonl"
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        bloodbank.settings.private_file(file, "${std.json.encode(head)}\n")?
+    } catch { std.sys.IoError { kind, path } => fail Lost { why: "the conversation can't be kept: $path: $kind" } }
+    Talk { file, head: move head, lines: [], items: [] }
+}
+
+pub fn Talk.load(file: str) -> Talk needs { std.sys.Fs } fails { Lost } {
+    let text = try { std.sys.Fs.read_text(file)? } catch { _ => fail Lost { why: "$file can't be read" } }
+    let rows: Vec<str> = text.lines()
+    if rows.len() == 0 { fail Lost { why: "$file is empty" } }
+    let head = try { std.json.decode<Head>(rows[0])? } catch { _ => fail Lost { why: "$file is no conversation" } }
+    let t = Talk { file: file.clone(), head, lines: [], items: [] }
+    for i in 1..rows.len() {
+        // The last line may be half written.
+        let l = try { std.json.decode<Line>(rows[i])? } catch { _ => break }
+        for x in l.items { t.items.push(x.clone()) }
+        if l.used > 0 { t.used = l.used }
+        t.lines.push(move l)
+    }
+    t
+}
+
+pub fn Talk.add(mut t: Talk, move l: Line) needs { std.sys.Fs } fails { Lost } {
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(t.file), .Append, 0o600)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, "${std.json.encode(l)}\n")?
+    } catch { std.sys.IoError { kind, path } => fail Lost { why: "the conversation can't be kept: $path: $kind" } }
+    for x in l.items { t.items.push(x.clone()) }
+    t.lines.push(move l)
+}
+
+/// The conversations of a project, the newest first.
+pub fn talks(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for e in entries { if e.name.ends_with(".jsonl") { out.push("$dir/${e.name}") } }
+    out.sort_by({ a, b => b.cmp(a) })
+    out
+}
+
+/// What was said so far in at most `max` tokens, for a model that was not there: all that the user wanted, and of
+/// the rest as much of the end as fits.
+pub fn tale(t: Talk, table: bloodbank.tokens.Table, max: u64) -> str {
+    let wants: Vec<str> = []
+    for l in t.lines { if l.who == "user" { wants.push("- ${bloodbank.models.first_chars(l.text, 3000)}") } }
+    // The first wish and the last ones say most.
+    while wants.len() > 2 && bloodbank.tokens.count(table, std.text.join(wants, "\n")) > max / 2 { let _ = wants.remove(1) ?? "" }
+    let head = "What the user wanted, in this order:\n${std.text.join(wants, "\n")}"
+    let left = max - std.num.min<u64>(max, bloodbank.tokens.count(table, head))
+    let rows: Vec<str> = []
+    let i = t.lines.len()
+    while i > 0 {
+        i -= 1
+        let l = t.lines[i]
+        if l.text.trim().is_empty() { continue }
+        let row = "${l.who}: ${bloodbank.models.first_chars(l.text, if l.who == "tools" { 600 } else { 3000 })}"
+        let n = bloodbank.tokens.count(table, row) + 1
+        if n > left { break }
+        left -= n
+        rows.push(row)
+    }
+    rows.reverse()
+    "$head\n\nHow it went on${if i > 0 { ", the end of it" } else { "" }}:\n${std.text.join(rows, "\n")}"
+}

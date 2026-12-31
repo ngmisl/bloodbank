@@ -43,13 +43,14 @@ priv fn quoted(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"
 
 /// Asks a service once. `each` gets every message of a stream. Without a stream, the whole answer comes back.
 /// The key goes to curl over a pipe, so that no list of processes shows it.
-fn once(url: str, headers: [str], file: str, mut each: Stream, mut show: bloodbank.screen.Screen) -> (Head, str) needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+fn once(url: str, headers: [str], file: str, seconds: u64, mut each: Stream, mut show: bloodbank.screen.Screen) -> (Head, str) needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
     let set = "url = ${quoted(url)}\nsilent\nshow-error\nno-buffer\ninclude\nsuppress-connect-headers\nconnect-timeout = 20\nproto = \"=http,https\"\nheader = \"Expect:\"\nuser-agent = \"bloodbank\"\n"
     for h in headers {
         if h.contains("\n") || h.contains("\r") { fail Trouble { why: "a header or key has a line break in it" } }
         set.push("header = ${quoted(h)}\n")
     }
-    if !file.is_empty() { set.push("data-binary = ${quoted("@$file")}\n") } else { set.push("max-time = 60\n") }
+    if !file.is_empty() { set.push("data-binary = ${quoted("@$file")}\n") }
+    if seconds > 0 { set.push("max-time = $seconds\n") }
     let c = try { std.sys.spawn_io(std.sys.Command { program: "curl", args: ["-q", "-K", "-"], cwd: "", env: .None, stdout: .Capture, stderr: .Capture, timeout_ns: 0 }, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })? } catch {
         std.sys.IoError { kind: .NotFound, .. } => fail Trouble { why: "BloodBank needs the program curl" }
         std.sys.IoError { kind, .. } => fail Trouble { why: "curl did not start: $kind" }
@@ -116,9 +117,17 @@ priv fn number_in(line: str) -> u64 {
 pub fn fetch(p: Provider, path: str) -> str needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
     let nothing = Stream.new(.Chat)
     let quiet = bloodbank.screen.Screen.silent()
-    let (h, text) = once("${p.base}$path", headers_of(p), "", mut nothing, mut quiet)?
+    let (h, text) = once("${p.base}$path", headers_of(p), "", 60, mut nothing, mut quiet)?
     if h.code != 200 { fail Trouble { why: "${h.code}: ${complaint(text)}", code: h.code } }
     text
+}
+
+/// A question to any other service, such as one that searches. Gives the code and the answer.
+pub fn plain_ask(url: str, headers: [str], file: str) -> (u64, str) needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    let nothing = Stream.new(.Chat)
+    let quiet = bloodbank.screen.Screen.silent()
+    let (h, text) = once(url, headers, file, 60, mut nothing, mut quiet)?
+    (h.code, text)
 }
 
 /// How often a request is tried again when the service is busy or the line breaks.
@@ -138,7 +147,7 @@ needs { Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails 
         let wait: u64 = 0
         let why = ""
         try {
-            let (h, text) = once("${p.base}${path_of(p.wire)}", headers_of(p), file, mut s, mut show)?
+            let (h, text) = once("${p.base}${path_of(p.wire)}", headers_of(p), file, 0, mut s, mut show)?
             if h.code == 200 {
                 if s.trouble.is_empty() && !s.closed && s.parts.len() == 0 && !text.trim().is_empty() { s.trouble = complaint(text) }
                 if s.trouble.is_empty() && s.closed { return s.finish() }

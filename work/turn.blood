@@ -1,0 +1,162 @@
+namespace bloodbank.work
+
+priv const HANDOVER: str = "This conversation is nearly as long as it can be. Another agent will go on with the work and knows only what you write now. Use no tools. Write down for it: what the user wants, in their words where these matter; what is done, with paths and names; what you found out that is hard to find again; what does not work; what is left, and the very next step."
+
+/// Another conversation that knows what matters of this one. The past of a conversation is never changed, because
+/// the services keep it ready at a tenth of the price, and newer models refuse a changed one.
+pub fn Talk.fresh_start(mut t: Talk, w: bloodbank.models.Wire, note: str, stamp: str) needs { std.sys.Fs } fails { Lost } {
+    let h = t.head.clone()
+    h.mark = stamp.clone()
+    h.started = stamp.clone()
+    let next = Talk.new(std.path.parent(t.file) ?? ".", move h)?
+    let text = "You take over this work from another agent. Its notes:\n\n$note"
+    next.add(Line { who: "handover", text: note.clone(), items: [bloodbank.models.said(w, text)] })?
+    next.input = t.input
+    next.cached = t.cached
+    next.output = t.output
+    next.before = t.before
+    next.after = t.after
+    t = move next
+}
+
+pub struct Engine { provider: bloodbank.models.Provider, frame: bloodbank.models.Frame }
+
+pub fn engine(t: Talk, p: bloodbank.models.Provider) -> Engine {
+    let h = t.head
+    let model = h.model[(h.model.find("/") ?? 0) + 1..h.model.len()].clone()
+    Engine {
+        provider: p.clone()
+        frame: bloodbank.models.Frame { model, system: h.system.clone(), tools: h.tools.clone(), effort: h.effort.clone(), longest: h.longest, thinks: h.thinks, mark: h.mark.clone() }
+    }
+}
+
+priv fn stamp() -> str needs { std.sys.Clock } { std.time.format_civil(std.time.at_offset(std.sys.Clock.wall(), 0), "%Y%m%d-%H%M%S") }
+
+/// A name for a new conversation. They sort by time.
+pub fn new_mark() -> str needs { std.sys.Clock, std.sys.Random } { 
+    let some: Vec<u8> = std.sys.Random.bytes(16) ?? []
+    // Even without chance, no two of them have the same name: the clock counts in billionths.
+    for b in std.bytes.of_str("${std.sys.Clock.now()}") { some.push(b) }
+    "${stamp()}-${std.enc.hex_32(std.hash.blake3(some))[0..6]}"
+}
+
+/// Whether the next question still fits, with room for the answer.
+priv fn is_full(t: Talk) -> bool { t.used + t.fresh > t.head.window / 5 * 4 }
+
+/// Everything until the model has nothing more to do. Gives its last words.
+pub fn turn(mut t: Talk, mut e: Engine, mut k: Kit, text: str, mut show: bloodbank.screen.Screen) -> str
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.models.Trouble, Lost } {
+    let w = e.provider.wire
+    let file = "${t.file}.ask"
+    defer quiet_remove(file)
+    t.add(Line { who: "user", text: text.clone(), items: [bloodbank.models.said(w, text)] })?
+    t.fresh += bloodbank.tokens.count(k.host.table, text) + 10
+    // The same call with the same answer, again and again, is a model that is stuck.
+    let last = ""
+    let same: u64 = 0
+    let short: u64 = 0
+    loop {
+        if is_full(t) && t.lines.len() > 2 { hand_over(mut t, mut e, k, file, mut show)? }
+        let r = try { bloodbank.models.ask(mut e.provider, e.frame, t.items, file, mut show)? } catch {
+            bloodbank.models.Trouble { why, stopped, code } => {
+                show.rest()
+                if !stopped && (code == 400 || code == 413) && too_long(why) && short == 0 && t.lines.len() > 2 {
+                    short += 1
+                    show.note("The conversation got too long for this model. Going on with notes on it.")
+                    let tale = tale(t, k.host.table, t.head.window / 4)
+                    t.fresh_start(w, "$tale\n\nGo on where it stops.", new_mark())?
+                    t.fresh = bloodbank.tokens.count(k.host.table, tale)
+                    e.frame.mark = t.head.mark.clone()
+                    continue
+                }
+                fail bloodbank.models.Trouble { why, stopped, code }
+            }
+        }
+        show.rest()
+        t.input += r.usage.input
+        t.cached += r.usage.cached
+        t.output += r.usage.output
+        if r.usage.input > 0 { t.used = r.usage.input + r.usage.output; t.fresh = 0 } else { t.fresh += bloodbank.tokens.count(k.host.table, std.text.join(r.keep, "")) }
+        if r.end is .Refused { why } {
+            show.note("The model does not want to answer this: $why")
+            fail bloodbank.models.Trouble { why: "the model declined: $why" }
+        }
+        t.add(Line { who: "assistant", text: r.text.clone(), items: r.keep.clone(), used: t.used })?
+        if r.calls.len() == 0 {
+            if r.end is .Pause { continue }
+            if r.end is .Length { show.note("The answer was cut off, because it got longer than ${t.head.longest} tokens.") }
+            return r.text
+        }
+        let results: Vec<(str, str, bool)> = []
+        let told: Vec<str> = []
+        let stopped = false
+        for c in r.calls {
+            let a = if r.end is .Length { bloodbank.hands.Answer { text: "your answer was too long and broke off here, so this call did not run. Do it in smaller steps", bad: true } }
+            else if stopped { bloodbank.hands.Answer { text: "[stopped by the user, did not run]", bad: true } }
+            else {
+                show.starts(in_short(c.name, c.args))
+                let a = k.call(c.name, c.args)
+                show.ends(in_numbers(a))
+                if !a.note.is_empty() { show.note(a.note) }
+                if a.stopped || bloodbank.models.Face.stopped() { stopped = true }
+                a
+            }
+            t.before += a.before
+            t.after += a.after
+            let said = a.text.clone()
+            let key = "${c.name} ${c.args} ${a.text}"
+            if key == last { same += 1 } else { last = key; same = 1 }
+            if same == 3 { said.push("\n[This is the third time with the same result. Try something else, or say what stands in the way.]") }
+            t.fresh += bloodbank.tokens.count(k.host.table, said) + 10
+            told.push("${c.name} ${bloodbank.models.first_chars(c.args, 300)} => ${bloodbank.models.first_chars(a.text, 300)}")
+            results.push((c.id.clone(), said, a.bad))
+        }
+        t.add(Line { who: "tools", text: std.text.join(told, "\n"), items: bloodbank.models.answered(w, results) })?
+        if stopped { fail bloodbank.models.Trouble { why: "stopped", stopped: true } }
+        if same >= 6 { fail bloodbank.models.Trouble { why: "the model did the same thing six times with the same result, so BloodBank stopped it" } }
+    }
+}
+
+priv fn quiet_remove(file: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(file) }
+
+/// How it went, for the user: whether it failed, and what the shortening saved.
+priv fn in_numbers(a: bloodbank.hands.Answer) -> str {
+    let out: Vec<str> = []
+    if a.bad {
+        let end: Vec<str> = a.text.trim_end().lines()
+        let l = if end.len() > 0 { end[end.len() - 1].clone() } else { "" }
+        out.push(if l.starts_with("[") { l[1..l.len() - 1].clone() } else { "failed" })
+    }
+    if a.before > a.after + a.after / 10 { out.push("${a.before} → ${a.after} tokens") }
+    if out.len() == 0 { "" } else { "(${std.text.join(out, ", ")})" }
+}
+
+priv fn too_long(why: str) -> bool {
+    let w = why.lower()
+    for x in ["context", "too long", "too many tokens", "maximum", "max_tokens", "token limit"] { if w.contains(x) { return true } }
+    false
+}
+
+/// Lets the model write notes, and goes on with a new conversation that starts with them.
+priv fn hand_over(mut t: Talk, mut e: Engine, k: Kit, file: str, mut show: bloodbank.screen.Screen)
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.models.Trouble, Lost } {
+    show.note("The conversation has ${t.used + t.fresh} of at most ${t.head.window} tokens. The model writes notes and goes on with them.")
+    let w = e.provider.wire
+    let items = t.items.clone()
+    items.push(bloodbank.models.said(w, HANDOVER))
+    let quiet = bloodbank.screen.Screen.silent()
+    let notes = try {
+        let r = bloodbank.models.ask(mut e.provider, e.frame, items, file, mut quiet)?
+        t.input += r.usage.input
+        t.cached += r.usage.cached
+        t.output += r.usage.output
+        r.text
+    } catch { bloodbank.models.Trouble { why, stopped, code } => { if stopped { fail bloodbank.models.Trouble { why, stopped, code } }; "" } }
+    // The last wish of the user goes along word for word, whatever the notes say.
+    let wish = ""
+    for l in t.lines { if l.who == "user" { wish = l.text.clone() } }
+    if notes.trim().len() < 100 { notes = tale(t, k.host.table, t.head.window / 4) } else { notes = "$notes\n\nThe user's last message, word for word:\n$wish" }
+    t.fresh_start(w, "$notes\n\nGo on with it now.", new_mark())?
+    t.fresh = bloodbank.tokens.count(k.host.table, notes)
+    e.frame.mark = t.head.mark.clone()
+}

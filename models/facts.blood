@@ -1,0 +1,73 @@
+namespace bloodbank.models
+
+/// What a service tells about a model.
+@derive(Copy)
+pub struct Facts {
+    /// How many tokens a conversation may have.
+    window: u64
+    /// How many tokens one answer may have.
+    longest: u64 = 32000
+    /// Claude decides itself when to think.
+    thinks: bool = false
+    known: bool = false
+}
+
+priv fn number_at(n: std.json.DocNode, path: [str]) -> u64 {
+    if n.get(path[0]) is .Some(x) { if path.len() == 1 { x.as_u64() ?? 0 } else { number_at(x, path[1..path.len()]) } } else { 0 }
+}
+
+/// Every service calls it something else.
+fn window_in(n: std.json.DocNode) -> u64 {
+    for path in [["context_length"], ["context_window"], ["max_context_length"], ["max_model_len"], ["max_input_tokens"], ["contextWindow"], ["inputTokenLimit"]] { let w = number_at(n, path); if w > 0 { return w } }
+    for path in [["top_provider", "context_length"], ["meta", "n_ctx_train"], ["limits", "max_context_window_tokens"]] { let w = number_at(n, path); if w > 0 { return w } }
+    0
+}
+
+/// `given` is what the user set. Without any word on it, a careful guess.
+pub fn facts(p: Provider, model: str, given: u64) -> Facts needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let f = Facts { window: if given > 0 { given } else if is_near(p.base) { 32000 } else { 128000 }, known: given > 0 }
+    try {
+        if p.wire == .Messages {
+            let text = fetch(p, "/models/$model")?
+            let d = std.json.Doc.parse(text)?
+            let n = d.root()
+            let w = window_in(n)
+            if w > 0 && given == 0 { f.window = w; f.known = true }
+            let most = number_at(n, ["max_tokens"])
+            if most > 0 { f.longest = std.num.min<u64>(most, 32000) }
+            f.thinks = bool_at(n, ["capabilities", "thinking", "types", "adaptive", "supported"])
+            return f
+        }
+        // OpenAI tells nothing about its models, so there is no need to ask.
+        if given > 0 || p.wire == .Responses { if given == 0 { f.window = 256000 }; return f }
+        for m in models(p)? { if m.id == model && m.window > 0 { f.window = m.window; f.known = true } }
+    } catch { Trouble { .. } => (), std.json.Bad { .. } => () }
+    f
+}
+
+priv fn bool_at(n: std.json.DocNode, path: [str]) -> bool {
+    if n.get(path[0]) is .Some(x) { if path.len() == 1 { x.as_bool() ?? false } else { bool_at(x, path[1..path.len()]) } } else { false }
+}
+
+pub struct Model { id: str, window: u64, about: str }
+
+/// The models of a service.
+pub fn models(p: Provider) -> Vec<Model> needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    let text = fetch(p, if p.wire == .Messages { "/models?limit=1000" } else if p.base.contains("nano-gpt.com") { "/models?detailed=true" } else { "/models" })?
+    try {
+        let d = std.json.Doc.parse(text)?
+        let root = d.root()
+        let out: Vec<Model> = []
+        let list = if root.is_array() { raw(root) } else if root.get("data") is .Some(x) { raw(x) } else if root.get("models") is .Some(x) { raw(x) } else { "[]" }
+        let l = std.json.Doc.parse(list)?
+        let ln = l.root()
+        let all = ln.elems()
+        while all.next(ln) is .Some(m) {
+            let id = text_of(m, "id")
+            // Google puts a folder in front, but does not want it back.
+            if id.starts_with("models/") { id = id[7..id.len()].clone() }
+            if !id.is_empty() { out.push(Model { id, window: window_in(m), about: { let n = text_of(m, "display_name"); if n.is_empty() { text_of(m, "name") } else { n } } }) }
+        }
+        out
+    } catch { _ => fail Trouble { why: "${p.name} sent a list of models that BloodBank can't read" } }
+}

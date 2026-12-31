@@ -1,0 +1,109 @@
+namespace bloodbank.others
+
+// Tools of other programs, over the Model Context Protocol. They are the user's own programs from the user's own
+// settings, so they run outside the cage. What a model wants from them, the user is asked about.
+
+pub linear struct Server {
+    name: str
+    child: mcp.process.Child
+    client: mcp.client.Client
+    tools: Vec<bloodbank.hands.Tool>
+    /// What it calls its tools itself, in the same order.
+    names: Vec<str>
+}
+
+/// A tool name that every service takes: letters, digits, _ and -, at most 64 of them.
+pub fn safe_name(server: str, tool: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str("${server}__$tool") {
+        let good = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        std.text.push_char(mut out, std.text.Char(if good { b.to_u32() } else { 95 }))
+        if out.len() == 64 { break }
+    }
+    out
+}
+
+/// Starts a server and asks for its tools.
+pub fn start(name: str, s: bloodbank.settings.Server) -> Server needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { bloodbank.settings.Wrong } {
+    let env: Option<Vec<str>> = .None
+    if s.env.len() > 0 {
+        let all: Vec<str> = []
+        for (k, v) in std.sys.Env.vars() { if !s.env.contains(k) { all.push("$k=$v") } }
+        for k in s.env.keys() { all.push("$k=${bloodbank.settings.filled(s.env.get_cloned_str(k) ?? "")}") }
+        env = .Some(all)
+    }
+    let cmd = std.sys.Command { program: s.command.clone(), args: s.args.clone(), cwd: "", env, stdout: .Capture, stderr: .Capture, timeout_ns: 0 }
+    let (child, client) = try { mcp.process.connect(cmd, mcp.client.Client.Config.new("bloodbank", "0.1"))? } catch {
+        e => fail bloodbank.settings.Wrong { why: "the MCP server $name did not start: ${e.message}" }
+    }
+    let r = Server { name: name.clone(), child: move child, client: move client, tools: [], names: [] }
+    let page: Option<str> = .None
+    for i in 0u64..20 {
+        let got = try {
+            let id = r.client.list_tools_page(page)?
+            answer(mut r, id, 30)?
+        } catch { e => { let why = e.message.clone(); r.stop(); fail bloodbank.settings.Wrong { why: "the MCP server $name does not tell its tools: $why" } } }
+        let .Tools { page: p } = got else { break }
+        for t in p.tools {
+            let known = safe_name(name, t.name)
+            if r.tools.any({ x => x.name == known }) { continue }
+            r.tools.push(bloodbank.hands.Tool { name: known, about: bloodbank.models.first_chars(t.description ?? t.title ?? t.name, 1500), schema: t.input_schema.as_str().to_owned() })
+            r.names.push(t.name.clone())
+        }
+        page = p.next_cursor.clone()
+        if page is .None { break }
+    }
+    r
+}
+
+/// Waits for the answer to one request.
+priv fn answer(mut s: Server, id: mcp.client.CallId, seconds: u64) -> mcp.client.Response needs { std.sys.Clock, std.sys.Process } fails { mcp.client.Error } {
+    let end = std.sys.Clock.now() + seconds * 1000000000
+    loop {
+        match s.child.next(mut s.client, .Some(std.time.seconds(1)))? {
+            .Event { event: .Response { call, response } } => if call == id { return response }
+            .Event { event: .Failed { call, error } } => if call == id { fail error }
+            .Closed { .. } => fail mcp.client.Error { kind: .Closed { stderr_tail: .None }, execution: .MayHaveRun, message: "it ended" }
+            _ => ()
+        }
+        if std.sys.Clock.now() > end { let _ = s.client.cancel(id); fail mcp.client.Error { kind: .Transport, execution: .MayHaveRun, message: "no answer in $seconds seconds" } }
+    }
+}
+
+/// Calls one of its tools. Gives the text, and whether it failed.
+pub fn Server.call(mut s: Server, tool: u64, args: str) -> (str, bool) needs { std.sys.Clock, std.sys.Process } {
+    let got = try {
+        let name = s.names[tool].clone()
+        let id = s.client.call_tool(name, .Some(mcp.JsonObject.parse(args)?))?
+        answer(mut s, id, 600)?
+    } catch {
+        mcp.client.Error { message, .. } => return ("${s.name}: $message", true)
+        mcp.Error { message, .. } => return ("${s.name}: $message", true)
+    }
+    match got {
+        .CallTool { outcome: .Complete { result } } => {
+            let out: Vec<str> = []
+            for c in result.content { out.push(shown(c)) }
+            if out.len() == 0 { if result.structured is .Some(v) { out.push(v.as_str().to_owned()) } }
+            (std.text.join(out, "\n"), result.is_error)
+        }
+        .CallTool { outcome: .InputRequired { .. } } => ("${s.name} wants to ask the user something, which does not work here", true)
+        _ => ("${s.name} answered with something else than a result", true)
+    }
+}
+
+priv fn shown(c: mcp.client.Content) -> str {
+    match c {
+        .Text { text } => text.clone()
+        .Image { data_base64, mime_type } => "[a picture, $mime_type, ${data_base64.len() * 3 / 4} bytes, not shown]"
+        .Audio { data_base64, mime_type } => "[a sound, $mime_type, ${data_base64.len() * 3 / 4} bytes]"
+        .ResourceLink { uri, name, .. } => "$name: $uri"
+        .Resource { .. } => "[a file, not shown]"
+        .Unknown { kind, .. } => "[$kind, not shown]"
+    }
+}
+
+pub fn Server.stop(move s: Server) needs { std.sys.Process } {
+    let Server { child, client, .. } = move s
+    let _ = child.close(mut client)
+}

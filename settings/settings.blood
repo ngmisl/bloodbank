@@ -11,6 +11,8 @@ pub struct Service {
     /// The variable that holds the key.
     key_env: str = ""
     headers: std.Map<str, str> = std.Map.new()
+    /// How many tokens a conversation may have, if the service does not tell it.
+    window: u64 = 0
     /// More fields for every request.
     extra: Option<std.json.Value> = .None
 }
@@ -63,4 +65,19 @@ pub fn load(dir: str) -> Settings needs { std.sys.Fs } fails { Wrong } {
         std.Malformed { .. } => fail Wrong { why: "$file is no text" }
     }
     try { std.json.decode<Settings>(text)? } catch { std.json.Bad { .. } => fail Wrong { why: "$file: " } }
+}
+
+/// Writes the model into the settings and leaves everything else there as it is.
+pub fn set_model(dir: str, model: str) needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let file = "$dir/settings.json"
+    let text = if std.sys.Fs.exists(file)? { std.sys.Fs.read_text(file) ?? "" } else { "{}" }
+    let out: Vec<str> = ["\"model\":${std.json.encode(model)}"]
+    try {
+        let d = std.json.Doc.parse(text)?
+        let n = d.root()
+        let all = n.fields()
+        while all.next(n) is .Some(f) { if f.key_str() != "model" { out.push("${std.json.encode(f.key_str())}:${f.value.encode()}") } }
+        std.sys.Fs.make_dir_all(dir)?
+        private_file(file, "${std.json.format_pretty("{${std.text.join(out, ",")}}")?}\n")?
+    } catch { std.json.Bad { .. } => fail Wrong { why: "$file is no JSON" }, _ => ? }
 }

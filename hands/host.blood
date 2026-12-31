@@ -20,6 +20,8 @@ pub struct Answer {
     after: u64 = 0
     /// For the user, not for the model.
     note: str = ""
+    /// The user ended it.
+    stopped: bool = false
 }
 
 @derive(std.Json)
@@ -81,7 +83,7 @@ pub fn asks(h: Host, name: str, args: str) -> Option<Ask> {
 }
 
 /// Runs a tool of the cage.
-pub fn call(h: Host, name: str, args: str) -> Answer needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+pub fn call(h: Host, name: str, args: str) -> Answer needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     try {
         match name {
             "shell" => {
@@ -98,7 +100,7 @@ pub fn call(h: Host, name: str, args: str) -> Answer needs { std.sys.Clock, std.
                 let r = run(h, ["/bloodbank", "inside"], std.json.encode(Request { tool: name.clone(), args: args.clone(), max: h.max }), 700, name == "fetch")?
                 let text = r.text()
                 let n = bloodbank.tokens.count(h.table, text)
-                Answer { bad: r.code != 0, before: n, after: n, text }
+                Answer { bad: r.code != 0, before: n, after: n, text: if r.stopped { "[stopped by the user]" } else { text }, stopped: r.stopped }
             }
             _ => Answer { text: "there is no tool $name", bad: true }
         }
@@ -123,13 +125,14 @@ struct Ran {
     out: std.bytes.Bytes
     code: u8
     late: bool = false
+    stopped: bool = false
     more: bool = false
 }
 
 fn Ran.text(r: Ran) -> str { r.out.to_str() ?? std.text.from_utf8_lossy(r.out.view_of()) }
 
 /// Starts words in the cage, gives them `input`, and collects what they say. After `seconds`, all of it ends.
-priv fn run(h: Host, words: [str], input: str, seconds: u64, net: bool) -> Ran needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn run(h: Host, words: [str], input: str, seconds: u64, net: bool) -> Ran needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let p = bloodbank.cage.plan(h.site, words, h.site.project, net)
     p.binds.push(bloodbank.cage.Bind { from: h.me.clone(), at: "/bloodbank" })
     p.binds.push(bloodbank.cage.Bind { from: h.out.clone(), at: "/out" })
@@ -143,6 +146,7 @@ priv fn run(h: Host, words: [str], input: str, seconds: u64, net: bool) -> Ran n
     loop {
         let now = std.sys.Clock.now()
         if now >= end { r.late = true; break }
+        if bloodbank.models.Face.stopped() { r.stopped = true; break }
         part.clear()
         let n = try { std.sys.IoChild.read_stdout_within(mut c, mut part, std.num.min<u64>(end - now, 200000000))? } catch {
             std.sys.IoError { kind: .TimedOut, .. } => continue
@@ -151,15 +155,31 @@ priv fn run(h: Host, words: [str], input: str, seconds: u64, net: bool) -> Ran n
         if n == 0 { break }
         if r.out.len() < KEEP { r.out.push_bytes(part.view_of()) } else { r.more = true }
     }
-    if r.late { std.sys.IoChild.abort(move c); r.code = 124; return r }
+    if r.late || r.stopped { std.sys.IoChild.abort(move c); r.code = if r.late { 124 } else { 130 }; return r }
     r.code = match std.sys.IoChild.wait(move c)? { .Code { code } => code, .Signal { number } => 128 + number, _ => 1 }
     r
+}
+
+/// Shortens what a program said. If something is missing then, all of it is in a file that commands can read.
+priv fn fit(h: Host, n: u64, all: str) -> Answer needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = bloodbank.brief.brief(h.table, all, h.max)
+    let text = b.text.trim_end().clone()
+    if b.cut {
+        std.sys.write_text("${h.out}/$n.txt", all)?
+        text = "$text\n[shortened from ${b.before} tokens. All of it: /out/$n.txt]"
+    }
+    Answer { text, before: b.before, after: b.after }
+}
+
+/// The same for what came from elsewhere.
+pub fn shorten(h: Host, all: str, bad: bool) -> Answer needs { std.sys.Fs } {
+    try { let a = fit(h, number(h.out)?, all)?; a.bad = bad; a } catch { std.sys.IoError { kind, path } => Answer { text: "the answer could not be kept: $path: $kind", bad: true } }
 }
 
 /// Longer commands do not fit into a command line, so they come as a file.
 priv const LONG: u64 = 60000
 
-priv fn shell(h: Host, command: str, seconds: u64, net: bool) -> Answer needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn shell(h: Host, command: str, seconds: u64, net: bool) -> Answer needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     if command.trim().is_empty() { return Answer { text: "the command is empty", bad: true } }
     let had_git = std.sys.Fs.exists("${h.site.project}/.git")?
     let limit = std.num.min<u64>(std.num.max<u64>(seconds, 1), 3600)
@@ -168,14 +188,10 @@ priv fn shell(h: Host, command: str, seconds: u64, net: bool) -> Answer needs { 
     if command.len() > LONG { std.sys.write_text("${h.out}/$n.sh", command)?; words = ["bash", "/out/$n.sh"] }
     let r = run(h, words, "", limit, net)?
     let all = r.text()
-    let b = bloodbank.brief.brief(h.table, all, h.max)
-    let text = b.text.trim_end().clone()
-    if b.cut {
-        std.sys.write_text("${h.out}/$n.txt", all)?
-        text = "$text\n[shortened from ${b.before} tokens. All of it: /out/$n.txt]"
-    }
+    let b = fit(h, n, all)?
+    let text = b.text.clone()
     if r.more { text = "$text\n[more than ${KEEP / 1000000} MB: the rest is lost]" }
-    if r.late { text = "$text\n[stopped after $limit seconds]" } else if r.code == bloodbank.cage.NOT_BUILT { text = "$text\n[the sandbox could not be built, nothing ran]" } else if r.code != 0 { text = "$text\n[exit ${r.code}]" } else if text.is_empty() { text = "[done, no output]" }
+    if r.late { text = "$text\n[stopped after $limit seconds]" } else if r.stopped { text = "$text\n[stopped by the user]" } else if r.code == bloodbank.cage.NOT_BUILT { text = "$text\n[the sandbox could not be built, nothing ran]" } else if r.code != 0 { text = "$text\n[exit ${r.code}]" } else if text.is_empty() { text = "[done, no output]" }
     let note = if !had_git && std.sys.Fs.exists("${h.site.project}/.git")? { "a command made this folder a Git repository. Look at .git/config and .git/hooks before you use git here yourself" } else { "" }
-    Answer { text: text, bad: r.late || r.code != 0, before: b.before, after: b.after, note }
+    Answer { text, bad: r.code != 0, before: b.before, after: b.after, note, stopped: r.stopped }
 }

@@ -6,13 +6,13 @@ namespace bloodbank.screen
 pub enum Way {
     /// A person at a terminal: everything, thoughts and notes in grey.
     Person
-    /// Another program reads the answer: only that goes to stdout, the rest to stderr.
+    /// Another program reads the answer: only the last one goes to stdout, notes to stderr.
     Program
     Nobody
 }
 
 @derive(Copy, Eq)
-enum Now { Start, Text, Thought }
+enum Now { Start, Text, Thought, Work }
 
 pub struct Screen {
     way: Way
@@ -48,14 +48,14 @@ priv fn side(s: Screen, text: str) needs { std.sys.Stdio } {
 /// Ends what stands on the line.
 pub fn Screen.rest(mut s: Screen) needs { std.sys.Stdio } {
     if s.way == .Nobody { return }
-    match s.now { .Text => main(s, "\n"), .Thought => side(s, "\n"), _ => () }
+    match s.now { .Text => main(s, "\n"), .Thought | .Work => side(s, "\n"), _ => () }
     s.now = .Start
 }
 
 /// A piece of the answer.
 pub fn Screen.says(mut s: Screen, text: str) needs { std.sys.Stdio } {
-    if s.way == .Nobody || text.is_empty() { return }
-    if s.now == .Thought { s.rest() }
+    if s.way != .Person || text.is_empty() { return }
+    if s.now == .Thought || s.now == .Work { s.rest() }
     s.now = .Text
     main(s, plain(text))
 }
@@ -63,7 +63,7 @@ pub fn Screen.says(mut s: Screen, text: str) needs { std.sys.Stdio } {
 /// A piece of the model's thoughts.
 pub fn Screen.thinks(mut s: Screen, text: str) needs { std.sys.Stdio } {
     if s.way != .Person || text.is_empty() { return }
-    if s.now == .Text { s.rest() }
+    if s.now == .Text || s.now == .Work { s.rest() }
     s.now = .Thought
     main(s, grey(s, plain(text)))
 }
@@ -73,6 +73,28 @@ pub fn Screen.note(mut s: Screen, text: str) needs { std.sys.Stdio } {
     if s.way == .Nobody { return }
     s.rest()
     side(s, "${grey(s, plain(text))}\n")
+}
+
+/// Something starts that may take a while.
+pub fn Screen.starts(mut s: Screen, text: str) needs { std.sys.Stdio } {
+    if s.way == .Nobody { return }
+    s.rest()
+    side(s, grey(s, "· ${plain(text)}"))
+    s.now = .Work
+}
+
+/// It is over. `text` says how it went.
+pub fn Screen.ends(mut s: Screen, text: str) needs { std.sys.Stdio } {
+    if s.way == .Nobody { return }
+    // Something else was shown in between, such as a question.
+    let t = if text.is_empty() { "" } else { grey(s, "  ${plain(text)}") }
+    if s.now == .Work { side(s, "$t\n") } else if !text.is_empty() { side(s, "$t\n") }
+    s.now = .Start
+}
+
+/// The answer as a whole, for programs that read it.
+pub fn Screen.final(mut s: Screen, text: str) needs { std.sys.Stdio } {
+    if s.way == .Program { main(s, if text.ends_with("\n") { text.clone() } else { "$text\n" }) }
 }
 
 /// Nothing has come for a second.

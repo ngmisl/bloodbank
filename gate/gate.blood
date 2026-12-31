@@ -114,3 +114,9 @@ pub layer Here(watch: view std.sys.SignalWatcher, g: Gate): bloodbank.models.Fac
     fn stopped() -> bool { try { std.sys.Signals.try_recv(watch)? is .Some(_) } catch { _ => false } }
     fn may(rule: str, what: str) -> bool { decide(g, rule, what) }
 }
+
+/// Nobody: for single tools, which ask before they start.
+pub layer Nobody: bloodbank.models.Face {
+    fn stopped() -> bool { false }
+    fn may(rule: str, what: str) -> bool { false }
+}

@@ -1,0 +1,239 @@
+namespace bloodbank
+
+// From the command line to a conversation: what the user wants, which model, which tools.
+
+pub const HELP: str = """
+    bloodbank                        talk with an agent about the project in this folder
+    bloodbank run "TASK"             one task, then end. What comes in over a pipe is added to it
+        -m, --model SERVICE/MODEL    for this time only. claude and codex use their own programs and plans
+        -c, --continue               go on with the last conversation here
+        --effort LEVEL               how hard the model thinks, if it can: low, medium, high
+        --net                        commands and pages may use the internet without a question
+        --yes                        yes to every question. The sandbox stays
+
+    bloodbank login [SERVICE]        sign in, or save a key. Without a name: what is there
+    bloodbank logout SERVICE         forget a key
+    bloodbank models SERVICE [WORD]  the models of a service
+    bloodbank use SERVICE/MODEL      the model for next time
+
+    bloodbank cage [--net] COMMAND   run a command as the agent's commands run
+    bloodbank tool NAME ARGUMENTS    run one tool of the agent
+    bloodbank skills                 the skills that agents can read
+    bloodbank tokens | brief         count the tokens of a text, shorten a text
+
+    """
+
+struct Options { model: str = "", again: bool = false, effort: str = "", net: bool = false, yes: bool = false, words: Vec<str> = [] }
+
+priv fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bloodbank: $text") }
+
+/// Nothing if they make no sense, after saying why.
+priv fn options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        let value = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        match a {
+            "-m" | "--model" | "--effort" => {
+                if value.is_empty() { tell("$a needs a value"); return .None }
+                if a == "--effort" { o.effort = value } else { o.model = value }
+                i += 1
+            }
+            "-c" | "--continue" => o.again = true
+            "--net" => o.net = true
+            "--yes" => o.yes = true
+            "--" => { for w in args[i + 1..args.len()] { o.words.push(w.clone()) }; break }
+            _ => { if a.starts_with("-") && a.len() > 1 { tell("there is no option $a"); return .None }; o.words.push(a) }
+        }
+        i += 1
+    }
+    .Some(o)
+}
+
+/// Where a program is, if the user has it.
+pub fn program(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    for d in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if !d.starts_with("/") { continue }
+        if try { std.sys.Fs.stat("$d/$name")?.kind is .File } catch { _ => false } { return "$d/$name" }
+    }
+    ""
+}
+
+/// What can be asked right now: a name for `-m`, and where it comes from.
+priv fn available(s: bloodbank.settings.Settings) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    if !program("claude").is_empty() { out.push(("claude", "with your Claude plan or key, through Anthropic's own program")) }
+    if !program("codex").is_empty() { out.push(("codex", "with your ChatGPT plan or key, through OpenAI's own program")) }
+    let all: Vec<bloodbank.settings.Service.Here> = bloodbank.settings.services(config_dir(), s) ?? []
+    for h in all {
+        if h.key is .Some(k) { out.push(("${h.name}/...", if k.from == "saved" { "with the key that you saved" } else { "with the key in ${k.from}" })) } else if h.own { out.push(("${h.name}/...", "from your settings")) }
+    }
+    out
+}
+
+/// The model that the user means, or an error that helps.
+priv fn model_name(o: Options, s: bloodbank.settings.Settings) -> str needs { std.sys.Env, std.sys.Fs } fails { bloodbank.settings.Wrong } {
+    for m in [o.model.clone(), std.sys.Env.var("BLOODBANK_MODEL") ?? "", s.model.clone()] { if !m.trim().is_empty() { return m.trim().clone() } }
+    let all = available(s)
+    // Only one, and it needs no name of a model: nothing to choose.
+    if all.len() == 1 && !all[0].0.contains("/") { return all[0].0.clone() }
+    if all.len() == 0 { fail bloodbank.settings.Wrong { why: "there is no model yet. Set one up with: bloodbank login" } }
+    fail bloodbank.settings.Wrong { why: "which model? You have:\n${std.text.join(all.map({ a => "  ${a.0}  ${a.1}" }), "\n")}\nChoose one with -m, or for good with: bloodbank use SERVICE/MODEL. The names are in: bloodbank models SERVICE" }
+}
+
+/// Runs something with a Face: a terminal that answers questions, or nobody.
+priv fn gate_for(o: Options, s: bloodbank.settings.Settings, project: str, person: bool) -> bloodbank.gate.Gate needs { std.sys.Env } {
+    let rules = s.allow.clone()
+    if o.net { rules.push("net") }
+    bloodbank.gate.Gate { way: if o.yes { .Always } else if person { .Ask } else { .Never }, rules, file: "${store(project)}/allow.json" }
+}
+
+/// The tools for the project in this folder.
+priv fn kit(s: bloodbank.settings.Settings, net: bool, mut show: bloodbank.screen.Screen) -> bloodbank.work.Kit needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let h = host(net)?
+    let config = config_dir()
+    let searches = bloodbank.web.searches(config, s.search)
+    let others = std.Vec.new_linear<bloodbank.others.Server>()
+    for name in s.mcp.keys() {
+        let .Some(x) = s.mcp.get_view_str(name) else { continue }
+        // Without one of them, the others still work.
+        let r = try bloodbank.others.start(name, x)
+        match move r { .Ok(o) => others.push_linear(move o), .Err(e) => show.note(e.why) }
+    }
+    bloodbank.work.Kit.new(move h, !program("bb").is_empty(), config, searches, move others)
+}
+
+priv fn place(h: bloodbank.hands.Host, clojure: bool, person: bool) -> bloodbank.work.Place needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let project = h.site.project.clone()
+    // Commands see only skills in the project and in the pack.
+    let all: Vec<bloodbank.skills.Skill> = []
+    for k in skills(project, h.site.bank) { if k.dir.starts_with("$project/") || (!h.site.bank.is_empty() && k.dir.starts_with(h.site.bank)) { all.push(k.clone()) } }
+    bloodbank.work.Place { project, config: config_dir(), date: std.time.format_civil(std.time.at_offset(std.sys.Clock.wall(), 0), "%Y-%m-%d"), skills: all, bank: !h.site.bank.is_empty(), clojure, person }
+}
+
+/// `bloodbank run`: one task from start to end.
+priv fn run_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
+    let .Some(o) = options(args) else { return 2 }
+    try {
+        let words = std.text.join(o.words, " ")
+        if !std.sys.Stdio.is_tty(0) {
+            let more = std.sys.Stdio.read_all_bytes(20000000)?.to_str()?
+            if !more.trim().is_empty() { words = if words.is_empty() { more } else { "$words\n\n$more" } }
+        }
+        if words.trim().is_empty() { tell("run what? Say it like this: bloodbank run \"fix the failing test\""); return 2 }
+        let s = bloodbank.settings.load(config_dir())?
+        let project = std.sys.Fs.resolve(".")?
+        let person = std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2)
+        let show = bloodbank.screen.Screen.new(if person { .Person } else { .Program }, std.sys.Stdio.is_tty(2) && std.sys.Env.var("NO_COLOR") is .None)
+        let g = gate_for(o, s, project, person && std.sys.Stdio.is_tty(0))
+        let watch = std.sys.Signals.open([.Int, .Term])?
+        let code = provide { bloodbank.gate.Here(watch, g) } { task(o, s, words, mut show) }
+        try { std.sys.Signals.close(move watch)? } catch { _ => () }
+        code
+    } catch {
+        bloodbank.settings.Wrong { why } => { tell(why); 2 }
+        std.sys.IoError { kind, path } => { tell("$path: $kind"); 2 }
+        std.Malformed { .. } => { tell("what came in is no text"); 2 }
+    }
+}
+
+/// Finds the model, starts the tools, does the work.
+priv fn task(o: Options, s: bloodbank.settings.Settings, words: str, mut show: bloodbank.screen.Screen) -> u8
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let k = try { kit(s, o.net, mut show)? } catch { std.sys.IoError { kind, path } => { if kind != .Denied { tell("$path: $kind") }; return 2 } }
+    let code: u8 = try {
+        let (t, e) = conversation(o, s, k, mut show)?
+        let text = bloodbank.work.turn(mut t, mut e, mut k, words, mut show)?
+        show.final(text)
+        show.note(sums(t))
+        0
+    } catch {
+        bloodbank.settings.Wrong { why } => { show.rest(); tell(why); 2 }
+        bloodbank.models.Trouble { why, stopped, .. } => { show.rest(); tell(why); if stopped { 130 } else { 1 } }
+        bloodbank.work.Lost { why } => { show.rest(); tell(why); 1 }
+    }
+    k.stop()
+    code
+}
+
+/// What it took.
+priv fn sums(t: bloodbank.work.Talk) -> str {
+    let out = "${t.input} tokens in${if t.cached > 0 { ", ${t.cached} of them from the cache" } else { "" }}, ${t.output} out"
+    if t.before > t.after { out.push(". Shortening made ${t.after} tokens of ${t.before}") }
+    out
+}
+
+/// A new conversation, or the last one.
+priv fn conversation(o: Options, s: bloodbank.settings.Settings, k: bloodbank.work.Kit, mut show: bloodbank.screen.Screen) -> (bloodbank.work.Talk, bloodbank.work.Engine)
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.settings.Wrong, bloodbank.work.Lost } {
+    let dir = "${store(k.host.site.project)}/talks"
+    let old: Option<bloodbank.work.Talk> = .None
+    if o.again {
+        let all = bloodbank.work.talks(dir)
+        if all.len() == 0 { fail bloodbank.settings.Wrong { why: "there is no conversation to go on with in this folder" } }
+        old = .Some(bloodbank.work.Talk.load(all[0])?)
+    }
+    let name = match old { .Some(t) => if o.model.is_empty() { t.head.model.clone() } else { o.model.clone() }, _ => model_name(o, s)? }
+    let c = bloodbank.settings.choose(config_dir(), s, name)?
+    let .Some(p) = c.provider else { fail bloodbank.settings.Wrong { why: "${c.service} is not built in yet" } }
+    if old is .Some(t) {
+        // The same service goes on with the very same words. Another one gets notes.
+        if t.head.model == name { return (t.clone(), bloodbank.work.engine(t, p)) }
+    }
+    let given = match s.services.get_view_str(c.service) { .Some(x) => x.window, _ => 0 }
+    let f = bloodbank.models.facts(p, c.model, given)
+    let person = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2)
+    let mark = bloodbank.work.new_mark()
+    let t = bloodbank.work.Talk.new(dir, bloodbank.work.Head {
+        started: mark.clone(), project: k.host.site.project.clone(), model: name.clone(), effort: if o.effort.is_empty() { s.effort.clone() } else { o.effort.clone() }
+        system: bloodbank.work.prompt(place(k.host, k.clojure, person)), tools: k.tools(), window: f.window, longest: f.longest, thinks: f.thinks, mark
+    })?
+    if old is .Some(was) { t.fresh_start(p.wire, bloodbank.work.tale(was, k.host.table, f.window / 4), bloodbank.work.new_mark())? }
+    let e = bloodbank.work.engine(t, p)
+    (move t, move e)
+}
+
+/// `bloodbank models SERVICE [WORD]`
+priv fn models_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        let s = bloodbank.settings.load(config_dir())?
+        if args.len() == 0 {
+            let all = available(s)
+            if all.len() == 0 { tell("nothing is set up yet. Start with: bloodbank login"); return 1 }
+            for (name, how) in all { std.sys.Stdio.write_out("$name  $how\n")? }
+            return 0
+        }
+        for p in bloodbank.models.PROGRAMS { if args[0] == p { std.sys.Stdio.write_out("$p chooses a model itself. To name one: -m $p/MODEL, with a name that the program $p knows\n")?; return 0 } }
+        let c = bloodbank.settings.choose(config_dir(), s, "${args[0]}/any")?
+        let .Some(p) = c.provider else { return 1 }
+        let all = provide { bloodbank.gate.Nobody } { bloodbank.models.models(p)? }
+        let n: u64 = 0
+        for m in all {
+            if args.len() > 1 && !"${m.id} ${m.about}".lower().contains(args[1].lower()) { continue }
+            std.sys.Stdio.write_out("${c.service}/${m.id}${if m.window > 0 { "  ${m.window / 1000}k" } else { "" }}${if m.about.is_empty() || m.about == m.id { "" } else { "  ${bloodbank.screen.plain(m.about)}" }}\n")?
+            n += 1
+        }
+        if n == 0 { tell(if all.len() == 0 { "${c.service} lists no models" } else { "none of the ${all.len()} models has this in its name" }); return 1 }
+        0
+    } catch {
+        bloodbank.settings.Wrong { why } => { tell(why); 2 }
+        bloodbank.models.Trouble { why, .. } => { tell(why); 1 }
+        std.sys.IoError { kind, path } => { tell("$path: $kind"); 2 }
+    }
+}
+
+/// `bloodbank use MODEL`: changes one line of the settings and leaves the rest as it is.
+priv fn use_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 1 { tell("use which model? Like this: bloodbank use nanogpt/some-model, or: bloodbank use claude"); return 2 }
+    try {
+        let s = bloodbank.settings.load(config_dir())?
+        let _ = bloodbank.settings.choose(config_dir(), s, args[0])?
+        bloodbank.settings.set_model(config_dir(), args[0])?
+        std.sys.Stdio.write_out("BloodBank uses ${args[0]} from now on.\n")?
+        0
+    } catch {
+        bloodbank.settings.Wrong { why } => { tell(why); 2 }
+        std.sys.IoError { kind, path } => { tell("$path: $kind"); 2 }
+    }
+}

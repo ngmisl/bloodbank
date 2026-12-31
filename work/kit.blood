@@ -1,0 +1,153 @@
+/// The work itself: a conversation with a model that has tools.
+namespace bloodbank.work
+
+// Everything a model can call: the tools of the cage, searching, and the user's other programs.
+
+pub linear struct Kit {
+    host: bloodbank.hands.Host
+    /// Whether Babashka is there, which runs Clojure.
+    clojure: bool
+    /// The folder with the user's settings.
+    config: str
+    searches: Vec<bloodbank.settings.Search>
+    others: Vec<bloodbank.others.Server>
+    /// The service of the model searches itself, so there is no need for a tool.
+    searched: bool = false
+}
+
+pub fn Kit.new(move host: bloodbank.hands.Host, clojure: bool, move config: str, move searches: Vec<bloodbank.settings.Search>, move others: Vec<bloodbank.others.Server>) -> Kit {
+    Kit { host: move host, clojure, config: move config, searches: move searches, others: move others }
+}
+
+pub fn Kit.stop(move k: Kit) needs { std.sys.Process } {
+    let Kit { others, .. } = move k
+    others.drain_with({ move o => bloodbank.others.Server.stop(move o) })
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct SearchArgs { query: str, count: u64 = 8, with: str = "" }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct ConnectArgs { search: bloodbank.settings.Search, @std.Json(rename: "test") words: str }
+
+/// All of it, as a model is told about it.
+pub fn Kit.tools(k: Kit) -> Vec<bloodbank.hands.Tool> {
+    let out = bloodbank.hands.tools(k.clojure)
+    if !k.searched {
+        out.push(bloodbank.hands.Tool {
+            name: "search", about: "Searches the web with what the user has. with names one of several services."
+            schema: r#"{"type":"object","properties":{"query":{"type":"string"},"count":{"type":"integer"},"with":{"type":"string"}},"required":["query"],"additionalProperties":false}"#
+        })
+    }
+    out.push(bloodbank.hands.Tool {
+        name: "connect_search", about: "Connects a search service that the user has, any that answers with JSON: a SearXNG, a paid one, their own. Describe it, give a test query, and the user is asked. url and body may have {q} for the words and {n} for the count. $$NAME in url, headers or body stands for a variable of the user's environment: never write a key itself. list is the path to the answers in the JSON, such as web.results; title, link and text are paths within one answer."
+        schema: r#"{"type":"object","properties":{"search":{"type":"object","properties":{"name":{"type":"string"},"url":{"type":"string"},"headers":{"type":"object","additionalProperties":{"type":"string"}},"body":{"type":"object"},"list":{"type":"string"},"title":{"type":"string"},"link":{"type":"string"},"text":{"type":"string"}},"required":["name","url","list"]},"test":{"type":"string"}},"required":["search","test"],"additionalProperties":false}"#
+    })
+    for o in k.others.view_linear() { for t in o.tools { out.push(t.clone()) } }
+    out
+}
+
+priv fn bad(move text: str) -> bloodbank.hands.Answer { bloodbank.hands.Answer { text, bad: true } }
+
+/// What the user reads while a tool works.
+pub fn in_short(name: str, args: str) -> str {
+    let what = try {
+        let d = std.json.Doc.parse(args)?
+        let n = d.root()
+        let out = ""
+        for key in ["command", "path", "url", "query", "script", "search"] {
+            if n.get(key) is .Some(v) { out = v.as_str() ?? ""; if !out.is_empty() { break } }
+        }
+        out
+    } catch { _ => "" }
+    let first = if what.contains("\n") { "${what[0..what.find("\n") ?? what.len()]} ..." } else { what }
+    "$name ${bloodbank.models.first_chars(first, 160)}".trim().clone()
+}
+
+pub fn Kit.call(mut k: Kit, name: str, args: str) -> bloodbank.hands.Answer needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let whole = try { let d = std.json.Doc.parse(args)?; d.root().is_object() } catch { _ => false }
+    if !whole { return bad(r#"{"INVALID_JSON": ${std.json.encode(bloodbank.models.first_chars(args, 2000))}}"#) }
+    for t in bloodbank.hands.tools(k.clojure) {
+        if t.name != name { continue }
+        if bloodbank.hands.asks(k.host, name, args) is .Some(a) {
+            if !bloodbank.models.Face.may(a.rule, a.what) { return bad("the user did not allow this. Go on without it, or tell them why it is needed") }
+        }
+        return bloodbank.hands.call(k.host, name, args)
+    }
+    if name == "search" { return k.search(args) }
+    if name == "connect_search" { return k.connect(args) }
+    for i in 0..k.others.len_linear() {
+        let at = k.others.view_linear()[i].tools.find_index({ t => t.name == name })
+        let .Some(j) = at else { continue }
+        let server = k.others.view_linear()[i].name.clone()
+        let tool = k.others.view_linear()[i].names[j].clone()
+        if !bloodbank.models.Face.may("mcp:$server/$tool", "use $tool of $server?\n${bloodbank.models.first_chars(args, 2500)}") { return bad("the user did not allow this") }
+        let (text, failed) = k.others[i].call(j, args)
+        return bloodbank.hands.shorten(k.host, text, failed)
+    }
+    bad("there is no tool $name. There are: ${std.text.join(k.tools().map({ t => t.name.clone() }), ", ")}")
+}
+
+/// Asks one service. Gives what it found, or why not.
+priv fn look(k: Kit, s: bloodbank.settings.Search, q: str, n: u64) -> Result<Vec<bloodbank.web.Found>, bloodbank.models.Trouble> needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let (url, body) = bloodbank.web.question(s, q, n)
+    let headers: Vec<str> = []
+    for h in s.headers.keys() { headers.push("$h: ${bloodbank.settings.filled(s.headers.get_cloned_str(h) ?? "")}") }
+    let file = ""
+    if !body.is_empty() {
+        headers.push("Content-Type: application/json")
+        file = "${k.host.out}/../search.json"
+        try { bloodbank.settings.private_file(file, body)? } catch { std.sys.IoError { kind, path } => return .Err(bloodbank.models.Trouble { why: "$path: $kind" }) }
+    }
+    try {
+        let (code, text) = bloodbank.models.plain_ask(url, headers, file)?
+        if code != 200 { return .Err(bloodbank.models.Trouble { why: "${s.name} answered with $code: ${bloodbank.models.complaint(text)}", code }) }
+        match bloodbank.web.found(s, text, n) {
+            .Some(f) => .Ok(f)
+            _ => .Err(bloodbank.models.Trouble { why: "${s.name} has no list at ${s.list}. Its answer starts with: ${bloodbank.models.first_chars(text, 1500)}" })
+        }
+    } catch { t => .Err(t) }
+}
+
+/// Asks the first service, and the next one if that does not work.
+priv fn Kit.search(k: Kit, args: str) -> bloodbank.hands.Answer needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let a = try { std.json.decode<SearchArgs>(args)? } catch { _ => return bad("search takes a query, and if you like count and with") }
+    if a.query.trim().is_empty() { return bad("the query is empty") }
+    if k.searches.len() == 0 { return bad("the user has no search service set up yet. Ask them what they have, such as a SearXNG or a key for Brave, Kagi, Tavily, Exa or any other, and use connect_search. You can also open pages that you know with fetch") }
+    let n = std.num.min<u64>(std.num.max<u64>(a.count, 1), 20)
+    let why: Vec<str> = []
+    for s in k.searches {
+        if !a.with.is_empty() && s.name != a.with { continue }
+        match look(k, s, a.query, n) {
+            .Ok(f) => { let text = bloodbank.web.listed(s.name, f); let t = bloodbank.tokens.count(k.host.table, text); return bloodbank.hands.Answer { text, before: t, after: t } }
+            .Err(t) => { why.push(t.why.clone()); if t.stopped { break } }
+        }
+    }
+    if why.len() == 0 { return bad("there is no search service ${a.with}. There are: ${std.text.join(k.searches.map({ s => s.name.clone() }), ", ")}") }
+    bad(std.text.join(why, "\n"))
+}
+
+priv fn Kit.connect(mut k: Kit, args: str) -> bloodbank.hands.Answer needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let a = try { std.json.decode<ConnectArgs>(args)? } catch { e => return bad("this does not describe a search: $e") }
+    let real = bloodbank.settings.filled(a.search.url)
+    let host = bloodbank.models.host_of(real)
+    if !real.starts_with("https://") && !bloodbank.models.is_near(real) { return bad("the address must start with https://, unless it is on this computer or in this house") }
+    if a.search.name.trim().is_empty() { return bad("it needs a name") }
+    let sends = bloodbank.web.sends(a.search)
+    for name in sends { if (std.sys.Env.var(name) ?? "").trim().is_empty() { return bad("the environment has no $name. The user can set it before starting BloodBank") } }
+    let keys = if sends.len() == 0 { "" } else { "\nIt gets the value of ${std.text.join(sends, ", ")} with every search." }
+    if !bloodbank.models.Face.may("connect:$host", "search the web with ${a.search.name} at $host from now on?$keys\n${a.search.url}") { return bad("the user did not allow this") }
+    match look(k, a.search, a.words, 5) {
+        .Ok(f) => {
+            if f.len() == 0 { return bad("it answered, but with no results, or none has something at ${a.search.link}. Nothing was kept. Try another test query, or correct the paths") }
+            try { bloodbank.web.connect(k.config, a.search)? } catch { std.sys.IoError { kind, path } => return bad("it works, but could not be kept: $path: $kind") }
+            let left: Vec<bloodbank.settings.Search> = [a.search.clone()]
+            for s in k.searches { if s.name != a.search.name { left.push(s.clone()) } }
+            k.searches = left
+            bloodbank.hands.Answer { text: "connected and kept for next time. search uses it now.\n${bloodbank.web.listed(a.search.name, f)}" }
+        }
+        .Err(t) => bad("${t.why}\nNothing was kept. Correct it and try again")
+    }
+}

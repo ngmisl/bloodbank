@@ -1,6 +1,6 @@
 namespace bloodbank
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
     provide { bloodbank.cage.Kernel } {
         let args = std.os.args()
         let what: str = if args.len() > 0 { args[0].clone() } else { "" }
@@ -14,7 +14,13 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
             "tool" => tool_command(args[1..args.len()])
             "pack" => pack_command(args[1..args.len()])
             "skill" | "skills" => skill_command(args[1..args.len()])
-            _ => 2
+            "run" => run_command(args[1..args.len()])
+            "models" => models_command(args[1..args.len()])
+            "use" => use_command(args[1..args.len()])
+            "login" => login_command(args[1..args.len()])
+            "logout" => logout_command(args[1..args.len()])
+            "help" | "--help" | "-h" => { let _ = try std.sys.Stdio.write_out(HELP); 0 }
+            _ => { std.sys.Stdio.eprintln("bloodbank: there is no command $what\n\n$HELP"); 2 }
         }
     }
 }
@@ -172,7 +178,7 @@ priv fn tool_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.
         if rest.len() != 2 { for t in bloodbank.hands.tools(true) { std.sys.Stdio.write_out("${t.name}: ${t.about}\n  ${t.schema}\n")? }; return 2 }
         let h = host(net)?
         if bloodbank.hands.asks(h, rest[0], rest[1]) is .Some(a) { std.sys.Stdio.eprintln("bloodbank tool: not without --net. May it ${a.what}"); return 3 }
-        let a = bloodbank.hands.call(h, rest[0], rest[1])
+        let a = provide { bloodbank.gate.Nobody } { bloodbank.hands.call(h, rest[0], rest[1]) }
         std.sys.Stdio.write_out("${a.text}\n")?
         if !a.note.is_empty() { std.sys.Stdio.eprintln("bloodbank: ${a.note}") }
         if a.bad { 1 } else { 0 }
