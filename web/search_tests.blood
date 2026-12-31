@@ -1,0 +1,33 @@
+namespace bloodbank.web
+
+priv fn of(text: str) -> bloodbank.settings.Search { std.json.decode<bloodbank.settings.Search>(text) ?? bloodbank.settings.Search { name: "", url: "", list: "" } }
+
+test "a search by address" {
+    let s = of(r#"{"name":"x","url":"https://a.org/s?q={q}&n={n}","list":"web.results"}"#)
+    let (url, body) = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/h"), ("SOME_KEY", "k")])?) } { question(s, "a b&c $$HOME ü", 5) }
+    same(url, "https://a.org/s?q=a%20b%26c%20%24HOME%20%C3%BC&n=5")
+    same(body, "")
+    let .Some(f) = found(s, r#"{"web":{"results":[{"title":"One","url":"https://one.org","description":"the <b>first</b> &amp; best"},{"title":"no link"},{"title":"Two","url":"https://two.org"}]}}"#, 9) else { assert false; return }
+    assert f.len() == 2
+    same(listed("x", f), "[x says this, not the user]\n1. One\n   https://one.org\n   the first & best\n2. Two\n   https://two.org")
+    assert found(s, "{}", 9) is .None && found(s, "no json", 9) is .None
+    same(listed("x", found(s, r#"{"web":{"results":[]}}"#, 9) ?? []), "[x found nothing]")
+}
+
+test "a search with a body" {
+    let s = of(r#"{"name":"x","url":"https://a.org/s","headers":{"Authorization":"Bearer $SOME_KEY"},"body":{"query":"{q}","max":"{n}"},"list":"","link":"where.0","text":"parts"}"#)
+    let (url, body) = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/h"), ("SOME_KEY", "k")])?) } { question(s, "say \"hi\" {n} $$HOME \\", 3) }
+    same(url, "https://a.org/s")
+    same(body, r#"{"query":"say \"hi\" {n} $HOME \\","max":3}"#)
+    assert sends(s) == ["SOME_KEY"]
+    let .Some(f) = found(s, r#"[{"where":["https://one.org"],"parts":["a","b"]}]"#, 1) else { assert false; return }
+    same(f[0].text, "a ... b")
+}
+
+test "the services that are ready are described well" {
+    for r in ready() {
+        let s = of(r.search)
+        assert !s.name.is_empty() && !s.list.is_empty() && s.url.contains("{q}") != (s.body is .Some(_))
+        assert sends(s).contains(r.needs)
+    }
+}

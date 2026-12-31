@@ -1,0 +1,256 @@
+namespace bloodbank.web
+
+// A web page as text that a model can read: headings, lists, tables, links and code stay recognisable, the rest goes.
+// What a page hides from its visitors is left out too, because orders to models like to stand there.
+
+struct Tag { name: str, close: bool, alone: bool, attrs: Vec<(str, str)> }
+
+priv fn one_of(n: str, of: [str]) -> bool { for x in of { if n == x { return true } }; false }
+
+priv fn attr(t: Tag, name: str) -> str { for a in t.attrs { if a.0 == name { return a.1.clone() } }; "" }
+
+/// Reads the tag that starts at `i`, where a `<` stands. Gives it and the place behind it.
+priv fn tag(s: str, i: u64) -> Option<(Tag, u64)> {
+    let n = s.len()
+    let k = i + 1
+    let close = k < n && s.byte(k) == '/'
+    if close { k += 1 }
+    let from = k
+    while k < n && is_letter(s.byte(k)) { k += 1 }
+    if k == from { return .None }
+    while k < n && !is_space(s.byte(k)) && s.byte(k) != '>' && s.byte(k) != '/' { k += 1 }
+    let t = Tag { name: s[from..k].lower(), close, alone: false, attrs: [] }
+    loop {
+        while k < n && (is_space(s.byte(k)) || s.byte(k) == '/') { t.alone = s.byte(k) == '/'; k += 1 }
+        if k >= n { return .Some((t, n)) }
+        if s.byte(k) == '>' { return .Some((t, k + 1)) }
+        t.alone = false
+        let a = k
+        while k < n && !is_space(s.byte(k)) && s.byte(k) != '=' && s.byte(k) != '>' && s.byte(k) != '/' { k += 1 }
+        // A lone = or another strange sign must not hold everything up.
+        if k == a { k += 1 }
+        let key = s[a..k].lower()
+        let j = k
+        while j < n && is_space(s.byte(j)) { j += 1 }
+        let value = ""
+        if j < n && s.byte(j) == '=' {
+            j += 1
+            while j < n && is_space(s.byte(j)) { j += 1 }
+            if j < n && (s.byte(j) == '"' || s.byte(j) == '\'') {
+                let q = s.byte(j)
+                let v = j + 1
+                j = v
+                while j < n && s.byte(j) != q { j += 1 }
+                let raw = s[v..j].clone()
+                value = html.decode_entities_in(raw, .Attribute)
+                if j < n { j += 1 }
+            } else {
+                let v = j
+                while j < n && !is_space(s.byte(j)) && s.byte(j) != '>' { j += 1 }
+                let raw = s[v..j].clone()
+                value = html.decode_entities_in(raw, .Attribute)
+            }
+            k = j
+        }
+        if t.attrs.len() < 200 { t.attrs.push((key, value)) }
+    }
+}
+
+priv fn is_letter(b: u8) -> bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }
+priv fn is_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
+
+priv fn hidden(t: Tag) -> bool {
+    for a in t.attrs {
+        if a.0 == "hidden" && a.1 != "until-found" { return true }
+        if a.0 == "aria-hidden" && a.1 == "true" { return true }
+        if a.0 == "style" {
+            let v = a.1.lower().replace(" ", "")
+            for h in ["display:none", "visibility:hidden", "opacity:0;", "font-size:0", "font-size:1px"] { if v.contains(h) { return true } }
+            if v.ends_with("opacity:0") { return true }
+        }
+    }
+    false
+}
+
+/// Elements without an end tag.
+priv const EMPTY: [str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
+/// Nothing in these is for readers.
+priv const SKIP: [str; 11] = ["script", "style", "noscript", "template", "svg", "iframe", "object", "canvas", "dialog", "select", "head"]
+/// Text in these stands on lines of its own.
+priv const BLOCK: [str; 33] = [
+    "p", "div", "section", "article", "main", "header", "footer", "aside", "nav", "ul", "ol", "dl", "dt", "dd", "table", "thead", "tbody", "tfoot", "tr",
+    "form", "fieldset", "figure", "figcaption", "blockquote", "address", "details", "summary", "h1", "h2", "h3", "h4", "h5", "h6"
+]
+
+pub struct Page { title: str, text: str }
+
+struct Out { text: str = "", space: bool = false, lines: u64 = 2, pre: u64 = 0 }
+
+/// Words, with single spaces between them, as a browser shows them.
+priv fn words(mut o: Out, s: str) {
+    if o.pre > 0 { o.text.push(s); if !s.is_empty() { o.lines = if s.ends_with("\n") { 1 } else { 0 } }; return }
+    let i: u64 = 0
+    while i < s.len() {
+        if is_space(s.byte(i)) { o.space = true; i += 1; continue }
+        let a = i
+        while i < s.len() && !is_space(s.byte(i)) { i += 1 }
+        if o.space && o.lines == 0 { o.text.push(" ") }
+        o.space = false
+        o.lines = 0
+        o.text.push(s[a..i])
+    }
+}
+
+priv fn newline(mut o: Out, n: u64) { while o.lines < n { o.text.push("\n"); o.lines += 1 }; o.space = false }
+
+/// A sign that belongs to the page's form and not to its words.
+priv fn mark(mut o: Out, s: str) { if o.space && o.lines == 0 && !s.starts_with("]") { o.text.push(" "); o.space = false }; o.text.push(s); o.lines = 0 }
+
+pub fn page(s: str, base: str) -> Page {
+    let o = Out {}
+    let title = ""
+    // The element that is being skipped, and how many of its name are open in it.
+    let skip = ""
+    let deep: u64 = 0
+    let lists: Vec<u64> = []
+    let links: Vec<str> = []
+    let cells: u64 = 0
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        if s.byte(i) != '<' {
+            let a = i
+            while i < n && s.byte(i) != '<' { i += 1 }
+            if skip.is_empty() { let raw = s[a..i].clone(); words(mut o, html.decode_entities(raw)) }
+            continue
+        }
+        if starts(s, i, "<!--") { i = after(s, i + 4, "-->"); continue }
+        if starts(s, i, "<!") || starts(s, i, "<?") { i = after(s, i + 2, ">"); continue }
+        let .Some((t, next)) = tag(s, i) else { if skip.is_empty() { words(mut o, "<") }; i += 1; continue }
+        i = next
+        let name = t.name.clone()
+        if name == "title" && !t.close && title.is_empty() {
+            let end = after_name(s, i, "</title")
+            let raw = s[i..end].clone()
+            title = html.decode_entities(raw).trim().clone()
+            i = end
+            continue
+        }
+        if !t.close && one_of(name, ["script", "style", "textarea", "xmp"]) {
+            // No tags in these: the next end tag of its name ends it.
+            let end = after_name(s, i, "</$name")
+            i = end
+            continue
+        }
+        if !skip.is_empty() {
+            if name == skip { if t.close { deep -= 1; if deep == 0 { skip = "" } } else if !t.alone { deep += 1 } }
+            // A head without an end, which many pages have.
+            if skip == "head" && !t.close && name == "body" { skip = ""; deep = 0 }
+            continue
+        }
+        if !t.close && (one_of(name, SKIP) || (hidden(t) && name != "body" && name != "html")) {
+            if !one_of(name, EMPTY) && !t.alone { skip = name; deep = 1 }
+            continue
+        }
+        match name {
+            "br" => { newline(mut o, 1) }
+            "hr" => { newline(mut o, 2); mark(mut o, "---"); newline(mut o, 2) }
+            "pre" => {
+                newline(mut o, if t.close { 1 } else { 2 })
+                if t.close { if o.pre > 0 { o.pre -= 1; mark(mut o, "```"); newline(mut o, 2) } } else { mark(mut o, "```\n"); o.lines = 1; o.pre += 1 }
+            }
+            "code" => if o.pre == 0 { if t.close { o.text.push("`") } else { mark(mut o, "`") } }
+            "li" => { newline(mut o, 1); if !t.close {
+                let d = lists.len()
+                let sign = "- "
+                if d > 0 { if lists[d - 1] > 0 { sign = "${lists[d - 1]}. "; lists[d - 1] += 1 } }
+                for k in 1..std.num.max<u64>(d, 1) { o.text.push("  ") }
+                o.text.push(sign)
+                // The words of the item come right here, also when they are in a block of their own.
+                o.lines = 2
+            } }
+            "td" | "th" => if !t.close { if cells > 0 { o.text.push(" | "); o.lines = 2 }; cells += 1 }
+            "a" => if t.close {
+                let to = links.pop() ?? ""
+                if !to.is_empty() { o.text.push("]($to)"); o.lines = 0 }
+            } else {
+                let to = attr(t, "href")
+                let full = if to.is_empty() || to.starts_with("#") || to.lower().starts_with("javascript:") { "" } else { whole(base, to) }
+                if !full.is_empty() { mark(mut o, "[") }
+                links.push(full)
+            }
+            "img" => { let alt = attr(t, "alt"); if !alt.trim().is_empty() { words(mut o, " [picture: ${alt.trim()}] ") } }
+            _ => if one_of(name, BLOCK) {
+                let wide = !one_of(name, ["div", "tr", "dt", "dd", "thead", "tbody", "tfoot", "li"])
+                newline(mut o, if wide { 2 } else { 1 })
+                if name == "tr" { cells = 0 }
+                if name == "ul" || name == "ol" { if t.close { let _ = lists.pop() ?? 0 } else { lists.push(if name == "ol" { 1 } else { 0 }) } }
+                if !t.close && name.len() == 2 && name.byte(0) == 'h' && name.byte(1) >= 49 && name.byte(1) <= 54 {
+                    for k in 48..name.byte(1) { o.text.push("#") }
+                    o.text.push(" ")
+                    o.lines = 2
+                }
+            }
+        }
+    }
+    Page { title, text: tidy(o.text) }
+}
+
+priv fn starts(s: str, i: u64, with: str) -> bool { i + with.len() <= s.len() && s[i..i + with.len()] == with }
+
+/// The place behind the next `mark`, or the end.
+priv fn after(s: str, from: u64, mark: str) -> u64 {
+    if from >= s.len() { return s.len() }
+    try { from + s[from..s.len()].find(mark)? + mark.len() } catch { _ => s.len() }
+}
+
+/// The place where the next `name` starts, in small or capital letters, or the end.
+priv fn after_name(s: str, from: u64, name: str) -> u64 {
+    let i = from
+    while i + name.len() <= s.len() {
+        if s.byte(i) == '<' && s.byte(i + 1) == '/' {
+            let same = true
+            for k in 2..name.len() { if (s.byte(i + k) | 32) != name.byte(k) { same = false; break } }
+            if same { return i }
+        }
+        i += 1
+    }
+    s.len()
+}
+
+/// Lines without spaces at their ends, never two empty ones in a row, and no links without words.
+priv fn tidy(text: str) -> str {
+    let out = ""
+    let empty: u64 = 1
+    for l in text.lines() {
+        let t = l.trim_end()
+        let bare = t.trim()
+        if bare.is_empty() || bare == "-" || bare == "|" || bare == "#" || bare == "[]()" { empty += 1; if empty == 1 { out.push("\n") }; continue }
+        empty = 0
+        out.push(t)
+        out.push("\n")
+    }
+    out.trim_end().clone()
+}
+
+/// An address on a page, as a whole one.
+pub fn whole(base: str, to: str) -> str {
+    let t = to.trim()
+    if t.contains("://") || t.starts_with("mailto:") || t.starts_with("tel:") || t.starts_with("data:") { return if t.starts_with("data:") { "" } else { t.clone() } }
+    let from = if base.contains("://") { (base.find("://") ?? 0) + 3 } else { 0 }
+    if t.starts_with("//") { return "${base[0..from - std.num.min<u64>(from, 2)]}$t" }
+    let host = from
+    while host < base.len() && base.byte(host) != '/' && base.byte(host) != '?' && base.byte(host) != '#' { host += 1 }
+    let root = base[0..host]
+    if t.starts_with("/") { return "$root$t" }
+    let end = host
+    let last = host
+    while end < base.len() && base.byte(end) != '?' && base.byte(end) != '#' { if base.byte(end) == '/' { last = end }; end += 1 }
+    if t.starts_with("?") { return "${base[0..end]}$t" }
+    let folder = base[host..last].clone()
+    let dirs: Vec<str> = std.text.split(folder, "/")
+    let parts: Vec<str> = []
+    for d in dirs { if !d.is_empty() { parts.push(d.clone()) } }
+    for d in std.text.split(t, "/") { if d == ".." { let _ = parts.pop() ?? "" } else if d != "." { parts.push(d.clone()) } }
+    "$root/${std.text.join(parts, "/")}"
+}

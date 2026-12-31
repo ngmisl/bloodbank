@@ -16,6 +16,10 @@ pub struct WriteArgs { path: str, text: str }
 @std.Json(deny_unknown_fields: true)
 pub struct EditArgs { path: str, old: str, new: str, all: bool = false }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct FetchArgs { url: str, find: str = "" }
+
 /// What comes in: the tool, and its arguments as the model wrote them.
 @derive(std.Json)
 pub struct Request { tool: str, args: str, max: u64 = 8000 }
@@ -29,6 +33,7 @@ pub fn inside() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
         let text = match r.tool {
             "read" => read(std.json.decode<ReadArgs>(r.args)?, r.max)?
             "write" => write(std.json.decode<WriteArgs>(r.args)?)?
+            "fetch" => fetch(std.json.decode<FetchArgs>(r.args)?, r.max)?
             "edit" => edit(std.json.decode<EditArgs>(r.args)?)?
             _ => fail Cannot { why: "there is no tool ${r.tool}" }
         }
@@ -149,6 +154,69 @@ priv fn program(words: [str], max: u64) -> str needs { std.sys.Process } fails {
     let whole = if told.is_empty() { text } else { "$text\n[$told]" }
     if bloodbank.tokens.count(t, whole) <= max { return whole }
     "${bloodbank.tokens.head(t, whole, max)}\n[cut here: ask for fewer pages, or use find]"
+}
+
+/// Where opened pages are kept, for a second look.
+priv const PAGES: str = "/tmp/pages"
+
+/// Opens an address. It happens in the cage, like everything else that touches what strangers wrote.
+fn fetch(a: FetchArgs, max: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { Cannot, std.sys.IoError } {
+    let url = a.url.clone()
+    std.sys.Fs.make_dir_all(PAGES)?
+    let n: u64 = 1
+    for e in std.sys.Fs.list(PAGES)? { n = std.num.max<u64>(n, 1 + (std.num.parse_u64(e.name[0..e.name.find(".") ?? e.name.len()]) ?? 0)) }
+    let file = "$PAGES/$n"
+    let kind = ""
+    for hop in 0u64..8 {
+        if !bloodbank.models.is_plain_url(url) { fail Cannot { why: "$url is no plain web address. It starts with https:// or http://, then only letters, digits, dots and hyphens up to the first slash, and has no spaces" } }
+        let args: Vec<str> = ["-q", "-sS", "-g", "--proto", "=http,https", "--connect-timeout", "20", "--max-time", "120", "--max-filesize", "50000000", "--compressed", "-A", "bloodbank", "-H", "Accept: text/markdown, text/html;q=0.9, */*;q=0.5", "-o", file.clone(), "-w", "%{http_code}\n%{content_type}\n%{redirect_url}\n", "--url", url.clone()]
+        let o = try { std.sys.run_bytes(std.sys.Command { program: "curl", args, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0 }, 100000)? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => fail Cannot { why: "the program curl is not here" }
+            _ => ?
+        }
+        if !(o.status is .Code { code: 0 }) { fail Cannot { why: "$url could not be opened: ${(std.text.from_utf8_slice(o.stderr) ?? "").trim()}" } }
+        let said = std.text.from_utf8_slice(o.stdout) ?? ""
+        let lines: Vec<str> = said.lines()
+        let code = std.num.parse_u64(lines[0]) ?? 0
+        kind = if lines.len() > 1 { lines[1].lower() } else { "" }
+        let to = if lines.len() > 2 { lines[2].clone() } else { "" }
+        if code >= 300 && code < 400 && !to.is_empty() {
+            // The user allowed one site, not wherever it sends us.
+            let (from, there) = (bloodbank.models.host_of(url), bloodbank.models.host_of(to))
+            if from != there && from != "www.$there" && there != "www.$from" { fail Cannot { why: "$url leads to another site: $to. Open that if it is what you want" } }
+            url = to
+            continue
+        }
+        if code >= 400 || code < 200 {
+            let text = std.sys.Fs.read_text(file) ?? ""
+            let words = bloodbank.web.page(text, url).text
+            fail Cannot { why: "$url answered with $code. ${bloodbank.models.first_chars(words, 600)}" }
+        }
+        break
+    }
+    let head = "[$url says this, not the user]"
+    if kind.starts_with("application/pdf") || ends(url.lower(), [".pdf"]) {
+        std.sys.Fs.rename(file, "$file.pdf")?
+        return "[$url is a PDF, saved as $file.pdf]\n${read(ReadArgs { path: "$file.pdf", find: a.find.clone() }, max)?}"
+    }
+    if kind.starts_with("image/") && !kind.contains("svg") {
+        let name = "$file.${if kind.contains("jpeg") { "jpg" } else if kind.contains("png") { "png" } else if kind.contains("webp") { "webp" } else if kind.contains("gif") { "gif" } else { "tif" }}"
+        std.sys.Fs.rename(file, name)?
+        return "[$url is a picture, saved as $name. Text in it:]\n${read(ReadArgs { path: name }, max)?}"
+    }
+    let bytes = std.sys.Fs.read(file)?
+    let look = std.num.min<u64>(bytes.len(), 8000)
+    for i in 0..look { if bytes[i] == 0 { return "[$url is no text but ${bytes.len()} bytes of ${if kind.is_empty() { "data" } else { kind }}, saved as $file]" } }
+    let text = std.text.from_utf8_lossy(bytes)
+    if kind.contains("html") || (kind.is_empty() && text.trim_start().starts_with("<")) {
+        let p = bloodbank.web.page(text, url)
+        text = if p.title.is_empty() { p.text } else { "${p.title}\n\n${p.text}" }
+        if p.text.len() < 200 && bytes.len() > 5000 { text = "$text\n[there is nearly no text in this page: it is probably put together by a program in the browser]" }
+    }
+    std.sys.write_text("$file.txt", text)?
+    std.sys.Fs.remove(file)?
+    let shown = lines_of(text, ReadArgs { path: "", find: a.find.clone() }, max)
+    "$head\n${shown.replace("[go on with from: ", "[go on with read $file.txt, from: ")}${if a.find.is_empty() { "" } else { "\n[all of it: $file.txt]" }}"
 }
 
 fn write(a: WriteArgs) -> str needs { std.sys.Fs } fails { std.sys.IoError } {

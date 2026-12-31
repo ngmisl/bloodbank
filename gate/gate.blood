@@ -1,0 +1,116 @@
+namespace bloodbank.gate
+
+// What a model may do beyond its cage: use the internet, open a page, use a tool of another program.
+// The user says yes once or for good. What was allowed is kept with BloodBank's own things, never in the project,
+// because a command could write it there.
+
+pub enum Way {
+    /// Ask the user at the terminal.
+    Ask
+    /// Nobody is there to ask.
+    Never
+    Always
+    /// Ask the BloodBank that started this one, through a folder that both know.
+    Parent { dir: str }
+}
+
+pub struct Gate {
+    way: Way
+    /// What is always allowed: from the settings and from the command line.
+    rules: Vec<str>
+    /// What the user allowed for good in this project.
+    file: str
+}
+
+/// Whether one of the rules covers this. `fetch:*` covers every page, and so does `net`: with it, commands could open them all.
+pub fn covers(rules: [str], rule: str) -> bool {
+    for r in rules {
+        if r == rule || r == "*" { return true }
+        if r.ends_with("*") && rule.starts_with(r[0..r.len() - 1]) { return true }
+        if r == "net" && rule.starts_with("fetch:") { return true }
+    }
+    false
+}
+
+priv fn kept(file: str) -> Vec<str> needs { std.sys.Fs } { try { std.json.decode<Vec<str>>(std.sys.Fs.read_text(file)?)? } catch { _ => [] } }
+
+pub fn decide(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+    if g.way is .Always || covers(g.rules, rule) || covers(kept(g.file), rule) { return true }
+    match g.way {
+        .Ask => ask(g, rule, what)
+        .Parent { dir } => pass_on(dir, rule, what)
+        _ => false
+    }
+}
+
+priv fn ask(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+    let shown = bloodbank.screen.plain(what)
+    // A question that hides its end would be a trap.
+    let long = if shown.len() > 3000 { "${shown.len()} characters, the start is:\n${bloodbank.models.first_chars(shown, 3000)}" } else { shown }
+    let _ = try std.sys.Stdio.write_err_bytes("\nMay it ${long.replace("\n", "\n  ")}\n  y yes, once   a always in this project ($rule)   n no > ")
+    let k = key()
+    let _ = try std.sys.Stdio.write_err_bytes("${match k { 121 | 89 => "yes", 97 | 65 => "always", _ => "no" }}\n")
+    if k == 97 || k == 65 {
+        let all = kept(g.file)
+        all.push(rule.clone())
+        try { bloodbank.settings.private_file(g.file, std.json.encode(all))? } catch { std.sys.IoError { kind, path } => { let _ = try std.sys.Stdio.write_err_bytes("this could not be kept: $path: $kind\n") } }
+        return true
+    }
+    k == 121 || k == 89
+}
+
+/// One key, pressed after the question was there. What was typed before is thrown away, so that nobody says yes by accident.
+priv fn key() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } {
+    let fd: std.os.Fd = std.os.from_raw(0i32)
+    let mode = try { std.sys.Tty.raw_mode(fd)? } catch { _ => { let _ = std.os.into_raw(move fd); return 110 } }
+    let from = std.sys.Clock.now() + 300000000
+    let k: u8 = 110
+    loop {
+        let b = std.bytes.Bytes.new()
+        let n = try { std.sys.Stdio.read_in_max(mut b, 64)? } catch { _ => 0 }
+        if n == 0 { break }
+        if std.sys.Clock.now() < from { continue }
+        let c = b.view_of()[0]
+        // Enter alone is no answer. Ctrl-C and Escape are: no.
+        if c == 13 || c == 10 || c == 32 { continue }
+        k = c
+        break
+    }
+    let _ = try std.sys.Tty.restore(fd, mode)
+    let _ = std.os.into_raw(move fd)
+    k
+}
+
+@derive(std.Json)
+pub struct Question { rule: str, what: str }
+
+/// Leaves the question in the folder and waits for the answer.
+priv fn pass_on(dir: str, rule: str, what: str) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    let name = "$dir/${std.sys.Clock.now()}"
+    try { std.sys.write_text("$name.new", std.json.encode(Question { rule: rule.clone(), what: what.clone() }))?; std.sys.Fs.rename("$name.new", "$name.ask")? } catch { _ => return false }
+    // The one who asked may be gone. After half an hour, nobody will answer.
+    for i in 0u64..18000 {
+        if std.sys.Fs.exists("$name.yes") ?? false { return true }
+        if std.sys.Fs.exists("$name.no") ?? false { return false }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    false
+}
+
+/// Answers the questions that a BloodBank below left in the folder.
+pub fn answer(g: Gate, dir: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        if !e.name.ends_with(".ask") { continue }
+        let name = "$dir/${e.name[0..e.name.len() - 4]}"
+        let q = try { std.json.decode<Question>(std.sys.Fs.read_text("$name.ask")?)? } catch { _ => continue }
+        let yes = decide(g, q.rule, q.what)
+        try { std.sys.Fs.remove("$name.ask")?; std.sys.write_text("$name.${if yes { "yes" } else { "no" }}", "")? } catch { _ => () }
+    }
+}
+
+/// The user at this terminal, or whoever stands in for them.
+pub layer Here(watch: view std.sys.SignalWatcher, g: Gate): bloodbank.models.Face needs { std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
+    fn stopped() -> bool { try { std.sys.Signals.try_recv(watch)? is .Some(_) } catch { _ => false } }
+    fn may(rule: str, what: str) -> bool { decide(g, rule, what) }
+}

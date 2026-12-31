@@ -1,0 +1,25 @@
+namespace bloodbank.models
+
+test "the machine in an address" {
+    assert host_of("https://Example.org:8443/x@y") == "example.org"
+    assert host_of("https://user:pass@example.org/") == "example.org"
+    assert host_of("http://[::1]:8080/v1") == "[::1]"
+    assert host_of("example.org/x") == "example.org"
+    assert is_near("http://127.0.0.1:11434/v1") && is_near("http://localhost") && is_near("http://box.lan:80") && !is_near("https://localhost.example.org") && !is_near("https://127.example.org") && !is_near("https://10.example.org")
+}
+
+test "addresses that programs read differently are refused" {
+    for u in ["https://example.org", "http://example.org:80/a b".replace(" ", "%20"), "https://xn--mnchen-3ya.de/?q=ü", "http://[::1]/"] { assert is_plain_url(u) }
+    for u in ["https://a.org\\@b.org/", "https://a.org@b.org/", "https://a.org%2f@b.org", "file:///etc/passwd", "HTTPS://", "https:///x", "https://a.org/ --next", "https://a.org/\nurl=b", "ftp://a.org", "https://bücher.example/"] { assert !is_plain_url(u) }
+}
+
+test "every known service has an address and a way to get a key" {
+    let names: Vec<str> = []
+    for k in known() {
+        assert !names.contains(k.name)
+        names.push(k.name.clone())
+        assert is_plain_url(k.base) && !k.base.ends_with("/")
+        assert is_near(k.base) || (k.base.starts_with("https://") && k.keys.len() > 0 && !k.page.is_empty())
+    }
+    for p in PROGRAMS { assert !names.contains(p) }
+}

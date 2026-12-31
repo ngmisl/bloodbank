@@ -31,6 +31,7 @@ pub struct ShellArgs { command: str, seconds: u64 = 120, net: bool = false }
 pub struct ClojureArgs { script: str, seconds: u64 = 120 }
 
 /// A tool as models are told about it.
+@derive(std.Json)
 pub struct Tool { name: str, about: str, schema: str }
 
 /// The tools of the cage. Short on purpose: every word is paid for with every message.
@@ -53,6 +54,10 @@ pub fn tools(clojure: bool) -> Vec<Tool> {
             schema: r#"{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"all":{"type":"boolean"}},"required":["path","old","new"],"additionalProperties":false}"#
         }
     ]
+    out.push(Tool {
+        name: "fetch", about: "Opens a web address and gives its text. find gives only the lines with these words. The user may have to allow the site."
+        schema: r#"{"type":"object","properties":{"url":{"type":"string"},"find":{"type":"string"}},"required":["url"],"additionalProperties":false}"#
+    })
     if clojure {
         out.push(Tool {
             name: "clojure", about: "Runs a Clojure script (Babashka) in the same sandbox. Better than many single calls: read, search, compute, change files and test in one go, and print only what matters. Loaded: fs, json, str, sh, and bank, with (bank/sh \"cmd\") => {:out :exit}, (bank/read path), (bank/edit path old new), (bank/tokens text), (bank/brief text)."
@@ -62,10 +67,17 @@ pub fn tools(clojure: bool) -> Vec<Tool> {
     out
 }
 
-/// What the user has to allow before this call runs. Nothing if it may run right away.
-pub fn asks(h: Host, name: str, args: str) -> Option<str> {
-    if name != "shell" || h.site.net { return .None }
-    try { let a = std.json.decode<ShellArgs>(args)?; if a.net { .Some("use the internet for: ${a.command}") } else { .None } } catch { _ => .None }
+/// What the user has to allow before a call runs: a rule that covers it, and the same in words.
+pub struct Ask { rule: str, what: str }
+
+/// Nothing if it may run right away.
+pub fn asks(h: Host, name: str, args: str) -> Option<Ask> {
+    if h.site.net { return .None }
+    match name {
+        "shell" => try { let a = std.json.decode<ShellArgs>(args)?; if a.net { .Some(Ask { rule: "net", what: "use the internet for this command?\n${a.command}" }) } else { .None } } catch { _ => .None }
+        "fetch" => try { let a = std.json.decode<FetchArgs>(args)?; if !bloodbank.models.is_plain_url(a.url) { return .None }; .Some(Ask { rule: "fetch:${bloodbank.models.host_of(a.url)}", what: "open this page?\n${a.url}" }) } catch { _ => .None }
+        _ => .None
+    }
 }
 
 /// Runs a tool of the cage.
@@ -82,8 +94,8 @@ pub fn call(h: Host, name: str, args: str) -> Answer needs { std.sys.Clock, std.
                 std.sys.write_text("${h.out}/$n.clj", "${a.script}\n")?
                 shell(h, "exec bb --init /bank/clojure/bank.clj /out/$n.clj", a.seconds, false)?
             }
-            "read" | "write" | "edit" => {
-                let r = run(h, ["/bloodbank", "inside"], std.json.encode(Request { tool: name.clone(), args: args.clone(), max: h.max }), 700, false)?
+            "read" | "write" | "edit" | "fetch" => {
+                let r = run(h, ["/bloodbank", "inside"], std.json.encode(Request { tool: name.clone(), args: args.clone(), max: h.max }), 700, name == "fetch")?
                 let text = r.text()
                 let n = bloodbank.tokens.count(h.table, text)
                 Answer { bad: r.code != 0, before: n, after: n, text }
@@ -118,8 +130,7 @@ fn Ran.text(r: Ran) -> str { r.out.to_str() ?? std.text.from_utf8_lossy(r.out.vi
 
 /// Starts words in the cage, gives them `input`, and collects what they say. After `seconds`, all of it ends.
 priv fn run(h: Host, words: [str], input: str, seconds: u64, net: bool) -> Ran needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let p = bloodbank.cage.plan(h.site, words, h.site.project)
-    p.net = net
+    let p = bloodbank.cage.plan(h.site, words, h.site.project, net)
     p.binds.push(bloodbank.cage.Bind { from: h.me.clone(), at: "/bloodbank" })
     p.binds.push(bloodbank.cage.Bind { from: h.out.clone(), at: "/out" })
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }

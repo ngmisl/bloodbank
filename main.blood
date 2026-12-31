@@ -32,7 +32,7 @@ priv fn cage_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys
     try {
         let here = std.sys.Fs.resolve(".")?
         let s = site(here, bank(), bloodbank.cage.Wishes {}, net)?
-        let p = bloodbank.cage.plan(s, args[from..args.len()], here)
+        let p = bloodbank.cage.plan(s, args[from..args.len()], here, net)
         let run = bloodbank.cage.start(std.sys.Process.self_path()?, p)?
         let o = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
         match std.sys.run_raw_inherit(run, o)? { .Code { code } => code, .Signal { number } => 128 + number, _ => 1 }
@@ -111,9 +111,13 @@ pub fn site(project: str, bank: str, move wishes: bloodbank.cage.Wishes, net: bo
     }
     let own = store(project)
     for d in ["tmp", "home"] { std.sys.Fs.make_dir_all("$own/$d")? }
+    let way_out: Vec<str> = []
+    for name in ["http_proxy", "https_proxy", "no_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "PIP_CERT", "CARGO_HTTP_CAINFO"] {
+        if std.sys.Env.var(name) is .Some(v) { if !v.is_empty() { way_out.push("$name=$v") } }
+    }
     bloodbank.cage.Site {
         project: project.clone(), home: home(), bank: bank.clone(), tmp: "$own/tmp", nest: "$own/home"
-        path: std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin", wishes, net, spaces: true
+        path: std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin", wishes, net, way_out: move way_out, spaces: true
     }
 }
 
@@ -167,7 +171,7 @@ priv fn tool_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.
         let rest = args[(if net { 1 } else { 0 })..args.len()]
         if rest.len() != 2 { for t in bloodbank.hands.tools(true) { std.sys.Stdio.write_out("${t.name}: ${t.about}\n  ${t.schema}\n")? }; return 2 }
         let h = host(net)?
-        if bloodbank.hands.asks(h, rest[0], rest[1]) is .Some(what) { std.sys.Stdio.eprintln("bloodbank tool: not without --net: $what"); return 3 }
+        if bloodbank.hands.asks(h, rest[0], rest[1]) is .Some(a) { std.sys.Stdio.eprintln("bloodbank tool: not without --net. May it ${a.what}"); return 3 }
         let a = bloodbank.hands.call(h, rest[0], rest[1])
         std.sys.Stdio.write_out("${a.text}\n")?
         if !a.note.is_empty() { std.sys.Stdio.eprintln("bloodbank: ${a.note}") }

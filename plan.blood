@@ -27,6 +27,8 @@ pub struct Site {
     bank: str = ""
     wishes: Wishes
     net: bool
+    /// What programs need to reach the network from here, such as the address of a proxy: `NAME=value`.
+    way_out: Vec<str> = []
     spaces: bool
 }
 
@@ -49,8 +51,8 @@ priv const ETC: [str; 26] = [
     "mime.types", "magic", "fonts", "java-21-openjdk", "java-17-openjdk", "java-11-openjdk", "maven", "crypto-policies", "static"
 ]
 
-pub fn plan(s: Site, run: [str], cwd: str) -> Plan needs { std.sys.Fs } {
-    let p = Plan { run: run.to_vec(), cwd: cwd.clone(), env: [], binds: [], net: s.net, spaces: s.spaces }
+pub fn plan(s: Site, run: [str], cwd: str, net: bool) -> Plan needs { std.sys.Fs } {
+    let p = Plan { run: run.to_vec(), cwd: cwd.clone(), env: [], binds: [], net, spaces: s.spaces }
     // First, because tools or the project may live below them.
     p.binds.push(Bind { from: s.tmp.clone(), at: "/tmp", write: true })
     p.binds.push(Bind { from: s.nest.clone(), at: NEST, write: true })
@@ -58,7 +60,7 @@ pub fn plan(s: Site, run: [str], cwd: str) -> Plan needs { std.sys.Fs } {
         if is_link(d) { p.links.push(Link { at: d.clone(), to: std.sys.Fs.read_link(d) ?? "usr$d" }) } else if is_folder(d) { read(mut p, d) }
     }
     for e in ETC { if is_there("/etc/$e") { read(mut p, "/etc/$e") } }
-    if s.net { for e in ["resolv.conf", "hosts"] { if is_there("/etc/$e") { read(mut p, "/etc/$e") } } }
+    if net { for e in ["resolv.conf", "hosts"] { if is_there("/etc/$e") { read(mut p, "/etc/$e") } } }
     // Tools that live in the home folder, as far as PATH names them.
     let dirs: Vec<str> = []
     for d in s.path.split(":") {
@@ -85,6 +87,15 @@ pub fn plan(s: Site, run: [str], cwd: str) -> Plan needs { std.sys.Fs } {
     // These look for themselves in the home folder.
     for (name, dir) in [("RUSTUP_HOME", ".rustup"), ("BLOOD_HOME", ".blood")] { if is_folder("${s.home}/$dir") { p.env.push("$name=${s.home}/$dir") } }
     for e in ["TMPDIR=/tmp", "LANG=C.UTF-8", "TERM=dumb", "NO_COLOR=1", "GIT_TERMINAL_PROMPT=0", "PAGER=cat", "GIT_PAGER=cat", "DEBIAN_FRONTEND=noninteractive"] { p.env.push(e.clone()) }
+    if net {
+        for e in s.way_out {
+            p.env.push(e.clone())
+            // A certificate of its own, as companies have them.
+            let at = e.find("=") ?? 0
+            let file = e[at + 1..e.len()].clone()
+            if e[0..at].contains("CERT") || e[0..at].contains("CA_BUNDLE") { if is_there(file) { read(mut p, file) } }
+        }
+    }
     p
 }
 

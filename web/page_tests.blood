@@ -1,0 +1,35 @@
+namespace bloodbank.web
+
+priv fn same(got: str, want: str) needs { std.test.Asserts } { std.test.assert_eq("got <$got>, want <$want>", got, want) }
+
+test "a page becomes text" {
+    let p = page("<!DOCTYPE html><html><head><title>A &amp; B</title><style>p{}</style><meta charset=utf-8></head><body><h1>Big  <em>one</em></h1><p>Some <b>bold</b>\n text, <a href='/x?a=1&amp;b=2'>a link</a>.</p><ul><li><p>one</p></li><li>two<ol><li>deep</li></ol></li></ul><script>if (a < b) { '</p>' }</script></body></html>", "https://example.org/dir/page")
+    same(p.title, "A & B")
+    same(p.text, "# Big one\n\nSome bold text, [a link](https://example.org/x?a=1&b=2).\n\n- one\n\n- two\n\n  1. deep")
+}
+
+test "tables and code" {
+    let p = page("<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td><p>2</p></td></tr></table><pre>x  = 1\n  y</pre>after <code>f()</code>", "")
+    same(p.text, "a | b\n1 | 2\n\n```\nx  = 1\n  y\n```\n\nafter `f()`")
+}
+
+test "what visitors do not see is left out" {
+    for h in ["<div style='display: none'>evil</div>", "<span hidden>evil</span>", "<p aria-hidden=true>evil</p>", "<template>evil</template>", "<!-- evil -->", "<noscript>evil</noscript>", "<div style=\"font-size:0\"><div>evil</div>evil</div>", "<DIV STYLE='VISIBILITY:HIDDEN'>evil</DIV>"] {
+        let p = page("<p>good</p>$h<p>fine</p>", "")
+        same(p.text, "good\n\nfine")
+    }
+}
+
+test "broken pages end too" {
+    for h in ["<", "<a", "<a href", "<a href=", "<a href='x", "<!--", "<!", "</", "</p", "<p =>x", "<<<<", "<div hidden>", "<script>", "&", "&#", "<title>", "<li><li><li>", "</ul></ol></a></pre>", "<head><p>x", "<p/ / =a>"] { let _ = page(h, "") }
+    same(page("a < b and <b>c", "").text, "a < b and c")
+}
+
+test "addresses" {
+    same(whole("https://a.org/b/c?d#e", "f"), "https://a.org/b/f")
+    same(whole("https://a.org/b/c", "../f/./g"), "https://a.org/f/g")
+    same(whole("https://a.org", "f"), "https://a.org/f")
+    same(whole("https://a.org/x", "//b.org/y"), "https://b.org/y")
+    same(whole("https://a.org/x?q", "?r=1"), "https://a.org/x?r=1")
+    same(whole("https://a.org/x", "http://c.org/"), "http://c.org/")
+}

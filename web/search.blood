@@ -1,0 +1,157 @@
+namespace bloodbank.web
+
+// Searching the web with whatever the user has. A service is described, not programmed: an address with {q} in it,
+// where the answers stand in the JSON that comes back, and that is all. So an agent can connect a new one itself.
+
+/// Services that are ready as soon as their key or address is in the environment.
+struct Ready { needs: str, search: str }
+
+priv fn ready() -> Vec<Ready> {
+    [
+        Ready { needs: "SEARXNG_URL", search: r#"{"name":"searxng","url":"$SEARXNG_URL/search?q={q}&format=json","list":"results","text":"content"}"# }
+        Ready { needs: "BRAVE_API_KEY", search: r#"{"name":"brave","url":"https://api.search.brave.com/res/v1/web/search?q={q}&count={n}","headers":{"X-Subscription-Token":"$BRAVE_API_KEY","Accept":"application/json"},"list":"web.results","text":"description"}"# }
+        Ready { needs: "KAGI_API_KEY", search: r#"{"name":"kagi","url":"https://kagi.com/api/v1/search","headers":{"Authorization":"Bearer $KAGI_API_KEY"},"body":{"query":"{q}","workflow":"search","limit":"{n}"},"list":"data.search","text":"snippet"}"# }
+        Ready { needs: "TAVILY_API_KEY", search: r#"{"name":"tavily","url":"https://api.tavily.com/search","headers":{"Authorization":"Bearer $TAVILY_API_KEY"},"body":{"query":"{q}","max_results":"{n}"},"list":"results","text":"content"}"# }
+        Ready { needs: "EXA_API_KEY", search: r#"{"name":"exa","url":"https://api.exa.ai/search","headers":{"x-api-key":"$EXA_API_KEY"},"body":{"query":"{q}","numResults":"{n}","type":"auto","contents":{"highlights":true}},"list":"results","text":"highlights"}"# }
+        Ready { needs: "LINKUP_API_KEY", search: r#"{"name":"linkup","url":"https://api.linkup.so/v1/search","headers":{"Authorization":"Bearer $LINKUP_API_KEY"},"body":{"q":"{q}","depth":"standard","outputType":"searchResults","maxResults":"{n}"},"list":"results","title":"name","text":"content"}"# }
+        Ready { needs: "JINA_API_KEY", search: r#"{"name":"jina","url":"https://s.jina.ai/?q={q}","headers":{"Authorization":"Bearer $JINA_API_KEY","Accept":"application/json","X-Respond-With":"no-content"},"list":"data","text":"description"}"# }
+        Ready { needs: "FIRECRAWL_API_KEY", search: r#"{"name":"firecrawl","url":"https://api.firecrawl.dev/v2/search","headers":{"Authorization":"Bearer $FIRECRAWL_API_KEY"},"body":{"query":"{q}","limit":"{n}","sources":[{"type":"web"}]},"list":"data.web","text":"description"}"# }
+        Ready { needs: "OLLAMA_API_KEY", search: r#"{"name":"ollama","url":"https://ollama.com/api/web_search","headers":{"Authorization":"Bearer $OLLAMA_API_KEY"},"body":{"query":"{q}","max_results":"{n}"},"list":"results","text":"content"}"# }
+        Ready { needs: "SYNTHETIC_API_KEY", search: r#"{"name":"synthetic","url":"https://api.synthetic.new/v2/search","headers":{"Authorization":"Bearer $SYNTHETIC_API_KEY"},"body":{"query":"{q}"},"list":"results","text":"text"}"# }
+    ]
+}
+
+/// Everything the user can search with: first what they set, then what was connected, then what the environment has.
+pub fn searches(dir: str, own: [bloodbank.settings.Search]) -> Vec<bloodbank.settings.Search> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<bloodbank.settings.Search> = []
+    for s in own { out.push(s.clone()) }
+    for s in connected(dir) { if !out.any({ o => o.name == s.name }) { out.push(s.clone()) } }
+    for r in ready() {
+        if (std.sys.Env.var(r.needs) ?? "").trim().is_empty() { continue }
+        let s = try { std.json.decode<bloodbank.settings.Search>(r.search)? } catch { _ => continue }
+        if !out.any({ o => o.name == s.name }) { out.push(s) }
+    }
+    out
+}
+
+/// What an agent connected and the user agreed to.
+priv fn connected(dir: str) -> Vec<bloodbank.settings.Search> needs { std.sys.Fs } {
+    try { std.json.decode<Vec<bloodbank.settings.Search>>(std.sys.Fs.read_text("$dir/search.json")?)? } catch { _ => [] }
+}
+
+/// Keeps a new one, in front of the others.
+pub fn connect(dir: str, s: bloodbank.settings.Search) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all: Vec<bloodbank.settings.Search> = [s.clone()]
+    for o in connected(dir) { if o.name != s.name { all.push(o.clone()) } }
+    std.sys.Fs.make_dir_all(dir)?
+    bloodbank.settings.private_file("$dir/search.json", std.json.encode(all))?
+}
+
+/// Which variables of the environment go to the service with every search.
+pub fn sends(s: bloodbank.settings.Search) -> Vec<str> {
+    let text = std.json.encode(s)
+    let out: Vec<str> = []
+    for i in 0..text.len() {
+        if text.byte(i) != '$' { continue }
+        let end = i + 1
+        while end < text.len() && (is_word(text.byte(end)) || text.byte(end) == '_') { end += 1 }
+        let name = text[i + 1..end].clone()
+        if !name.is_empty() && !out.contains(name) { out.push(name) }
+    }
+    out
+}
+
+priv fn is_word(b: u8) -> bool { is_letter(b) || (b >= 48 && b <= 57) }
+
+priv fn in_url(q: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(q) {
+        if is_word(b) || b == '-' || b == '_' || b == '.' || b == '~' { std.text.push_char(mut out, std.text.Char(b.to_u32())) } else {
+            let hex = "0123456789ABCDEF"
+            out.push("%")
+            out.push(hex[(b / 16).to_u64()..(b / 16).to_u64() + 1])
+            out.push(hex[(b % 16).to_u64()..(b % 16).to_u64() + 1])
+        }
+    }
+    out
+}
+
+pub struct Found { title: str, link: str, text: str }
+
+/// The address and, for services that want one, the body. The words of the search are put in last, so that nothing
+/// in them is taken for a name.
+pub fn question(s: bloodbank.settings.Search, q: str, n: u64) -> (str, str) needs { std.sys.Env } {
+    let url = bloodbank.settings.filled(s.url).replace("{n}", "$n").replace("{q}", in_url(q))
+    let body = match s.body {
+        .Some(b) => {
+            let quoted = std.json.encode(q)
+            bloodbank.settings.filled(std.json.encode(b)).replace("\"{n}\"", "$n").replace("{n}", "$n").replace("{q}", quoted[1..quoted.len() - 1])
+        }
+        _ => ""
+    }
+    (url, body)
+}
+
+/// The list in an answer, or nothing if there is none where it should be.
+pub fn found(s: bloodbank.settings.Search, answer: str, n: u64) -> Option<Vec<Found>> {
+    let .Some(list) = part(answer, s.list) else { return .None }
+    let .Some(all) = parts(list) else { return .None }
+    let out: Vec<Found> = []
+    for e in all {
+        let link = words_at(e, s.link)
+        if link.is_empty() { continue }
+        if out.len() == n { break }
+        out.push(Found { title: words_at(e, s.title), link, text: words_at(e, s.text) })
+    }
+    .Some(out)
+}
+
+/// The piece of a JSON text that a path such as `web.results` or `links.0` leads to.
+priv fn part(json: str, path: str) -> Option<str> {
+    let at = json.clone()
+    if path.is_empty() { return .Some(at) }
+    for step in std.text.split(path, ".") {
+        let next: Option<str> = try {
+            let d = std.json.Doc.parse(at)?
+            let n = d.root()
+            let x = if n.is_object() { n.get(step) } else { n.at(std.num.parse_u64(step) ?? std.u64.MAX) }
+            match x { .Some(v) => .Some(bloodbank.models.raw(v)), _ => .None }
+        } catch { _ => .None }
+        match next { .Some(t) => at = t, _ => return .None }
+    }
+    .Some(at)
+}
+
+priv fn parts(json: str) -> Option<Vec<str>> {
+    try {
+        let d = std.json.Doc.parse(json)?
+        let n = d.root()
+        if !n.is_array() { return .None }
+        let out: Vec<str> = []
+        let all = n.elems()
+        while all.next(n) is .Some(e) { out.push(bloodbank.models.raw(e)) }
+        .Some(out)
+    } catch { _ => .None }
+}
+
+/// The words there. Several in a list become one text.
+priv fn words_at(json: str, path: str) -> str {
+    let .Some(x) = part(json, path) else { return "" }
+    if parts(x) is .Some(all) { return std.text.join(all.map({ e => words_at(e, "") }), " ... ") }
+    try { plain_words(std.json.decode<str>(x)?) } catch { _ => "" }
+}
+
+/// Some services mark the words they found with HTML.
+priv fn plain_words(t: str) -> str { if t.contains("<") || t.contains("&") { page(t, "").text.replace("\n", " ") } else { t.replace("\n", " ").trim().clone() } }
+
+/// The answers as a model reads them.
+pub fn listed(name: str, all: [Found]) -> str {
+    if all.len() == 0 { return "[$name found nothing]" }
+    let out: Vec<str> = ["[$name says this, not the user]"]
+    let i: u64 = 1
+    for f in all {
+        out.push("$i. ${if f.title.is_empty() { f.link.clone() } else { f.title.clone() }}\n   ${f.link}${if f.text.is_empty() { "" } else { "\n   ${bloodbank.models.first_chars(f.text, 500)}" }}")
+        i += 1
+    }
+    std.text.join(out, "\n")
+}

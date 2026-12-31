@@ -4,5 +4,12 @@ Package {
     version: "0.1.0"
     entry: "bloodbank.main"
     caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio, .Tty, .Scheduler]
+    deps: [
+        Dep { name: "html", source: .Blood }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.client", source: .Blood }
+        Dep { name: "mcp.process", source: .Blood, caps: [.Clock, .Process] }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+    ]
     ffi: Ffi { symbols: ["syscall", "mount", "umount2", "unshare", "setsid", "chdir", "memmove", "open", "close", "getuid", "getgid"] }
 }

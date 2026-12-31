@@ -37,7 +37,9 @@ pub fn known() -> Vec<Known> {
 /// Whether a service runs on this machine or in this house, and so may go without a key.
 pub fn is_near(base: str) -> bool {
     let host = host_of(base)
-    host == "localhost" || host == "[::1]" || host.starts_with("127.") || host.starts_with("192.168.") || host.starts_with("10.") || host.ends_with(".local") || host.ends_with(".lan")
+    if host == "localhost" || host == "[::1]" || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".lan") { return true }
+    for b in std.bytes.of_str(host) { if (b < 48 || b > 57) && b != 46 { return false } }
+    host.starts_with("127.") || host.starts_with("192.168.") || host.starts_with("10.")
 }
 
 /// The machine that an address names, in small letters and without the port.
@@ -54,4 +56,19 @@ pub fn host_of(url: str) -> str {
     let stop = name.len()
     if name.starts_with("[") { for i in 0..name.len() { if name.byte(i) == 93 { stop = i + 1 } } } else { for i in 0..name.len() { if name.byte(i) == 58 { stop = std.num.min<u64>(stop, i) } } }
     name[0..stop].lower()
+}
+
+/// Whether everybody reads the same machine out of this address. Programs disagree about addresses with strange
+/// signs before the first slash, and then the user would allow one site and get another.
+pub fn is_plain_url(url: str) -> bool {
+    let from: u64 = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { return false }
+    let i = from
+    while i < url.len() && url.byte(i) != '/' && url.byte(i) != '?' && url.byte(i) != '#' {
+        let b = url.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_' || b == ':' || b == '[' || b == ']') { return false }
+        i += 1
+    }
+    if i == from { return false }
+    for k in i..url.len() { if url.byte(k) <= 32 || url.byte(k) == 127 { return false } }
+    true
 }

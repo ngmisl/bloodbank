@@ -207,7 +207,7 @@ pub struct Stream {
 
 priv fn text_of(n: std.json.DocNode, key: str) -> str { match n.get(key) { .Some(v) => v.as_str() ?? "", _ => "" } }
 priv fn count_of(n: std.json.DocNode, key: str) -> u64 { match n.get(key) { .Some(v) => v.as_u64() ?? 0, _ => 0 } }
-priv fn raw(n: std.json.DocNode) -> str { std.text.from_utf8_lossy(n.raw_bytes()) }
+pub fn raw(n: std.json.DocNode) -> str { std.text.from_utf8_lossy(n.raw_bytes()) }
 
 /// The start of a text, cut between letters.
 pub fn first_chars(text: str, most: u64) -> str {
