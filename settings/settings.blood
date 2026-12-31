@@ -53,6 +53,8 @@ pub struct Settings {
     search: Vec<Search> = []
     /// What may always happen, in every project.
     allow: Vec<str> = []
+    /// What commands may see beyond the usual.
+    sandbox: bloodbank.cage.Wishes = bloodbank.cage.Wishes {}
 }
 
 pub struct Wrong { why: str }
@@ -64,7 +66,12 @@ pub fn load(dir: str) -> Settings needs { std.sys.Fs } fails { Wrong } {
         std.sys.IoError { kind, .. } => fail Wrong { why: "$file: $kind" }
         std.Malformed { .. } => fail Wrong { why: "$file is no text" }
     }
-    try { std.json.decode<Settings>(text)? } catch { e => fail Wrong { why: "$file: $e" } }
+    try { std.json.decode<Settings>(text)? } catch {
+        std.json.Bad { at, field, expected, .. } => {
+            let line = std.text.count(text[0..std.num.min(at, text.len())], "\n") + 1
+            fail Wrong { why: "$file, line $line: ${field ?? "this"} is not right, expected is $expected" }
+        }
+    }
 }
 
 /// Writes the model into the settings and leaves everything else there as it is.

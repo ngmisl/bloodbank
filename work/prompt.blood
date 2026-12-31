@@ -59,7 +59,7 @@ pub fn prompt(p: Place) -> str needs { std.sys.Fs } {
 /// Where commands see a folder with a skill.
 pub fn seen(p: Place, dir: str) -> str {
     let at = dir.find("/skills/") ?? 0
-    if dir.starts_with("${p.project}/") || at == 0 { dir.clone() } else { "${bloodbank.cage.BANK}${dir[at..dir.len()]}" }
+    if dir.starts_with("${p.project}/") || dir.starts_with("${p.config}/") || at == 0 { dir.clone() } else { "${bloodbank.cage.BANK}${dir[at..dir.len()]}" }
 }
 
 /// What other agents are told about these tools. They have their own ways for the rest.

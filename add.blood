@@ -57,20 +57,8 @@ priv fn number_in(file: str) -> i64 needs { std.sys.Fs } { try { std.num.parse_i
 priv fn why_no_cage(said: str) -> str needs { std.sys.Fs, std.sys.Process } {
     let me = std.sys.Process.self_path() ?? "/path/to/bloodbank"
     if number_in("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") == 1 {
-        return """
-            Ubuntu allows this only to programs that it knows. Let it know BloodBank, once:
-
-                sudo tee /etc/apparmor.d/bloodbank <<'END'
-                abi <abi/4.0>,
-                include <tunables/global>
-                profile bloodbank $me flags=(unconfined) {
-                  userns,
-                }
-                END
-                sudo apparmor_parser -r /etc/apparmor.d/bloodbank
-
-            Do it again if you move the file.
-            """
+        let lines = ["abi <abi/4.0>,", "include <tunables/global>", "profile bloodbank \"$me\" flags=(unconfined) { userns, }"].to_vec().map({ l => "'$l'" })
+        return "Ubuntu allows this only to programs that it knows. Let it know BloodBank, once, and again if you move the file:\n    printf '%s\\n' ${std.text.join(lines, " ")} | sudo tee /etc/apparmor.d/bloodbank && sudo apparmor_parser -r /etc/apparmor.d/bloodbank"
     }
     if number_in("/proc/sys/kernel/unprivileged_userns_clone") == 0 { return "This system has turned off what it needs. On again, until the next start: sudo sysctl kernel.unprivileged_userns_clone=1" }
     if number_in("/proc/sys/user/max_user_namespaces") == 0 { return "This system has turned off what it needs. On again, until the next start: sudo sysctl user.max_user_namespaces=15000" }

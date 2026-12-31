@@ -40,7 +40,7 @@ priv fn cage_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys
     if from == args.len() { std.sys.Stdio.eprintln("bloodbank cage: which command?"); return 2 }
     try {
         let here = std.sys.Fs.resolve(".")?
-        let s = site(here, bank(), bloodbank.cage.Wishes {}, net)?
+        let s = site(here, bank(), net)?
         let p = bloodbank.cage.plan(s, args[from..args.len()], here, net)
         let run = bloodbank.cage.start(std.sys.Process.self_path()?, p)?
         let o = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
@@ -110,8 +110,37 @@ priv fn pack_command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std
     } catch { std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodbank pack: $path: $kind"); 2 } }
 }
 
+priv fn whole(p: str) -> str needs { std.sys.Env } { if p == "~" || p.starts_with("~/") { "${home()}${p[1..p.len()]}" } else { p.clone() } }
+
+/// What the user's settings allow commands beyond the usual, with `~` and the names of the environment filled in.
+priv fn wishes() -> bloodbank.cage.Wishes needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let file = "${config_dir()}/settings.json"
+    let w = try { bloodbank.settings.load(config_dir())?.sandbox.clone() } catch {
+        bloodbank.settings.Wrong { why } => { std.sys.Stdio.eprintln("bloodbank: $why"); fail std.sys.IoError { kind: .Denied, path: file } }
+    }
+    let out = bloodbank.cage.Wishes { read: w.read.map({ p => whole(p) }), write: w.write.map({ p => whole(p) }), show: w.show.map({ p => whole(p) }) }
+    for (list, many) in [("read", out.read.clone()), ("write", out.write.clone())] {
+        for p in many {
+            // Whoever can read there has the keys, and whoever can write there says what is allowed.
+            let at = std.sys.Fs.resolve(p) ?? p.clone()
+            for d in [state_dir(), data_dir(), config_dir()] {
+                let own = std.sys.Fs.resolve(d) ?? d.clone()
+                if !p.starts_with("/") || at == "/" || own == at || own.starts_with("$at/") || at.starts_with("$own/") {
+                    std.sys.Stdio.eprintln("bloodbank: $file, sandbox, $list: $p must be a whole path, and none that holds BloodBank's own files")
+                    fail std.sys.IoError { kind: .Denied, path: p.clone() }
+                }
+            }
+        }
+    }
+    // The user's own skills are there for the agent to read.
+    let own = "${config_dir()}/skills"
+    if std.sys.Fs.exists(own)? { out.read.push(own) }
+    for e in w.env { if e.contains("=") { out.env.push(e.clone()) } else if std.sys.Env.var(e) is .Some(v) { out.env.push("$e=$v") } }
+    out
+}
+
 /// Fails if the project holds things that commands must not write, such as this program's own.
-pub fn site(project: str, bank: str, move wishes: bloodbank.cage.Wishes, net: bool) -> bloodbank.cage.Site needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn site(project: str, bank: str, net: bool) -> bloodbank.cage.Site needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     for own in [home(), state_dir(), data_dir(), config_dir()] {
         if project == "/" || own == project || own.starts_with("$project/") {
             std.sys.Stdio.eprintln("bloodbank: start it in the folder of one project. Commands may write everywhere in it, so $project is too much.")
@@ -126,7 +155,7 @@ pub fn site(project: str, bank: str, move wishes: bloodbank.cage.Wishes, net: bo
     }
     bloodbank.cage.Site {
         project: project.clone(), home: home(), bank: bank.clone(), tmp: "$own/tmp", nest: "$own/home"
-        path: "${std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"}:${more_dir()}", wishes, net, way_out: move way_out
+        path: "${std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"}:${more_dir()}", wishes: wishes()?, net, way_out: move way_out
     }
 }
 
@@ -167,7 +196,7 @@ priv fn brief_command(args: [str]) -> u8 needs { std.sys.Stdio } {
 /// Everything that the tools need, for the project in this folder.
 priv fn host(net: bool) -> bloodbank.hands.Host needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let project = std.sys.Fs.resolve(".")?
-    let s = site(project, bank(), bloodbank.cage.Wishes {}, net)?
+    let s = site(project, bank(), net)?
     let out = "${store(project)}/out"
     std.sys.Fs.make_dir_all(out)?
     bloodbank.hands.Host { me: std.sys.Process.self_path()?, site: s, out, table: bloodbank.tokens.Table.load() }

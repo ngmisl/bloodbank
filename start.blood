@@ -110,9 +110,9 @@ priv fn kit(s: bloodbank.settings.Settings, net: bool, mut show: bloodbank.scree
 
 priv fn place(h: bloodbank.hands.Host, clojure: bool, person: bool) -> bloodbank.work.Place needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let project = h.site.project.clone()
-    // Commands see only skills in the project and in the pack.
+    // Commands see only skills in the project, in the pack and of the user.
     let all: Vec<bloodbank.skills.Skill> = []
-    for k in skills(project, h.site.bank) { if k.dir.starts_with("$project/") || (!h.site.bank.is_empty() && k.dir.starts_with(h.site.bank)) { all.push(k.clone()) } }
+    for k in skills(project, h.site.bank) { if k.dir.starts_with("$project/") || k.dir.starts_with("${config_dir()}/skills/") || (!h.site.bank.is_empty() && k.dir.starts_with(h.site.bank)) { all.push(k.clone()) } }
     bloodbank.work.Place { project, config: config_dir(), date: std.time.format_civil(std.time.at_offset(std.sys.Clock.wall(), 0), "%Y-%m-%d"), skills: all, bank: !h.site.bank.is_empty(), clojure, person }
 }
 

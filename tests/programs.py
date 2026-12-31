@@ -124,8 +124,7 @@ def main():
     missing = [n for n in have if not have[n]]
     if missing: print("not tested, because it is not installed: " + ", ".join(missing))
     with concurrent.futures.ThreadPoolExecutor(3) as pool: list(pool.map(go, [(n, p) for n in tests for p in have if have[p]]))
-    print("%d tests, %d wrong" % (len(A.results), A.results.count(False)))
-    sys.exit(A.results.count(False) > 0 or not A.results)
+    sys.exit(A.end() > 0 or not A.results)
 
 
 if __name__ == "__main__": main()

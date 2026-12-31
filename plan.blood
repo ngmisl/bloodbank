@@ -4,6 +4,7 @@ namespace bloodbank.cage
 
 /// What the user allows beyond the usual. All paths of this computer.
 @derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields: true)
 pub struct Wishes {
     /// More places to read.
     read: Vec<str> = []
@@ -11,7 +12,7 @@ pub struct Wishes {
     write: Vec<str> = []
     /// Files that would be hidden, because they look like secrets, but are needed.
     show: Vec<str> = []
-    /// Names of settings of the environment that commands get, with their values.
+    /// Settings of the environment that commands get: `NAME` as it is here, or `NAME=value`.
     env: Vec<str> = []
 }
 
@@ -86,6 +87,7 @@ pub fn plan(s: Site, run: [str], cwd: str, net: bool) -> Plan needs { std.sys.Fs
     // These look for themselves in the home folder.
     for (name, dir) in [("RUSTUP_HOME", ".rustup"), ("BLOOD_HOME", ".blood")] { if is_folder("${s.home}/$dir") { p.env.push("$name=${s.home}/$dir") } }
     for e in ["TMPDIR=/tmp", "LANG=C.UTF-8", "TERM=dumb", "NO_COLOR=1", "GIT_TERMINAL_PROMPT=0", "PAGER=cat", "GIT_PAGER=cat", "DEBIAN_FRONTEND=noninteractive"] { p.env.push(e.clone()) }
+    for e in s.wishes.env { if e.contains("=") { p.env.push(e.clone()) } }
     if net {
         for e in s.way_out {
             p.env.push(e.clone())

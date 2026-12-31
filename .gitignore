@@ -2,3 +2,6 @@
 /bloodbank
 __pycache__/
 .build/
+
+# Blood writes it anew for its latest release.
+/package.lock

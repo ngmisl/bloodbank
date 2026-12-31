@@ -2,7 +2,7 @@
 
     python3 -I tests/agent.py PATH/TO/bloodbank [WORD IN A TEST'S NAME]
 """
-import concurrent.futures, json, os, signal, subprocess, sys, tempfile, time
+import concurrent.futures, json, os, shutil, signal, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from service import Service
 
@@ -56,6 +56,7 @@ SCRIPTS = {
     "connectbad": [{"calls": [("connect_search", j({"search": {"name": "own", "url": "URL/find", "headers": {"X-Token": "$SEARCH_KEY"}, "body": {"words": "{q}", "most": "{n}"}, "list": "wrong.path"}, "test": "first"}))]}, echo],
     "helper": [{"calls": [("helper__say_it", j({"what": "hello"})), ("helper__fail", "{}")]}, echo],
     "clojure": [{"calls": [("clojure", j({"script": "(println (reduce + (range 10)))"})), ("clojure", j({"script": "(sh \"touch never\") (println (slurp \".env\"))"}))]}, echo],
+    "wishes": [{"calls": [("shell", j({"command": "cat $SHELF/note $DESK/note .env $TEA; echo \"$BB_NAME, $BB_OTHER\"; touch $SHELF/new 2>/dev/null || echo shelf stays; touch $DESK/new && echo desk written"}))]}, echo],
     "papers": [{"calls": [("read", j({"path": "paper.pdf"})), ("read", j({"path": "receipt.png"}))]}, echo],
     "search": [{"calls": [("search", j({"query": "blood & bank"}))]}, echo],
 }
@@ -85,7 +86,7 @@ class Case:
         s.update(settings)
         json.dump(s, open(self.home + "/.config/bloodbank/settings.json", "w"))
         open(self.project + "/.env", "w").write("PASSWORD=topsecret\n")
-        self.env = {"PATH": os.environ["PATH"], "HOME": self.home, "STAND_KEY": "good-key", **env}
+        self.env = {"PATH": os.environ["PATH"], "HOME": self.home, "STAND_KEY": "good-key", "XDG_DATA_HOME": base + "/share", **env}
 
     def run(self, *args, **k):
         r = subprocess.run([bank, *args], cwd=self.project, env={**self.env, **k.get("env", {})}, input=k.get("input", ""), capture_output=True, text=True, timeout=k.get("timeout", 25))
@@ -202,9 +203,29 @@ def t_helper(w):
     c = Case("helperyes", w, {"mcp": own, "allow": ["mcp:helper/*"]}, env={"TOKEN_OF_HELPER": "abc"})
     bad += c.run("run", "helper please").expect(has=["helper says hello, token abc", "it failed"])
     return c, bad
+def t_wishes(w):
+    c = Case("wishes", w)
+    def allow(**k):
+        f = c.home + "/.config/bloodbank/settings.json"; x = json.load(open(f)); x["sandbox"] = k; json.dump(x, open(f, "w"))
+    c.env["BB_NAME"] = "from outside"
+    for d in ("shelf", "desk"): os.makedirs(c.home + "/" + d); open(c.home + "/" + d + "/note", "w").write("note on the " + d + "\n")
+    allow(read=["~/shelf"], write=["~/desk"], show=[".env"], env=["TEA", "BB_NAME", "BB_OTHER=two words", "SHELF=%s/shelf" % c.home, "DESK=%s/desk" % c.home])
+    os.makedirs(c.home + "/.config/bloodbank/skills/tea"); open(c.home + "/.config/bloodbank/skills/tea/SKILL.md", "w").write("---\nname: tea\ndescription: How we make tea.\n---\nTwo spoons.\n")
+    c.env["TEA"] = c.home + "/.config/bloodbank/skills/tea/SKILL.md"
+    bad = c.run("run", "wishes please").expect(has=["Two spoons.", "note on the shelf", "note on the desk", "from outside, two words", "topsecret", "shelf stays", "desk written"])
+    if c.env["TEA"] + ": How we make tea." not in j(c.service.seen[0][1]): bad.append("the model does not know the user's skill")
+    if os.path.exists(c.home + "/shelf/new"): bad.append("the shelf was written")
+    if not os.path.exists(c.home + "/desk/new"): bad.append("the desk was not")
+    os.symlink(c.home, c.home + "/shelf/all")
+    for way in ("read", "write"):
+        for x in ("~", "~/", "/", "~/.config", "~/.config/bloodbank/keys.json", "~/shelf/../.config", "~/shelf/all", "shelf"):
+            open(c.home + "/.config/bloodbank/keys.json", "a").close()
+            allow(**{way: [x]})
+            bad += ["%s %s: %s" % (way, x, y) for y in c.run("run", "wishes please").expect(code=2, err=["sandbox, " + way], hasnt=["topsecret", "GOT"])]
+    return c, bad
 def carried(what):
     """Whether this build, or this computer, has it."""
-    return any(what in l and l.startswith("✓") for l in subprocess.run([bank, "doctor"], cwd=base, env={"PATH": os.environ["PATH"], "HOME": base}, capture_output=True, text=True).stdout.splitlines())
+    return any(what in l and l.startswith("✓") for l in subprocess.run([bank, "doctor"], cwd=base, env={"PATH": os.environ["PATH"], "HOME": base, "XDG_DATA_HOME": base + "/share"}, capture_output=True, text=True).stdout.splitlines())
 def t_clojure(w): return simple("clojure", w, has=["45"], hasnt=["topsecret"]) if carried("Clojure") else None
 def t_papers(w):
     picture = os.path.dirname(os.path.abspath(__file__)) + "/../.build/src/blood-ocr/samples/receipt.png"
@@ -261,7 +282,12 @@ def go(x):
         r = tests[name](wire)
         if r: check(name, wire, r[1], r[0])
     except Exception as e: check(name, wire, ["%s: %s" % (type(e).__name__, e)])
+def end(what="tests"):
+    """What is wrong can be looked at afterwards, the rest goes."""
+    bad = results.count(False)
+    print("%d %s, %d wrong%s" % (len(results), what, bad, "; see " + base if bad else ""))
+    if not bad: shutil.rmtree(base, ignore_errors=True)
+    return bad
 if __name__ == "__main__":
     with concurrent.futures.ThreadPoolExecutor(6) as pool: list(pool.map(go, [(n, w) for n in tests for w in WIRES]))
-    print("%d tests, %d wrong" % (len(results), results.count(False)))
-    sys.exit(results.count(False) > 0)
+    sys.exit(end() > 0)

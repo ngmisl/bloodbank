@@ -1,0 +1,46 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      # Always the latest release. The installer checks it against the checksums of that release.
+      - name: Install Blood
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/install.sh" https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh
+          sh "$RUNNER_TEMP/install.sh"
+          "$HOME/.blood/bin/blood" --version
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg update && blood check && blood test
+      - run: sh build.sh
+      # Ubuntu wants to know the program first. Does exactly what `doctor` tells people to do.
+      - name: Follow the doctor
+        run: |
+          ./bloodbank doctor > "$RUNNER_TEMP/said" || true
+          cat "$RUNNER_TEMP/said"
+          grep 'sudo tee /etc/apparmor.d/bloodbank' "$RUNNER_TEMP/said" | sh
+          ./bloodbank doctor | tee "$RUNNER_TEMP/said" || true
+          grep '✓ sandbox' "$RUNNER_TEMP/said"
+      - run: ./bloodbank add clojure
+      - run: sh tests/both.sh ./bloodbank
+      - run: python3 -I tests/agent.py ./bloodbank
+      - run: python3 -W ignore -I tests/talk.py ./bloodbank
+      # The newest programs of the makers, against a stand-in service with a made-up key.
+      - run: npm install --prefix "$RUNNER_TEMP/programs" @anthropic-ai/claude-code @openai/codex
+      - run: python3 -I tests/programs.py ./bloodbank
+        env:
+          BB_PROGRAMS: ${{ runner.temp }}/programs/node_modules/.bin

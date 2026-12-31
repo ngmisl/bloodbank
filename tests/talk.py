@@ -2,7 +2,7 @@
 
     python3 -I tests/talk.py BLOODBANK [WORD IN A TEST'S NAME]
 """
-import fcntl, os, pty, re, select, signal, struct, sys, termios, time
+import fcntl, os, pty, re, select, shutil, signal, struct, sys, termios, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent as A
 
@@ -132,6 +132,6 @@ def main():
     with ThreadPoolExecutor(4) as p:
         for r in p.map(one, tests):
             if r: bad += 1; print(r)
-    print("%d tests, %d wrong" % (len(tests), bad)); sys.stdout.flush(); os._exit(1 if bad else 0)
+    print("%d tests, %d wrong" % (len(tests), bad)); shutil.rmtree(A.base, ignore_errors=True); sys.stdout.flush(); os._exit(1 if bad else 0)
 
 if __name__ == "__main__": main()
