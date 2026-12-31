@@ -1,6 +1,8 @@
 """Runs BloodBank against a stand-in service (service.py), in all three interfaces.
 
     python3 -I tests/agent.py PATH/TO/bloodbank [WORD IN A TEST'S NAME]
+
+A test that this computer has nothing for is left out and named at the end. On GitHub (CI is set) that is an error.
 """
 import concurrent.futures, json, os, shutil, signal, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -11,6 +13,9 @@ only = sys.argv[2] if len(sys.argv) > 2 else ""
 base = tempfile.mkdtemp(prefix="bb-agent-")
 WIRES = {"chat": "completions", "responses": "responses", "messages": "messages"}
 j = json.dumps
+# What `bloodbank add` fetched for you, such as Clojure. Every test has a home of its own and would not find it.
+added = (os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")) + "/bloodbank/more"
+if os.path.isdir(added): shutil.copytree(added, base + "/share/bloodbank/more")
 
 
 def last_result(b, wire):
@@ -69,6 +74,8 @@ def here(x, url):
 
 
 results = []
+MISSING = "missing"  # what a test returns if this computer or this build has nothing for it; None: not for this interface
+left_out = set()
 
 
 class Case:
@@ -226,10 +233,10 @@ def t_wishes(w):
 def carried(what):
     """Whether this build, or this computer, has it."""
     return any(what in l and l.startswith("✓") for l in subprocess.run([bank, "doctor"], cwd=base, env={"PATH": os.environ["PATH"], "HOME": base, "XDG_DATA_HOME": base + "/share"}, capture_output=True, text=True).stdout.splitlines())
-def t_clojure(w): return simple("clojure", w, has=["45"], hasnt=["topsecret"]) if carried("Clojure") else None
+def t_clojure(w): return simple("clojure", w, has=["45"], hasnt=["topsecret"]) if carried("Clojure") else MISSING
 def t_papers(w):
     picture = os.path.dirname(os.path.abspath(__file__)) + "/../.build/src/blood-ocr/samples/receipt.png"
-    if not carried("blood_pdf") or not os.path.exists(picture): return None
+    if not carried("blood_pdf") or not os.path.exists(picture): return MISSING
     c = Case("papers", w)
     lines = b"BT /F1 24 Tf 72 700 Td (Invoice 4711) Tj 0 -40 Td (Total: 12.50 euros) Tj ET"
     parts = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
@@ -280,14 +287,16 @@ def go(x):
     name, wire = x
     try:
         r = tests[name](wire)
-        if r: check(name, wire, r[1], r[0])
+        if r == MISSING: left_out.add(name)
+        elif r: check(name, wire, r[1], r[0])
     except Exception as e: check(name, wire, ["%s: %s" % (type(e).__name__, e)])
 def end(what="tests"):
     """What is wrong can be looked at afterwards, the rest goes."""
     bad = results.count(False)
     print("%d %s, %d wrong%s" % (len(results), what, bad, "; see " + base if bad else ""))
     if not bad: shutil.rmtree(base, ignore_errors=True)
-    return bad
+    if left_out: print("left out, because this computer or this build has nothing for it: %s. See `bloodbank doctor`" % ", ".join(sorted(left_out)))
+    return bad + (len(left_out) if os.environ.get("CI") else 0)
 if __name__ == "__main__":
     with concurrent.futures.ThreadPoolExecutor(6) as pool: list(pool.map(go, [(n, w) for n in tests for w in WIRES]))
     sys.exit(end() > 0)
