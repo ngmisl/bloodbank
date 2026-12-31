@@ -1,0 +1,79 @@
+namespace bloodbank.screen
+
+// What the user sees while a model works. Nothing that a model or a page wrote may steer the terminal.
+
+@derive(Copy, Eq)
+pub enum Way {
+    /// A person at a terminal: everything, thoughts and notes in grey.
+    Person
+    /// Another program reads the answer: only that goes to stdout, the rest to stderr.
+    Program
+    Nobody
+}
+
+@derive(Copy, Eq)
+enum Now { Start, Text, Thought }
+
+pub struct Screen {
+    way: Way
+    now: Now = .Start
+    colour: bool = false
+}
+
+pub fn Screen.silent() -> Screen { Screen { way: .Nobody } }
+pub fn Screen.new(way: Way, colour: bool) -> Screen { Screen { way, colour } }
+
+/// Text without anything that a terminal would obey. Tabs and line ends stay.
+pub fn plain(text: str) -> str {
+    let all = true
+    for b in std.bytes.of_str(text) { if (b < 32 && b != 9 && b != 10) || b == 127 || b == 0xC2 || b == 0xE2 { all = false } }
+    if all { return text.clone() }
+    let out = ""
+    for c in std.text.chars(text) {
+        let n: u32 = c
+        // Control characters, and those that turn the direction of a line around to hide what it says.
+        if (n < 32 && n != 9 && n != 10) || (n >= 127 && n < 160) || (n >= 0x202A && n <= 0x202E) || (n >= 0x2066 && n <= 0x2069) { continue }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+priv fn grey(s: Screen, text: str) -> str { if s.colour { "\u{1b}[2m$text\u{1b}[0m" } else { text.clone() } }
+
+priv fn main(s: Screen, text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(text)? } catch { _ => () } }
+priv fn side(s: Screen, text: str) needs { std.sys.Stdio } {
+    if s.way == .Person { main(s, text) } else { try { std.sys.Stdio.write_err_bytes(text)? } catch { _ => () } }
+}
+
+/// Ends what stands on the line.
+pub fn Screen.rest(mut s: Screen) needs { std.sys.Stdio } {
+    if s.way == .Nobody { return }
+    match s.now { .Text => main(s, "\n"), .Thought => side(s, "\n"), _ => () }
+    s.now = .Start
+}
+
+/// A piece of the answer.
+pub fn Screen.says(mut s: Screen, text: str) needs { std.sys.Stdio } {
+    if s.way == .Nobody || text.is_empty() { return }
+    if s.now == .Thought { s.rest() }
+    s.now = .Text
+    main(s, plain(text))
+}
+
+/// A piece of the model's thoughts.
+pub fn Screen.thinks(mut s: Screen, text: str) needs { std.sys.Stdio } {
+    if s.way != .Person || text.is_empty() { return }
+    if s.now == .Text { s.rest() }
+    s.now = .Thought
+    main(s, grey(s, plain(text)))
+}
+
+/// A line about what goes on.
+pub fn Screen.note(mut s: Screen, text: str) needs { std.sys.Stdio } {
+    if s.way == .Nobody { return }
+    s.rest()
+    side(s, "${grey(s, plain(text))}\n")
+}
+
+/// Nothing has come for a second.
+pub fn Screen.waits(mut s: Screen) { () }

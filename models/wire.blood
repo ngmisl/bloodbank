@@ -1,0 +1,491 @@
+namespace bloodbank.models
+
+// How the services want to be talked to: what a request looks like, and how to read the answer while it comes.
+// Conversations only ever grow. What a service sent is kept word for word and sent back unchanged: it makes
+// the services' caches work, and newer Claude models refuse a conversation whose past was edited.
+
+@derive(Copy, Eq)
+pub enum Wire {
+    /// `/chat/completions`, which nearly every service speaks.
+    Chat
+    /// `/responses`, OpenAI's own.
+    Responses
+    /// `/messages`, Anthropic's.
+    Messages
+}
+
+pub fn name_of(w: Wire) -> str { match w { .Chat => "chat", .Responses => "responses", .Messages => "messages" } }
+pub fn wire_of(name: str) -> Option<Wire> { match name { "chat" => .Some(.Chat), "responses" => .Some(.Responses), "messages" => .Some(.Messages), _ => .None } }
+
+/// A service that has models.
+pub struct Provider {
+    name: str
+    base: str
+    wire: Wire
+    key: str = ""
+    /// More header lines, `Name: value`.
+    headers: Vec<str> = []
+    /// More fields for every request, as JSON without the outer braces.
+    extra: str = ""
+    /// What this service turned out not to know. Learned from its complaints.
+    no_usage: bool = false
+    no_secret: bool = false
+}
+
+/// What stays the same for the whole conversation.
+pub struct Frame {
+    model: str
+    system: str
+    tools: Vec<bloodbank.hands.Tool>
+    /// Empty: what the service thinks best.
+    effort: str = ""
+    /// The longest answer. Only Anthropic has to be told.
+    longest: u64 = 32000
+    /// Ask Claude to think when it wants to, and to say in short what about.
+    thinks: bool = false
+    /// Names the conversation for the service's cache.
+    mark: str = ""
+}
+
+pub struct Call { id: str, name: str, args: str }
+
+@derive(Copy)
+pub struct Usage {
+    /// All of the question, with what came from the cache.
+    input: u64 = 0
+    cached: u64 = 0
+    output: u64 = 0
+}
+
+pub enum End {
+    /// It said all it wanted to say.
+    Done
+    /// The answer got too long.
+    Length
+    /// The service wants to go on in a next request.
+    Pause
+    Refused { why: str }
+}
+
+pub struct Reply {
+    /// What belongs into the next request, as JSON.
+    keep: Vec<str>
+    text: str
+    calls: Vec<Call>
+    usage: Usage
+    end: End
+}
+
+/// A piece of the answer, for the user's eyes.
+pub enum Piece { Text { text: str }, Thought { text: str }, Nothing }
+
+fn q(s: str) -> str { std.json.encode(s) }
+
+/// What the user said.
+pub fn said(w: Wire, text: str) -> str { r#"{"role":"user","content":${q(text)}}"# }
+
+/// What the tools answered, in the order of the calls. `bad` says that a tool failed.
+pub fn answered(w: Wire, results: [(str, str, bool)]) -> Vec<str> {
+    let out: Vec<str> = []
+    let all = ""
+    for (id, text, bad) in results {
+        match w {
+            .Chat => out.push(r#"{"role":"tool","tool_call_id":${q(id)},"content":${q(text)}}"#)
+            .Responses => out.push(r#"{"type":"function_call_output","call_id":${q(id)},"output":${q(text)}}"#)
+            .Messages => {
+                if !all.is_empty() { all.push(",") }
+                all.push(r#"{"type":"tool_result","tool_use_id":${q(id)},"content":${q(text)}"#)
+                if bad { all.push(r#","is_error":true"#) }
+                all.push("}")
+            }
+        }
+    }
+    // Anthropic wants all of them in one message.
+    if !all.is_empty() { out.push(r#"{"role":"user","content":[$all]}"#) }
+    out
+}
+
+pub fn path_of(w: Wire) -> str { match w { .Chat => "/chat/completions", .Responses => "/responses", .Messages => "/messages" } }
+
+/// The request for the next answer.
+pub fn body(p: Provider, f: Frame, items: [str]) -> str {
+    let b = r#"{"model":${q(f.model)},"stream":true"#
+    let tools = ""
+    for t in f.tools {
+        if !tools.is_empty() { tools.push(",") }
+        match p.wire {
+            .Chat => tools.push(r#"{"type":"function","function":{"name":${q(t.name)},"description":${q(t.about)},"parameters":${t.schema}}}"#)
+            .Responses => tools.push(r#"{"type":"function","name":${q(t.name)},"description":${q(t.about)},"parameters":${t.schema},"strict":false}"#)
+            .Messages => {
+                tools.push(r#"{"name":${q(t.name)},"description":${q(t.about)},"input_schema":${t.schema}"#)
+                // Long files arrive while they are written, not after minutes of silence. Only the real one knows this.
+                if is_anthropic(p) { tools.push(r#","eager_input_streaming":true"#) }
+                tools.push("}")
+            }
+        }
+    }
+    match p.wire {
+        .Chat => {
+            if !p.no_usage { b.push(r#","stream_options":{"include_usage":true}"#) }
+            if !f.effort.is_empty() { b.push(r#","reasoning_effort":${q(f.effort)}"#) }
+            if !tools.is_empty() { b.push(r#","tools":[$tools]"#) }
+            b.push(r#","messages":[{"role":"system","content":${q(f.system)}}"#)
+            for i in items { b.push(","); b.push(i) }
+            b.push("]")
+        }
+        .Responses => {
+            // Nothing stays at the service: its own notes come back sealed and go along with the next request.
+            b.push(r#","store":false,"instructions":${q(f.system)}"#)
+            if !p.no_secret { b.push(r#","include":["reasoning.encrypted_content"]"#) }
+            if !f.effort.is_empty() { b.push(r#","reasoning":{"effort":${q(f.effort)}}"#) }
+            if !f.mark.is_empty() { b.push(r#","prompt_cache_key":${q(f.mark)}"#) }
+            if !tools.is_empty() { b.push(r#","tools":[$tools]"#) }
+            b.push(r#","input":[${std.text.join(items, ",")}]"#)
+        }
+        .Messages => {
+            b.push(r#","max_tokens":${f.longest},"cache_control":{"type":"ephemeral"},"system":${q(f.system)}"#)
+            if f.thinks { b.push(r#","thinking":{"type":"adaptive","display":"summarized"}"#) }
+            if !f.effort.is_empty() { b.push(r#","output_config":{"effort":${q(f.effort)}}"#) }
+            if !tools.is_empty() { b.push(r#","tools":[$tools]"#) }
+            b.push(r#","messages":[${std.text.join(items, ",")}]"#)
+        }
+    }
+    if !p.extra.is_empty() { b.push(","); b.push(p.extra) }
+    b.push("}")
+    b
+}
+
+pub fn is_anthropic(p: Provider) -> bool { p.base.starts_with("https://api.anthropic.com") }
+
+pub fn headers_of(p: Provider) -> Vec<str> {
+    let out: Vec<str> = ["Content-Type: application/json"]
+    match p.wire {
+        .Messages => {
+            out.push("anthropic-version: 2026-10-21")
+            if !p.key.is_empty() { out.push("x-api-key: ${p.key}") }
+            // Others that speak this way read the key from here.
+            if !p.key.is_empty() && !is_anthropic(p) { out.push("Authorization: Bearer ${p.key}") }
+        }
+        _ => if !p.key.is_empty() { out.push("Authorization: Bearer ${p.key}") }
+    }
+    for h in p.headers { out.push(h.clone()) }
+    out
+}
+
+enum Kind { Text, Thought, Call, Other }
+
+/// A part of the answer that is still growing.
+struct Part {
+    at: u64
+    kind: Kind
+    id: str = ""
+    name: str = ""
+    text: str = ""
+    /// A signature, or whatever else a service wants back with this part.
+    seal: str = ""
+}
+
+/// OpenRouter's notes on the model's thoughts, which come in pieces and go back whole.
+struct Detail { kind: str, at: str, field: str, text: str, rest: Vec<(str, str)> }
+
+/// The answer so far.
+pub struct Stream {
+    wire: Wire
+    parts: Vec<Part> = []
+    details: Vec<Detail> = []
+    items: Vec<str> = []
+    thought: str = ""
+    /// The service wants its model's thoughts back during a chain of calls.
+    thought_back: bool = false
+    usage: Usage = Usage {}
+    end: End = .Done
+    /// The service said that this is all.
+    closed: bool = false
+    /// It said that something went wrong.
+    trouble: str = ""
+}
+
+priv fn text_of(n: std.json.DocNode, key: str) -> str { match n.get(key) { .Some(v) => v.as_str() ?? "", _ => "" } }
+priv fn count_of(n: std.json.DocNode, key: str) -> u64 { match n.get(key) { .Some(v) => v.as_u64() ?? 0, _ => 0 } }
+priv fn raw(n: std.json.DocNode) -> str { std.text.from_utf8_lossy(n.raw_bytes()) }
+
+/// The start of a text, cut between letters.
+pub fn first_chars(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    "${text[0..std.text.floor_char_boundary(text, most)]}..."
+}
+
+/// What a service says went wrong, wherever it puts it.
+pub fn complaint(text: str) -> str {
+    try {
+        let d = std.json.Doc.parse(text)?
+        let root = d.root()
+        for key in ["error", "response"] {
+            if root.get(key) is .Some(e) {
+                if e.as_str() is .Some(s) { return s }
+                if e.get("error") is .Some(inner) { let m = text_of(inner, "message"); if !m.is_empty() { return m } }
+                let m = text_of(e, "message")
+                // Services in front of other services put the real reason one level deeper.
+                let deeper = match e.get("metadata") { .Some(x) => text_of(x, "raw"), _ => "" }
+                if !deeper.is_empty() { return "$m: $deeper" }
+                if !m.is_empty() { return m }
+            }
+        }
+        for key in ["message", "detail", "msg"] { let m = text_of(root, key); if !m.is_empty() { return m } }
+        first_chars(text.trim(), 600)
+    } catch { _ => first_chars(text.trim(), 600) }
+}
+
+pub fn Stream.new(w: Wire) -> Stream { Stream { wire: w } }
+
+/// Takes one message of the stream.
+pub fn Stream.take(mut s: Stream, data: str) -> Piece {
+    if data.trim() == "[DONE]" { s.closed = true; return .Nothing }
+    try {
+        let d = std.json.Doc.parse(data)?
+        let n = d.root()
+        match s.wire {
+            .Chat => take_chat(mut s, n, data)
+            .Responses => take_responses(mut s, n, data)
+            .Messages => take_messages(mut s, n, data)
+        }
+    } catch { std.json.Bad { .. } => { s.trouble = "the service sent something that is no JSON: ${first_chars(data, 200)}"; .Nothing } }
+}
+
+/// The whole answer, once the stream has ended.
+pub fn Stream.finish(move s: Stream) -> Reply {
+    let Stream { wire, parts, details, items, thought, thought_back, usage, end, .. } = move s
+    let text = ""
+    let calls: Vec<Call> = []
+    for p in parts {
+        match p.kind {
+            .Text => text.push(p.text)
+            .Call => calls.push(Call { id: p.id.clone(), name: p.name.clone(), args: if p.text.trim().is_empty() { "{}" } else { p.text.clone() } })
+            _ => ()
+        }
+    }
+    let keep: Vec<str> = []
+    match wire {
+        .Chat => {
+            let m = r#"{"role":"assistant","content":${if text.is_empty() && !calls.is_empty() { "null" } else { q(text) }}"#
+            if thought_back && !calls.is_empty() { m.push(r#","reasoning_content":${q(thought)}"#) }
+            if !details.is_empty() { m.push(r#","reasoning_details":[${std.text.join(details.map({ x => show_detail(x) }), ",")}]"#) }
+            if !calls.is_empty() {
+                let all: Vec<str> = []
+                for p in parts {
+                    if p.kind is .Call { all.push(r#"{"id":${q(p.id)},"type":"function","function":{"name":${q(p.name)},"arguments":${q(if p.text.trim().is_empty() { "{}" } else { p.text.clone() })}}${p.seal}}"#) }
+                }
+                m.push(r#","tool_calls":[${std.text.join(all, ",")}]"#)
+            }
+            m.push("}")
+            if !text.is_empty() || !calls.is_empty() { keep.push(m) }
+        }
+        .Responses => keep = move items
+        .Messages => {
+            let all: Vec<str> = []
+            for p in parts {
+                match p.kind {
+                    .Text => if !p.text.is_empty() { all.push(r#"{"type":"text","text":${q(p.text)}}"#) }
+                    .Thought => all.push(r#"{"type":"thinking","thinking":${q(p.text)},"signature":${q(p.seal)}}"#)
+                    .Call => all.push(r#"{"type":"tool_use","id":${q(p.id)},"name":${q(p.name)},"input":${object(p.text)}}"#)
+                    .Other => all.push(p.seal.clone())
+                }
+            }
+            if !all.is_empty() { keep.push(r#"{"role":"assistant","content":[${std.text.join(all, ",")}]}"#) }
+        }
+    }
+    Reply { keep: move keep, text: move text, calls: move calls, usage, end: move end }
+}
+
+/// Arguments as they came, if they are an object. Broken ones cannot go back, and the tool will say that they were broken.
+priv fn object(args: str) -> str {
+    try { let d = std.json.Doc.parse(args)?; if d.root().is_object() { args.trim().clone() } else { "{}" } } catch { _ => "{}" }
+}
+
+priv fn show_detail(d: Detail) -> str {
+    let out: Vec<str> = []
+    if !d.field.is_empty() { out.push("${q(d.field)}:${q(d.text)}") }
+    for (k, v) in d.rest { out.push("${q(k)}:$v") }
+    "{${std.text.join(out, ",")}}"
+}
+
+priv fn take_detail(mut s: Stream, n: std.json.DocNode) {
+    let kind = text_of(n, "type")
+    let field = match kind { "reasoning.text" => "text", "reasoning.summary" => "summary", _ => "" }
+    let at = match n.get("index") { .Some(v) => raw(v), _ => "" }
+    let last = s.details.len()
+    if field.is_empty() || last == 0 || s.details[last - 1].kind != kind || s.details[last - 1].at != at {
+        s.details.push(Detail { kind: kind.clone(), at, field: field.clone(), text: "", rest: [] })
+        last += 1
+    }
+    let all = n.fields()
+    while all.next(n) is .Some(f) {
+        let key = f.key_str()
+        if !field.is_empty() && key == field { s.details[last - 1].text.push(f.value.as_str() ?? ""); continue }
+        let known = s.details[last - 1].rest.find_index({ x => x.0 == key })
+        match known {
+            .Some(i) => if !f.value.is_null() { s.details[last - 1].rest[i].1 = raw(f.value) }
+            _ => s.details[last - 1].rest.push((key, raw(f.value)))
+        }
+    }
+}
+
+priv fn take_chat(mut s: Stream, n: std.json.DocNode, data: str) -> Piece {
+    if n.get("error") is .Some(e) { if !e.is_null() { s.trouble = complaint(data); return .Nothing } }
+    if n.get("usage") is .Some(u) {
+        if u.is_object() {
+            s.usage.input = count_of(u, "prompt_tokens")
+            s.usage.output = count_of(u, "completion_tokens")
+            s.usage.cached = match u.get("prompt_tokens_details") { .Some(x) => count_of(x, "cached_tokens"), _ => count_of(u, "prompt_cache_hit_tokens") }
+        }
+    }
+    let .Some(choices) = n.get("choices") else { return .Nothing }
+    let .Some(c) = choices.at(0) else { return .Nothing }
+    match text_of(c, "finish_reason") {
+        "" => ()
+        "length" => { s.closed = true; s.end = .Length }
+        "content_filter" => { s.closed = true; s.end = .Refused { why: "the service's filter stopped the answer" } }
+        "error" => s.trouble = complaint(data)
+        _ => s.closed = true
+    }
+    let .Some(d) = c.get("delta") else { return .Nothing }
+    if d.get("tool_calls") is .Some(list) {
+        let all = list.elems()
+        while all.next(list) is .Some(t) { take_call(mut s, t) }
+    }
+    if d.get("reasoning_details") is .Some(list) {
+        let all = list.elems()
+        while all.next(list) is .Some(t) { take_detail(mut s, t) }
+    }
+    let thought = text_of(d, "reasoning_content")
+    if !thought.is_empty() { s.thought_back = true } else { thought = text_of(d, "reasoning") }
+    let text = text_of(d, "content")
+    if !text.is_empty() {
+        if s.parts.len() == 0 || !(s.parts[s.parts.len() - 1].kind is .Text) { s.parts.push(Part { at: std.u64.MAX, kind: .Text }) }
+        s.parts[s.parts.len() - 1].text.push(text)
+        return .Text { text }
+    }
+    if !thought.is_empty() { s.thought.push(thought); return .Thought { text: thought } }
+    .Nothing
+}
+
+/// A call comes in pieces, with a number that says which one it is. Some services leave the number out,
+/// some give every call the number 0, some send the arguments as an object.
+priv fn take_call(mut s: Stream, t: std.json.DocNode) {
+    let id = text_of(t, "id")
+    let name = ""
+    let args = ""
+    if t.get("function") is .Some(f) {
+        name = text_of(f, "name")
+        if f.get("arguments") is .Some(a) { args = if a.is_object() { raw(a) } else { a.as_str() ?? "" } }
+    }
+    let at: Option<u64> = match t.get("index") { .Some(v) => v.as_u64(), _ => .None }
+    let i = s.parts.len()
+    for k in 0..s.parts.len() {
+        let p = s.parts[k]
+        if !(p.kind is .Call) { continue }
+        if at is .Some(n) { if p.at == n && (id.is_empty() || p.id == id || p.name.is_empty()) { i = k } } else if name.is_empty() || (!id.is_empty() && p.id == id) { i = k }
+    }
+    if i == s.parts.len() { s.parts.push(Part { at: at ?? i, kind: .Call, id: if id.is_empty() { "call_${i + 1}" } else { id.clone() } }) }
+    if s.parts[i].name.is_empty() { s.parts[i].name = name }
+    s.parts[i].text.push(args)
+    // Gemini wants its signature back.
+    if t.get("extra_content") is .Some(x) { s.parts[i].seal = r#","extra_content":${raw(x)}"# }
+}
+
+priv fn take_responses(mut s: Stream, n: std.json.DocNode, data: str) -> Piece {
+    match text_of(n, "type") {
+        "response.output_text.delta" => return .Text { text: text_of(n, "delta") }
+        "response.refusal.delta" => return .Text { text: text_of(n, "delta") }
+        "response.reasoning_summary_text.delta" => return .Thought { text: text_of(n, "delta") }
+        "response.output_item.done" => {
+            let .Some(item) = n.get("item") else { return .Nothing }
+            match text_of(item, "type") {
+                "message" => if item.get("content") is .Some(list) {
+                    let all = list.elems()
+                    let text = ""
+                    while all.next(list) is .Some(c) { text.push(text_of(c, "text")); text.push(text_of(c, "refusal")) }
+                    s.parts.push(Part { at: 0, kind: .Text, text })
+                }
+                "function_call" => s.parts.push(Part { at: 0, kind: .Call, id: text_of(item, "call_id"), name: text_of(item, "name"), text: text_of(item, "arguments") })
+                // Without its sealed notes, the service would look for this in a store that it was told not to use.
+                "reasoning" => if text_of(item, "encrypted_content").is_empty() { return .Nothing }
+                _ => ()
+            }
+            s.items.push(raw(item))
+        }
+        "response.completed" | "response.incomplete" => {
+            s.closed = true
+            let .Some(r) = n.get("response") else { return .Nothing }
+            if r.get("usage") is .Some(u) {
+                s.usage.input = count_of(u, "input_tokens")
+                s.usage.output = count_of(u, "output_tokens")
+                s.usage.cached = match u.get("input_tokens_details") { .Some(x) => count_of(x, "cached_tokens"), _ => 0 }
+            }
+            if r.get("incomplete_details") is .Some(x) {
+                match text_of(x, "reason") { "" => (), "content_filter" => s.end = .Refused { why: "the service's filter stopped the answer" }, _ => s.end = .Length }
+            }
+        }
+        "response.failed" | "error" => s.trouble = complaint(data)
+        _ => ()
+    }
+    .Nothing
+}
+
+priv fn take_messages(mut s: Stream, n: std.json.DocNode, data: str) -> Piece {
+    match text_of(n, "type") {
+        "message_start" => {
+            let .Some(m) = n.get("message") else { return .Nothing }
+            if m.get("usage") is .Some(u) { read_usage(mut s, u) }
+        }
+        "content_block_start" => {
+            let .Some(b) = n.get("content_block") else { return .Nothing }
+            let at = count_of(n, "index")
+            match text_of(b, "type") {
+                "text" => s.parts.push(Part { at, kind: .Text, text: text_of(b, "text") })
+                "thinking" => s.parts.push(Part { at, kind: .Thought, text: text_of(b, "thinking"), seal: text_of(b, "signature") })
+                "tool_use" => s.parts.push(Part { at, kind: .Call, id: text_of(b, "id"), name: text_of(b, "name") })
+                _ => s.parts.push(Part { at, kind: .Other, seal: raw(b) })
+            }
+        }
+        "content_block_delta" => {
+            let .Some(d) = n.get("delta") else { return .Nothing }
+            let at = count_of(n, "index")
+            let .Some(i) = s.parts.find_index({ p => p.at == at }) else { return .Nothing }
+            match text_of(d, "type") {
+                "text_delta" => { let t = text_of(d, "text"); s.parts[i].text.push(t); return .Text { text: t } }
+                "thinking_delta" => { let t = text_of(d, "thinking"); s.parts[i].text.push(t); return .Thought { text: t } }
+                "input_json_delta" => s.parts[i].text.push(text_of(d, "partial_json"))
+                "signature_delta" => s.parts[i].seal.push(text_of(d, "signature"))
+                _ => ()
+            }
+        }
+        "message_delta" => {
+            if n.get("usage") is .Some(u) { read_usage(mut s, u) }
+            let .Some(d) = n.get("delta") else { return .Nothing }
+            match text_of(d, "stop_reason") {
+                "max_tokens" | "model_context_window_exceeded" => s.end = .Length
+                "pause_turn" => s.end = .Pause
+                "refusal" => {
+                    let why = match d.get("stop_details") { .Some(x) => "${text_of(x, "category")} ${text_of(x, "explanation")}".trim().clone(), _ => "" }
+                    s.end = .Refused { why: if why.is_empty() { "the model declined" } else { why } }
+                }
+                "schema_enforcement_failed" => s.trouble = "the answer did not fit the tools"
+                _ => ()
+            }
+        }
+        "message_stop" => s.closed = true
+        "error" => s.trouble = complaint(data)
+        _ => ()
+    }
+    .Nothing
+}
+
+priv fn read_usage(mut s: Stream, u: std.json.DocNode) {
+    if u.get("input_tokens") is .Some(_) {
+        s.usage.cached = count_of(u, "cache_read_input_tokens")
+        let all = count_of(u, "input_tokens") + s.usage.cached + count_of(u, "cache_creation_input_tokens")
+        s.usage.input = std.num.max<u64>(s.usage.input, all)
+    }
+    s.usage.output = std.num.max<u64>(s.usage.output, count_of(u, "output_tokens"))
+}

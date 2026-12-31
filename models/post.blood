@@ -1,0 +1,182 @@
+namespace bloodbank.models
+
+// Sends requests with the `curl` of the machine: it knows the user's proxies and certificates, and it is looked after.
+
+/// The user and the program around the models. What it shows, how one stops it, what it may do.
+pub service Face {
+    /// The user wants this to end. Says so once.
+    fn stopped() -> bool
+    /// Whether this may happen. `rule` names it for the next time.
+    fn may(rule: str, what: str) -> bool
+}
+
+/// The service did not answer, and trying again did not help.
+pub struct Trouble { why: str, stopped: bool = false, code: u64 = 0 }
+
+/// What came back over HTTP.
+struct Head { code: u64, wait: u64 }
+
+struct Reader {
+    /// What came and is not read yet.
+    rest: std.bytes.Bytes
+    /// Up to here, it is read.
+    at: u64 = 0
+    data: str = ""
+}
+
+/// The next line, without its end.
+priv fn Reader.line(mut r: Reader) -> Option<str> {
+    let v = r.rest.view_of()
+    let end = r.at
+    while end < v.len() && v[end] != 10 { end += 1 }
+    if end == v.len() {
+        if r.at > 0 { let left = std.bytes.Bytes.new(); left.push_bytes(v[r.at..end]); r.rest = move left; r.at = 0 }
+        return .None
+    }
+    let out = std.text.from_utf8_lossy(v[r.at..(if end > r.at && v[end - 1] == 13 { end - 1 } else { end })])
+    r.at = end + 1
+    .Some(out)
+}
+
+/// A value for curl's own little language of settings.
+priv fn quoted(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// Asks a service once. `each` gets every message of a stream. Without a stream, the whole answer comes back.
+/// The key goes to curl over a pipe, so that no list of processes shows it.
+fn once(url: str, headers: [str], file: str, mut each: Stream, mut show: bloodbank.screen.Screen) -> (Head, str) needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    let set = "url = ${quoted(url)}\nsilent\nshow-error\nno-buffer\ninclude\nsuppress-connect-headers\nconnect-timeout = 20\nproto = \"=http,https\"\nheader = \"Expect:\"\nuser-agent = \"bloodbank\"\n"
+    for h in headers {
+        if h.contains("\n") || h.contains("\r") { fail Trouble { why: "a header or key has a line break in it" } }
+        set.push("header = ${quoted(h)}\n")
+    }
+    if !file.is_empty() { set.push("data-binary = ${quoted("@$file")}\n") } else { set.push("max-time = 60\n") }
+    let c = try { std.sys.spawn_io(std.sys.Command { program: "curl", args: ["-q", "-K", "-"], cwd: "", env: .None, stdout: .Capture, stderr: .Capture, timeout_ns: 0 }, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail Trouble { why: "BloodBank needs the program curl" }
+        std.sys.IoError { kind, .. } => fail Trouble { why: "curl did not start: $kind" }
+    }
+    try { std.sys.IoChild.write_all(mut c, std.bytes.of_str(set))? } catch { _ => () }
+    std.sys.IoChild.close_stdin(mut c)
+    let r = Reader { rest: std.bytes.Bytes.new() }
+    let head: Option<Head> = .None
+    let now = Head { code: 0, wait: 0 }
+    let body = ""
+    let streams = false
+    let quiet: u64 = 0
+    loop {
+        if Face.stopped() { std.sys.IoChild.abort(move c); fail Trouble { why: "stopped", stopped: true } }
+        let n = try { std.sys.IoChild.read_stdout_within(mut c, mut r.rest, 200000000)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => { quiet += 1; if quiet == 5 { show.waits() }; continue }
+            _ => 0
+        }
+        if n == 0 { break }
+        quiet = 0
+        while r.line() is .Some(l) {
+            if head is .None {
+                if l.starts_with("HTTP/") { now = Head { code: number_in(l), wait: 0 }; continue }
+                if l.is_empty() { if now.code >= 200 { head = .Some(Head { code: now.code, wait: now.wait }) }; continue }
+                let at = l.find(":") ?? 0
+                let key = l[0..at].lower()
+                let value = l[std.num.min<u64>(at + 1, l.len())..l.len()].trim()
+                if key == "retry-after" { now.wait = std.num.parse_u64(value) ?? 0 }
+                if key == "content-type" { streams = value.starts_with("text/event-stream") }
+                continue
+            }
+            if now.code != 200 || !streams { body.push(l); body.push("\n"); continue }
+            if l.is_empty() {
+                if !r.data.is_empty() {
+                    match each.take(r.data) { .Text { text } => show.says(text), .Thought { text } => show.thinks(text), _ => () }
+                    r.data = ""
+                }
+            } else if l.starts_with("data:") {
+                if !r.data.is_empty() { r.data.push("\n") }
+                r.data.push(l[(if l.starts_with("data: ") { 6 } else { 5 })..l.len()])
+            }
+        }
+    }
+    let said = std.bytes.Bytes.new()
+    while (std.sys.IoChild.read_stderr_some(mut c, mut said) ?? 0) > 0 { () }
+    let good = try { std.sys.IoChild.wait(move c)? is .Code { code: 0 } } catch { _ => false }
+    body.push(std.text.from_utf8_lossy(r.rest.view_of()[r.at..r.rest.len()]))
+    if !r.data.is_empty() { match each.take(r.data) { .Text { text } => show.says(text), .Thought { text } => show.thinks(text), _ => () } }
+    let .Some(h) = head else {
+        let why = std.text.from_utf8_lossy(said.view_of()).trim().clone()
+        fail Trouble { why: if why.is_empty() { "no answer" } else { why } }
+    }
+    if !good && !each.closed { fail Trouble { why: "the connection broke: ${std.text.from_utf8_lossy(said.view_of()).trim()}", code: 1 } }
+    (h, body)
+}
+
+/// The number in `HTTP/2 200` and `HTTP/1.1 200 OK`.
+priv fn number_in(line: str) -> u64 {
+    let parts = std.text.split(line, " ")
+    if parts.len() > 1 { std.num.parse_u64(parts[1]) ?? 0 } else { 0 }
+}
+
+/// A short question without a stream, such as the list of models.
+pub fn fetch(p: Provider, path: str) -> str needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    let nothing = Stream.new(.Chat)
+    let quiet = bloodbank.screen.Screen.silent()
+    let (h, text) = once("${p.base}$path", headers_of(p), "", mut nothing, mut quiet)?
+    if h.code != 200 { fail Trouble { why: "${h.code}: ${complaint(text)}", code: h.code } }
+    text
+}
+
+/// How often a request is tried again when the service is busy or the line breaks.
+priv const TRIES: u64 = 6
+
+/// Asks for the next answer. `file` is where the request may lie while it is sent.
+pub fn ask(mut p: Provider, f: Frame, items: [str], file: str, mut show: bloodbank.screen.Screen) -> Reply
+needs { Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    let tries: u64 = 0
+    loop {
+        try {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .Truncate, 0o600)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, body(p, f, items))?
+        } catch { std.sys.IoError { kind, path } => fail Trouble { why: "$path: $kind" } }
+        let s = Stream.new(p.wire)
+        let wait: u64 = 0
+        let why = ""
+        try {
+            let (h, text) = once("${p.base}${path_of(p.wire)}", headers_of(p), file, mut s, mut show)?
+            if h.code == 200 {
+                if s.trouble.is_empty() && !s.closed && s.parts.len() == 0 && !text.trim().is_empty() { s.trouble = complaint(text) }
+                if s.trouble.is_empty() && s.closed { return s.finish() }
+                why = if s.trouble.is_empty() { "the answer broke off" } else { s.trouble.clone() }
+            } else {
+                why = complaint(text)
+                if learns(mut p, h.code, why) { continue }
+                if !(h.code == 408 || h.code == 409 || h.code == 429 || h.code >= 500) { fail Trouble { why: explain(p, h.code, why), code: h.code } }
+                why = "${h.code}: $why"
+                wait = h.wait
+            }
+        } catch { Trouble { why: w, stopped, code } => { if stopped || code >= 400 { fail Trouble { why: w, stopped, code } }; why = w } }
+        tries += 1
+        if tries >= TRIES || wait > 300 { fail Trouble { why } }
+        if wait == 0 { wait = 1 << tries }
+        show.note("$why. Trying again in $wait seconds")
+        let end = std.sys.Clock.now() + wait * 1000000000
+        while std.sys.Clock.now() < end {
+            if Face.stopped() { fail Trouble { why: "stopped", stopped: true } }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+    }
+}
+
+/// Some services complain about a field that others need. Then it goes without.
+priv fn learns(mut p: Provider, code: u64, why: str) -> bool {
+    if code != 400 && code != 422 { return false }
+    if !p.no_usage && why.contains("stream_options") { p.no_usage = true; return true }
+    if !p.no_secret && std.text.ascii_lower_str(why).contains("encrypted") { p.no_secret = true; return true }
+    false
+}
+
+priv fn explain(p: Provider, code: u64, why: str) -> str {
+    match code {
+        401 => "${p.name} does not accept the key: $why. Set another one with: bloodbank login ${p.name}"
+        402 => "${p.name} wants to be paid first: $why"
+        404 => "${p.name} does not know this model or address: $why. See: bloodbank models ${p.name}"
+        413 => "the conversation is too long for ${p.name}: $why"
+        _ => "${p.name} refused, $code: $why"
+    }
+}

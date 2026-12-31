@@ -1,0 +1,66 @@
+namespace bloodbank.settings
+
+// What the user set, in ~/.config/bloodbank. A project cannot change any of it: it may come from anywhere.
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Service {
+    url: str = ""
+    /// chat, responses or messages
+    api: str = ""
+    /// The variable that holds the key.
+    key_env: str = ""
+    headers: std.Map<str, str> = std.Map.new()
+    /// More fields for every request.
+    extra: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Server {
+    command: str = ""
+    args: Vec<str> = []
+    env: std.Map<str, str> = std.Map.new()
+}
+
+/// A way to search the web, described and not programmed: see the README.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Search {
+    name: str
+    /// With {q} where the words go and {n} for how many answers.
+    url: str
+    headers: std.Map<str, str> = std.Map.new()
+    /// If there is one, it is sent with POST. {q} and {n} work here too.
+    body: Option<std.json.Value> = .None
+    /// Where the list is, such as web.results
+    list: str
+    title: str = "title"
+    link: str = "url"
+    text: str = "description"
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Settings {
+    /// service/model, such as nanogpt/some-model, or claude, or codex/some-model
+    model: str = ""
+    effort: str = ""
+    services: std.Map<str, Service> = std.Map.new()
+    mcp: std.Map<str, Server> = std.Map.new()
+    search: Vec<Search> = []
+    /// What may always happen, in every project.
+    allow: Vec<str> = []
+}
+
+pub struct Wrong { why: str }
+
+pub fn load(dir: str) -> Settings needs { std.sys.Fs } fails { Wrong } {
+    let file = "$dir/settings.json"
+    let text = try { std.sys.Fs.read_text(file)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return Settings {}
+        std.sys.IoError { kind, .. } => fail Wrong { why: "$file: $kind" }
+        std.Malformed { .. } => fail Wrong { why: "$file is no text" }
+    }
+    try { std.json.decode<Settings>(text)? } catch { std.json.Bad { .. } => fail Wrong { why: "$file: " } }
+}

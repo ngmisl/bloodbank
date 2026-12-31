@@ -1,0 +1,57 @@
+namespace bloodbank.models
+
+// Services that work without settings: their address, and where people usually keep the key.
+
+pub struct Known { name: str, base: str, wire: Wire, keys: Vec<str>, page: str }
+
+/// Programs that bring a subscription along. They sign in themselves, and BloodBank never sees what they get.
+pub const PROGRAMS: [str; 2] = ["claude", "codex"]
+
+pub fn known() -> Vec<Known> {
+    let out: Vec<Known> = []
+    let rows: Vec<(str, str, Wire, str, str)> = [
+        ("openai", "https://api.openai.com/v1", .Responses, "OPENAI_API_KEY", "platform.openai.com/api-keys")
+        ("anthropic", "https://api.anthropic.com/v1", .Messages, "ANTHROPIC_API_KEY", "platform.claude.com/settings/keys")
+        ("nanogpt", "https://nano-gpt.com/api/v1", .Chat, "NANO_GPT_API_KEY NANOGPT_API_KEY", "nano-gpt.com/api")
+        ("openrouter", "https://openrouter.ai/api/v1", .Chat, "OPENROUTER_API_KEY", "openrouter.ai/settings/keys")
+        ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", .Chat, "GEMINI_API_KEY GOOGLE_API_KEY", "aistudio.google.com/apikey")
+        ("groq", "https://api.groq.com/openai/v1", .Chat, "GROQ_API_KEY", "console.groq.com/keys")
+        ("deepseek", "https://api.deepseek.com/v1", .Chat, "DEEPSEEK_API_KEY", "platform.deepseek.com/api_keys")
+        ("mistral", "https://api.mistral.ai/v1", .Chat, "MISTRAL_API_KEY", "console.mistral.ai/api-keys")
+        ("xai", "https://api.x.ai/v1", .Chat, "XAI_API_KEY", "console.x.ai")
+        ("together", "https://api.together.xyz/v1", .Chat, "TOGETHER_API_KEY", "api.together.ai/settings/api-keys")
+        ("fireworks", "https://api.fireworks.ai/inference/v1", .Chat, "FIREWORKS_API_KEY", "fireworks.ai/account/api-keys")
+        ("cerebras", "https://api.cerebras.ai/v1", .Chat, "CEREBRAS_API_KEY", "cloud.cerebras.ai")
+        ("moonshot", "https://api.moonshot.ai/v1", .Chat, "MOONSHOT_API_KEY", "platform.moonshot.ai/console/api-keys")
+        ("zai", "https://api.z.ai/api/paas/v4", .Chat, "ZAI_API_KEY", "z.ai/manage-apikey/apikey-list")
+        ("minimax", "https://api.minimax.io/v1", .Chat, "MINIMAX_API_KEY", "platform.minimax.io")
+        ("ollama", "http://localhost:11434/v1", .Chat, "", "")
+        ("lmstudio", "http://localhost:1234/v1", .Chat, "", "")
+        ("llamacpp", "http://localhost:8080/v1", .Chat, "", "")
+        ("vllm", "http://localhost:8000/v1", .Chat, "", "")
+    ]
+    for (name, base, wire, keys, page) in rows { out.push(Known { name: name.clone(), base: base.clone(), wire, keys: std.text.split_whitespace(keys), page: page.clone() }) }
+    out
+}
+
+/// Whether a service runs on this machine or in this house, and so may go without a key.
+pub fn is_near(base: str) -> bool {
+    let host = host_of(base)
+    host == "localhost" || host == "[::1]" || host.starts_with("127.") || host.starts_with("192.168.") || host.starts_with("10.") || host.ends_with(".local") || host.ends_with(".lan")
+}
+
+/// The machine that an address names, in small letters and without the port.
+pub fn host_of(url: str) -> str {
+    let from = if url.contains("://") { (url.find("://") ?? 0) + 3 } else { 0 }
+    let rest = url[from..url.len()]
+    let end: u64 = 0
+    while end < rest.len() && rest.byte(end) != 47 && rest.byte(end) != 63 && rest.byte(end) != 35 && rest.byte(end) != 92 { end += 1 }
+    let host = rest[0..end]
+    // Everything before an @ is a name to sign in with, a favourite of people who fake addresses.
+    let at: u64 = 0
+    for i in 0..host.len() { if host.byte(i) == 64 { at = i + 1 } }
+    let name = host[at..host.len()]
+    let stop = name.len()
+    if name.starts_with("[") { for i in 0..name.len() { if name.byte(i) == 93 { stop = i + 1 } } } else { for i in 0..name.len() { if name.byte(i) == 58 { stop = std.num.min<u64>(stop, i) } } }
+    name[0..stop].lower()
+}
