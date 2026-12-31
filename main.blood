@@ -1,6 +1,6 @@
 namespace bloodbank
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     provide { bloodbank.cage.Kernel } {
         let args = std.os.args()
         let what: str = if args.len() > 0 { args[0].clone() } else { "" }
@@ -10,6 +10,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             "cage" => cage_command(args[1..args.len()])
             "tokens" => tokens_command(args[1..args.len()])
             "brief" => brief_command(args[1..args.len()])
+            "inside" => bloodbank.hands.inside()
+            "tool" => tool_command(args[1..args.len()])
             "pack" => pack_command(args[1..args.len()])
             "skill" | "skills" => skill_command(args[1..args.len()])
             _ => 2
@@ -147,4 +149,28 @@ priv fn brief_command(args: [str]) -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.eprintln("${b.before} tokens before, ${b.after} after")
         0
     } catch { _ => { std.sys.Stdio.eprintln("bloodbank brief: this is no text"); 2 } }
+}
+
+/// Everything that the tools need, for the project in this folder.
+priv fn host(net: bool) -> bloodbank.hands.Host needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let project = std.sys.Fs.resolve(".")?
+    let s = site(project, bank(), bloodbank.cage.Wishes {}, net)?
+    let out = "${store(project)}/out"
+    std.sys.Fs.make_dir_all(out)?
+    bloodbank.hands.Host { me: std.sys.Process.self_path()?, site: s, out, table: bloodbank.tokens.Table.load() }
+}
+
+/// `bloodbank tool [--net] NAME ARGUMENTS`: one tool, as a model would call it, with its arguments as JSON.
+priv fn tool_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        let net = args.len() > 0 && args[0] == "--net"
+        let rest = args[(if net { 1 } else { 0 })..args.len()]
+        if rest.len() != 2 { for t in bloodbank.hands.tools(true) { std.sys.Stdio.write_out("${t.name}: ${t.about}\n  ${t.schema}\n")? }; return 2 }
+        let h = host(net)?
+        if bloodbank.hands.asks(h, rest[0], rest[1]) is .Some(what) { std.sys.Stdio.eprintln("bloodbank tool: not without --net: $what"); return 3 }
+        let a = bloodbank.hands.call(h, rest[0], rest[1])
+        std.sys.Stdio.write_out("${a.text}\n")?
+        if !a.note.is_empty() { std.sys.Stdio.eprintln("bloodbank: ${a.note}") }
+        if a.bad { 1 } else { 0 }
+    } catch { std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodbank tool: $path: $kind"); 2 } }
 }

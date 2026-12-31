@@ -84,6 +84,8 @@ cp -R "$toolchain/share/skill" .build/pack/skills/blood
     cat .build/src/awesome-blood/skill.md
 } >.build/pack/skills/blood-playbook/SKILL.md
 for f in playbook.md AGENTS.md index.md LICENSE; do cp ".build/src/awesome-blood/$f" .build/pack/skills/blood-playbook/; done
+mkdir -p .build/pack/clojure
+cp clojure/bank.clj .build/pack/clojure/
 cp .build/src/blood/LICENSE .build/pack/notices/blood-LICENSE
 cp .build/src/blood/THIRD-PARTY-NOTICES.md .build/pack/notices/blood-THIRD-PARTY-NOTICES.md
 cp .build/src/blood-pdf/LICENSE .build/pack/notices/blood-pdf-LICENSE

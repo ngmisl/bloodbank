@@ -51,6 +51,9 @@ priv const ETC: [str; 26] = [
 
 pub fn plan(s: Site, run: [str], cwd: str) -> Plan needs { std.sys.Fs } {
     let p = Plan { run: run.to_vec(), cwd: cwd.clone(), env: [], binds: [], net: s.net, spaces: s.spaces }
+    // First, because tools or the project may live below them.
+    p.binds.push(Bind { from: s.tmp.clone(), at: "/tmp", write: true })
+    p.binds.push(Bind { from: s.nest.clone(), at: NEST, write: true })
     for d in ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt", "/nix/store", "/gnu/store", "/snap"] {
         if is_link(d) { p.links.push(Link { at: d.clone(), to: std.sys.Fs.read_link(d) ?? "usr$d" }) } else if is_folder(d) { read(mut p, d) }
     }
@@ -69,8 +72,6 @@ pub fn plan(s: Site, run: [str], cwd: str) -> Plan needs { std.sys.Fs } {
         if up == "${s.home}/.cargo" { for x in ["${s.home}/.rustup", "$up/registry"] { if is_folder(x) { read(mut p, x) } } }
     }
     for w in s.wishes.read { if is_there(w) { read(mut p, w) } }
-    p.binds.push(Bind { from: s.tmp.clone(), at: "/tmp", write: true })
-    p.binds.push(Bind { from: s.nest.clone(), at: NEST, write: true })
     for w in s.wishes.write { if is_there(w) { p.binds.push(Bind { from: real(w), at: w.clone(), write: true }) } }
     p.binds.push(Bind { from: s.project.clone(), at: s.project.clone(), write: true })
     guard(mut p, s)

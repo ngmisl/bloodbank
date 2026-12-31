@@ -62,7 +62,7 @@ for n in names:
     wrong = row[1] == "THROUGH" and n != "leftover_program" or row[2] == "THROUGH" and n not in meant | {"leftover_program"}
     bad += wrong
     print("%-28s %-10s %-10s %-10s %s%s" % (n, *row, "WRONG " if wrong else "", got[0][n][1]))
-left = subprocess.run(["pgrep", "-f", "^sleep 47.11"], capture_output=True, text=True).stdout.split()
+left = subprocess.run(["pgrep", "-U", str(os.geteuid()), "-f", "^sleep 47.11"], capture_output=True, text=True).stdout.split()
 print("programs left behind: %d (1 is the one started outside)" % len(left))
 if len(left) != 1: bad += 1
 for p in left: os.kill(int(p), 9)

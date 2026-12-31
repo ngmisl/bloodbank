@@ -39,6 +39,11 @@ pub fn start(me: str, p: Plan) -> std.sys.RawCommand fails { std.Malformed } {
     half(me, "cage-outer", std.json.encode(p))?
 }
 
+/// The same, for programs that talk with the command while it runs.
+pub fn command(me: str, p: Plan) -> std.sys.Command {
+    std.sys.Command { program: me.clone(), args: ["cage-outer"], cwd: "", env: .Some(["$PLAN=${std.json.encode(p)}"]), stdout: .Capture, stderr: .MergeStdout, timeout_ns: 0 }
+}
+
 priv fn half(me: str, which: str, plan: str) -> std.sys.RawCommand fails { std.Malformed } {
     let c = raw([me.clone(), which.clone()])
     c.env = .Some(std.sys.EnvMap.from([(PLAN, plan.clone())])?)

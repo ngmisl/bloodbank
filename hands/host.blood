@@ -1,0 +1,170 @@
+namespace bloodbank.hands
+
+/// What the tools need outside the cage.
+pub struct Host {
+    /// This program.
+    me: str
+    site: bloodbank.cage.Site
+    /// The whole outputs, one file each. Commands see them as `/out`, read-only.
+    out: str
+    table: bloodbank.tokens.Table
+    /// The most tokens of one answer.
+    max: u64 = 6000
+}
+
+pub struct Answer {
+    text: str
+    bad: bool = false
+    /// Tokens of the whole output, and of what the model gets.
+    before: u64 = 0
+    after: u64 = 0
+    /// For the user, not for the model.
+    note: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct ShellArgs { command: str, seconds: u64 = 120, net: bool = false }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct ClojureArgs { script: str, seconds: u64 = 120 }
+
+/// A tool as models are told about it.
+pub struct Tool { name: str, about: str, schema: str }
+
+/// The tools of the cage. Short on purpose: every word is paid for with every message.
+pub fn tools(clojure: bool) -> Vec<Tool> {
+    let out: Vec<Tool> = [
+        Tool {
+            name: "shell", about: "Runs a bash command in the project folder, in a sandbox. Everything it starts ends with it. Long output comes back shortened, with a file that has all of it. No network unless net is true, which the user may have to allow."
+            schema: r#"{"type":"object","properties":{"command":{"type":"string"},"seconds":{"type":"integer","description":"time limit, usually 120, at most 3600"},"net":{"type":"boolean"}},"required":["command"],"additionalProperties":false}"#
+        },
+        Tool {
+            name: "read", about: "Reads a text file, a folder, a PDF or a picture (its text). Text: from and lines choose a part, find gives only the lines with these words. PDF: first a map, then pages such as 3-5, or find."
+            schema: r#"{"type":"object","properties":{"path":{"type":"string"},"from":{"type":"integer"},"lines":{"type":"integer"},"pages":{"type":"string"},"find":{"type":"string"}},"required":["path"],"additionalProperties":false}"#
+        },
+        Tool {
+            name: "write", about: "Writes a whole file, new or replaced."
+            schema: r#"{"type":"object","properties":{"path":{"type":"string"},"text":{"type":"string"}},"required":["path","text"],"additionalProperties":false}"#
+        },
+        Tool {
+            name: "edit", about: "Replaces old by new in a file. old must be there exactly once, or set all."
+            schema: r#"{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"all":{"type":"boolean"}},"required":["path","old","new"],"additionalProperties":false}"#
+        }
+    ]
+    if clojure {
+        out.push(Tool {
+            name: "clojure", about: "Runs a Clojure script (Babashka) in the same sandbox. Better than many single calls: read, search, compute, change files and test in one go, and print only what matters. Loaded: fs, json, str, sh, and bank, with (bank/sh \"cmd\") => {:out :exit}, (bank/read path), (bank/edit path old new), (bank/tokens text), (bank/brief text)."
+            schema: r#"{"type":"object","properties":{"script":{"type":"string"},"seconds":{"type":"integer"}},"required":["script"],"additionalProperties":false}"#
+        })
+    }
+    out
+}
+
+/// What the user has to allow before this call runs. Nothing if it may run right away.
+pub fn asks(h: Host, name: str, args: str) -> Option<str> {
+    if name != "shell" || h.site.net { return .None }
+    try { let a = std.json.decode<ShellArgs>(args)?; if a.net { .Some("use the internet for: ${a.command}") } else { .None } } catch { _ => .None }
+}
+
+/// Runs a tool of the cage.
+pub fn call(h: Host, name: str, args: str) -> Answer needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    try {
+        match name {
+            "shell" => {
+                let a = std.json.decode<ShellArgs>(args)?
+                shell(h, a.command, a.seconds, a.net || h.site.net)?
+            }
+            "clojure" => {
+                let a = std.json.decode<ClojureArgs>(args)?
+                let n = number(h.out)?
+                std.sys.write_text("${h.out}/$n.clj", "${a.script}\n")?
+                shell(h, "exec bb --init /bank/clojure/bank.clj /out/$n.clj", a.seconds, false)?
+            }
+            "read" | "write" | "edit" => {
+                let r = run(h, ["/bloodbank", "inside"], std.json.encode(Request { tool: name.clone(), args: args.clone(), max: h.max }), 700, false)?
+                let text = r.text()
+                let n = bloodbank.tokens.count(h.table, text)
+                Answer { bad: r.code != 0, before: n, after: n, text }
+            }
+            _ => Answer { text: "there is no tool $name", bad: true }
+        }
+    } catch {
+        std.json.Bad { .. } => Answer { text: "the arguments do not fit $name. It takes: ${schema_of(name)}", bad: true }
+        std.sys.IoError { kind, path } => Answer { text: "the sandbox could not start: $path: $kind", bad: true }
+    }
+}
+
+priv fn schema_of(name: str) -> str { for t in tools(true) { if t.name == name { return t.schema.clone() } }; "nothing" }
+
+priv fn number(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n: u64 = 0
+    for e in std.sys.Fs.list(dir)? { n = std.num.max<u64>(n, std.num.parse_u64(e.name[0..e.name.find(".") ?? e.name.len()]) ?? 0) }
+    n + 1
+}
+
+/// The most of an output that is kept.
+priv const KEEP: u64 = 64000000
+
+struct Ran {
+    out: std.bytes.Bytes
+    code: u8
+    late: bool = false
+    more: bool = false
+}
+
+fn Ran.text(r: Ran) -> str { r.out.to_str() ?? std.text.from_utf8_lossy(r.out.view_of()) }
+
+/// Starts words in the cage, gives them `input`, and collects what they say. After `seconds`, all of it ends.
+priv fn run(h: Host, words: [str], input: str, seconds: u64, net: bool) -> Ran needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let p = bloodbank.cage.plan(h.site, words, h.site.project)
+    p.net = net
+    p.binds.push(bloodbank.cage.Bind { from: h.me.clone(), at: "/bloodbank" })
+    p.binds.push(bloodbank.cage.Bind { from: h.out.clone(), at: "/out" })
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
+    let c = std.sys.spawn_io(bloodbank.cage.command(h.me, p), options)?
+    let r = Ran { out: std.bytes.Bytes.new(), code: 0 }
+    try { std.sys.IoChild.write_all(mut c, std.bytes.of_str(input))? } catch { _ => () }
+    std.sys.IoChild.close_stdin(mut c)
+    let end = std.sys.Clock.now() + seconds * 1000000000
+    let part = std.bytes.Bytes.new()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { r.late = true; break }
+        part.clear()
+        let n = try { std.sys.IoChild.read_stdout_within(mut c, mut part, std.num.min<u64>(end - now, 200000000))? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            _ => 0
+        }
+        if n == 0 { break }
+        if r.out.len() < KEEP { r.out.push_bytes(part.view_of()) } else { r.more = true }
+    }
+    if r.late { std.sys.IoChild.abort(move c); r.code = 124; return r }
+    r.code = match std.sys.IoChild.wait(move c)? { .Code { code } => code, .Signal { number } => 128 + number, _ => 1 }
+    r
+}
+
+/// Longer commands do not fit into a command line, so they come as a file.
+priv const LONG: u64 = 60000
+
+priv fn shell(h: Host, command: str, seconds: u64, net: bool) -> Answer needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if command.trim().is_empty() { return Answer { text: "the command is empty", bad: true } }
+    let had_git = std.sys.Fs.exists("${h.site.project}/.git")?
+    let limit = std.num.min<u64>(std.num.max<u64>(seconds, 1), 3600)
+    let n = number(h.out)?
+    let words: Vec<str> = ["bash", "-c", command.clone()]
+    if command.len() > LONG { std.sys.write_text("${h.out}/$n.sh", command)?; words = ["bash", "/out/$n.sh"] }
+    let r = run(h, words, "", limit, net)?
+    let all = r.text()
+    let b = bloodbank.brief.brief(h.table, all, h.max)
+    let text = b.text.trim_end().clone()
+    if b.cut {
+        std.sys.write_text("${h.out}/$n.txt", all)?
+        text = "$text\n[shortened from ${b.before} tokens. All of it: /out/$n.txt]"
+    }
+    if r.more { text = "$text\n[more than ${KEEP / 1000000} MB: the rest is lost]" }
+    if r.late { text = "$text\n[stopped after $limit seconds]" } else if r.code == bloodbank.cage.NOT_BUILT { text = "$text\n[the sandbox could not be built, nothing ran]" } else if r.code != 0 { text = "$text\n[exit ${r.code}]" } else if text.is_empty() { text = "[done, no output]" }
+    let note = if !had_git && std.sys.Fs.exists("${h.site.project}/.git")? { "a command made this folder a Git repository. Look at .git/config and .git/hooks before you use git here yourself" } else { "" }
+    Answer { text: text, bad: r.late || r.code != 0, before: b.before, after: b.after, note }
+}

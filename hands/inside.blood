@@ -1,0 +1,218 @@
+/// The hands of the model: what it can do on this computer. All of it happens in the cage.
+///
+/// This file is the part that runs there, as `bloodbank inside`: one request comes in as JSON, text goes out.
+/// It checks no paths, because what must not be touched does not exist in the cage or is read-only.
+namespace bloodbank.hands
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct ReadArgs { path: str, from: u64 = 1, lines: u64 = 0, pages: str = "", find: str = "" }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct WriteArgs { path: str, text: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct EditArgs { path: str, old: str, new: str, all: bool = false }
+
+/// What comes in: the tool, and its arguments as the model wrote them.
+@derive(std.Json)
+pub struct Request { tool: str, args: str, max: u64 = 8000 }
+
+/// A reason that the model can do something with.
+pub struct Cannot { why: str }
+
+pub fn inside() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        let r = std.json.decode<Request>(std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?)?
+        let text = match r.tool {
+            "read" => read(std.json.decode<ReadArgs>(r.args)?, r.max)?
+            "write" => write(std.json.decode<WriteArgs>(r.args)?)?
+            "edit" => edit(std.json.decode<EditArgs>(r.args)?)?
+            _ => fail Cannot { why: "there is no tool ${r.tool}" }
+        }
+        std.sys.Stdio.write_out(text)?
+        0
+    } catch {
+        Cannot { why } => { let _ = try std.sys.Stdio.write_out(why); 1 }
+        std.json.Bad { at, .. } => { let _ = try std.sys.Stdio.write_out("the arguments do not fit this tool, at byte $at"); 1 }
+        std.Malformed { .. } => { let _ = try std.sys.Stdio.write_out("this is no text"); 1 }
+        std.sys.IoError { kind, path } => { let _ = try std.sys.Stdio.write_out(plain(kind, path)); 1 }
+    }
+}
+
+priv fn plain(kind: std.sys.IoKind, path: str) -> str {
+    match kind {
+        .NotFound => "$path does not exist"
+        .Denied | .NotPermitted => "$path is closed to you: it may hold a secret, or be protected. The user can open it"
+        .IsDir => "$path is a folder"
+        .NotDir => "a part of $path is no folder"
+        .Other { code } => if code == 30 { "$path is read-only for you" } else { "$path: error $code" }
+        _ => "$path: $kind"
+    }
+}
+
+priv fn ends(n: str, with: [str]) -> bool { for w in with { if n.ends_with(w) { return true } }; false }
+
+fn read(a: ReadArgs, max: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { Cannot, std.sys.IoError } {
+    let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(a.path))?
+    if s.kind is .Dir { return folder(a.path)? }
+    if !(s.kind is .File) { fail Cannot { why: "${a.path} is no file" } }
+    let low = a.path.lower()
+    if low.ends_with(".pdf") {
+        if !a.find.is_empty() { return program(["blood_pdf", "find", a.path.clone(), a.find.clone()], max)? }
+        if !a.pages.is_empty() { return program(["blood_pdf", "read", a.path.clone(), a.pages.clone()], max)? }
+        return "${program(["blood_pdf", "map", a.path.clone()], max)?}\n[read again with pages, such as 3-5, or with find]"
+    }
+    if ends(low, [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"]) { return program(["blood_ocr", "read", a.path.clone()], max)? }
+    if s.len > 100000000 { fail Cannot { why: "${a.path} has ${s.len / 1000000} MB: use bgrep, head or tail" } }
+    let bytes = std.sys.Fs.read(a.path)?
+    let look = std.num.min<u64>(bytes.len(), 8000)
+    for i in 0..look { if bytes[i] == 0 { fail Cannot { why: "${a.path} is no text, but ${bytes.len()} bytes of data" } } }
+    let text = try { std.text.from_utf8_slice(bytes)? } catch { _ => fail Cannot { why: "${a.path} is no UTF-8 text (${bytes.len()} bytes). `iconv` can convert it" } }
+    lines_of(text, a, max)
+}
+
+/// Some lines of a text, as many as fit, and where to go on.
+fn lines_of(text: str, a: ReadArgs, max: u64) -> str {
+    let lines: Vec<str> = text.lines()
+    let n = lines.len()
+    if n == 0 { return "[empty file]" }
+    let hits: Vec<u64> = []
+    if !a.find.is_empty() {
+        for i in 0..n { if lines[i].contains(a.find) { hits.push(i) } }
+        if hits.len() == 0 { return "[no line has this, of $n]" }
+    }
+    let t = bloodbank.tokens.Table.load()
+    let start = if a.from == 0 { 0 } else { a.from - 1 }
+    if start >= n { return "[the file has only $n lines]" }
+    let out: Vec<str> = []
+    let used: u64 = 0
+    if hits.len() > 0 {
+        let shown: u64 = 0
+        for i in hits {
+            let l = "${i + 1}: ${short(lines[i])}"
+            used += bloodbank.tokens.count(t, l) + 1
+            if used > max { break }
+            out.push(l)
+            shown += 1
+        }
+        if shown < hits.len() { out.push("[${hits.len() - shown} more lines have this]") }
+        return std.text.join(out, "\n")
+    }
+    let end = if a.lines == 0 { n } else { std.num.min<u64>(n, start + a.lines) }
+    let i = start
+    while i < end {
+        let l = short(lines[i])
+        used += bloodbank.tokens.count(t, l) + 1
+        if used > max && i > start { break }
+        out.push(l)
+        i += 1
+    }
+    let body = std.text.join(out, "\n")
+    if start == 0 && i == n { body } else { "[lines ${start + 1}-$i of $n]\n$body${if i < n { "\n[go on with from: ${i + 1}]" } else { "" }}" }
+}
+
+/// Lines of thousands of characters are made by programs.
+priv fn short(l: str) -> str {
+    if l.len() <= 2000 { return l.clone() }
+    let to = l.floor_char_boundary(1900)
+    "${l[0..to]} [${l.len() - to} more bytes in this line]"
+}
+
+priv fn folder(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(path)?
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    if entries.len() == 0 { return "[empty folder]" }
+    let out: Vec<str> = []
+    for e in entries {
+        if out.len() == 400 { out.push("[${entries.len() - 400} more]"); break }
+        if e.kind is .Dir { out.push("${e.name}/"); continue }
+        let size = try { std.sys.Fs.lstat("$path/${e.name}")?.len } catch { _ => 0 }
+        out.push("${e.name} $size")
+    }
+    std.text.join(out, "\n")
+}
+
+/// One of the programs from the pack.
+priv fn program(words: [str], max: u64) -> str needs { std.sys.Process } fails { Cannot, std.sys.IoError } {
+    let args: Vec<str> = words[1..words.len()].to_vec()
+    let o = try { std.sys.run_bytes(std.sys.Command { program: words[0].clone(), args, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 600000000000 }, 50000000)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail Cannot { why: "${words[0]} is not here: this bloodbank was built without its tools" }
+        _ => ?
+    }
+    let text = std.text.from_utf8_slice(o.stdout) ?? ""
+    let told = (std.text.from_utf8_slice(o.stderr) ?? "").trim()
+    if !(o.status is .Code { code: 0 }) && text.trim().is_empty() { fail Cannot { why: if told.is_empty() { "${words[0]} failed" } else { told.clone() } } }
+    let t = bloodbank.tokens.Table.load()
+    let whole = if told.is_empty() { text } else { "$text\n[$told]" }
+    if bloodbank.tokens.count(t, whole) <= max { return whole }
+    "${bloodbank.tokens.head(t, whole, max)}\n[cut here: ask for fewer pages, or use find]"
+}
+
+fn write(a: WriteArgs) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let was = std.sys.Fs.exists_os(std.path.OsPath.from_str(a.path))?
+    let up = std.path.parent(a.path) ?? "."
+    if !up.is_empty() { std.sys.Fs.make_dir_all(up)? }
+    put(a.path, a.text)?
+    let lines: Vec<str> = a.text.lines()
+    "${if was { "replaced" } else { "new" }}: ${a.path}, ${lines.len()} lines"
+}
+
+/// Into the same file, so that its rights stay as they are.
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+}
+
+fn edit(a: EditArgs) -> str needs { std.sys.Fs } fails { Cannot, std.sys.IoError } {
+    if a.old.is_empty() { fail Cannot { why: "old is empty: use write for a new file" } }
+    if a.old == a.new { fail Cannot { why: "old and new are the same" } }
+    let text = try { std.sys.Fs.read_text(a.path)? } catch {
+        std.Malformed { .. } => fail Cannot { why: "${a.path} is no UTF-8 text" }
+        _ => ?
+    }
+    let (old, new) = (a.old.clone(), a.new.clone())
+    // A file with Windows line ends, of which models see nothing.
+    if !text.contains(old) && text.contains("\r\n") && !old.contains("\r\n") { old = old.replace("\n", "\r\n"); new = new.replace("\n", "\r\n") }
+    let n: u64 = 0
+    let first: u64 = 0
+    let at: u64 = 0
+    loop {
+        let k = try { text[at..text.len()].find(old)? } catch { _ => break }
+        if n == 0 { first = at + k }
+        n += 1
+        at += k + old.len()
+    }
+    if n == 0 { fail Cannot { why: "old is not in ${a.path}. ${near(text, a.old)}" } }
+    if n > 1 && !a.all { fail Cannot { why: "old is in ${a.path} $n times: add lines around it until it is there once, or set all" } }
+    put(a.path, text.replace(old, new))?
+    let line: u64 = 1
+    for i in 0..first { if text.byte(i) == '\n' { line += 1 } }
+    if n == 1 { "changed: ${a.path}, line $line" } else { "changed: ${a.path}, $n places, the first in line $line" }
+}
+
+/// The place that was probably meant: the line that differs only in spaces, or the longest line of `old` that exists.
+priv fn near(text: str, old: str) -> str {
+    let lines: Vec<str> = text.lines()
+    let want: Vec<str> = old.lines()
+    let best: Option<u64> = .None
+    let len: u64 = 0
+    for w in want {
+        let k = squeezed(w)
+        if k.len() < 4 || k.len() <= len { continue }
+        for i in 0..lines.len() { if squeezed(lines[i]) == k { best = .Some(i); len = k.len(); break } }
+    }
+    match best {
+        .Some(i) => {
+            let from = i - std.num.min<u64>(i, 2)
+            let to = std.num.min<u64>(lines.len(), i + 3)
+            "Lines ${from + 1}-$to are:\n${std.text.join(lines[from..to].to_vec(), "\n")}"
+        }
+        .None => "Read the file again"
+    }
+}
+
+priv fn squeezed(l: str) -> str { l.replace(" ", "").replace("\t", "").replace("\r", "") }
