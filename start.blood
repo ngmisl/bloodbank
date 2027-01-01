@@ -11,7 +11,9 @@ pub const HELP: str = """
         --think LEVEL                how hard the model thinks, for this time only
         --net                        commands and pages may use the internet without a question
         --yes                        yes to every question. The sandbox stays
+    bloodbank init                   let the agent get to know this project. It writes what matters into AGENTS.md
 
+    bloodbank install [FOLDER]       put this program where every folder finds it: ~/.local/bin
     bloodbank login [SERVICE]        sign in, or save a key. Without a name: what is there
     bloodbank logout SERVICE         forget a key
     bloodbank models SERVICE [WORD]  the models of a service

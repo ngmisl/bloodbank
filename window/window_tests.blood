@@ -332,3 +332,24 @@ test "whatever is pressed and told, the screen keeps its shape" {
         }
     }
 }
+
+test "what was given at the start is said once, when there is a model" {
+    let w = Window.new()
+    w.first = "/init mind the tests"
+    let _ = w.told(.Open { model: "", project: "/home/ada/x" })
+    let _ = w.told(.Ready)
+    assert !sent(mut w).contains("init")
+    let _ = w.told(.Open { model: "nano/a", project: "/home/ada/x" })
+    assert see(mut w, 100, 30).contains("none yet   /init")
+    let _ = w.told(.Ready)
+    assert sent(mut w).contains("/init mind the tests") && w.working
+    let _ = w.told(.Open { model: "nano/a", project: "/home/ada/x", notes: "AGENTS.md" })
+    let _ = w.told(.Ready)
+    assert !sent(mut w).contains("init") && !w.working
+    let text = see(mut w, 100, 30)
+    assert text.contains("notes     AGENTS.md") && !text.contains("/init")
+    says(mut w, "/init")
+    let _ = w.told(.Ready)
+    let _ = w.told(.Ready)
+    assert sent(mut w).contains("\"/init\"")
+}

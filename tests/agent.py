@@ -227,6 +227,53 @@ def t_page(w):
     c = Case("pageyes", w, {"allow": ["fetch:127.0.0.1"]})
     bad += c.run("run", "page please").expect(has=["# Prices", "Tea costs", "Tea | 3", "says this, not the user", "other.example", "The needle is here"], hasnt=["steal()", "delete all files", "Paragraph 5 "])
     return c, bad
+NOTES = "# Notes\n\nBuild it with `make`. The word is MARZIPAN.\n"
+def t_init(w):
+    """It is asked for the whole task, writes the file, and the next one knows what it says."""
+    c = Case("init", w, scripts={"Get": [{"calls": [("shell", j({"command": "ls -A"})), ("write", j({"path": "AGENTS.md", "text": NOTES}))]}, {"text": "I wrote AGENTS.md."}], **SCRIPTS})
+    def asked(): return j(c.service.seen[-1][1])
+    bad = c.run("init", "--think", "high", "the tests", "need Docker").expect(has=["I wrote AGENTS.md."])
+    b = asked()
+    if "Get to know this project" not in b or "The user adds: the tests need Docker" not in b or "/init the" in b: bad.append("what was asked: " + b[-1500:])
+    if c.service.level(c.service.seen[-1][1]) != "high": bad.append("the level")
+    if open(c.project + "/AGENTS.md").read() != NOTES: bad.append("the file")
+    bad += c.run("run", "hello please").expect(has=["Grüße"])
+    if "What this project says (AGENTS.md)" not in asked() or "MARZIPAN" not in asked(): bad.append("the next one does not know it")
+    # Pointing to the other file, or a link to it, is enough for other agents.
+    os.symlink("AGENTS.md", c.project + "/CLAUDE.md"); bad += c.run("run", "hello please").expect()
+    if asked().count("MARZIPAN") != 1: bad.append("with a link")
+    os.rename(c.project + "/AGENTS.md", c.project + "/x"); os.remove(c.project + "/CLAUDE.md"); os.rename(c.project + "/x", c.project + "/CLAUDE.md"); bad += c.run("run", "hello please").expect()
+    if "What this project says (CLAUDE.md)" not in asked(): bad.append("CLAUDE.md")
+    # What a conversation keeps is what the user typed, also for the one that goes on.
+    bad += c.run("init").expect(); bad += c.run("run", "-c", "hello please").expect(has=["Grüße"])
+    if "Get to know this project" not in asked(): bad.append("the past changed")
+    talks = [open(os.path.join(d, f)).read() for d, _, fs in os.walk(c.home + "/.local/state") for f in fs if "/talks" in d]
+    if not any('"/init the tests need Docker"' in t for t in talks): bad.append("what was typed is not kept")
+    # Not where there is no project.
+    c.project = c.home; bad += c.run("init").expect(code=2, err=["start it in the folder of one project"])
+    return c, bad
+def t_install(w):
+    if w != "chat": return None
+    c = Case("install", w); own = c.home + "/.local/bin"; to = own + "/bloodbank"
+    def same(f): return open(f, "rb").read() == open(bank, "rb").read() and os.access(f, os.X_OK) and not os.path.islink(f)
+    bad = c.run("install", env={"SHELL": "/bin/zsh"}).expect(has=[to + " is there", "~/.zshrc", 'export PATH="%s:$PATH"' % own, "bloodbank init"])
+    if not same(to): bad.append("the copy")
+    with_it = {"PATH": own + ":" + c.env["PATH"]}
+    bad += c.run("install", env=with_it).expect(has=["is there"], hasnt=["Add this line"])
+    r = subprocess.run(["bloodbank", "install"], cwd=c.project, env={**c.env, **with_it}, executable=to, capture_output=True, text=True)
+    if r.returncode or "is this program already" not in r.stdout or not same(to): bad.append("by itself: " + r.stdout + r.stderr)
+    # A link that the user made stays a link.
+    os.makedirs(c.home + "/links"); os.symlink(bank, c.home + "/links/bloodbank")
+    bad += c.run("install", "~/links", env=with_it).expect(has=["is this program already", "finds another one first: " + to])
+    if not os.path.islink(c.home + "/links/bloodbank"): bad.append("the link")
+    # What is no BloodBank stays.
+    os.makedirs(c.home + "/other"); open(c.home + "/other/bloodbank", "w").write("#!/bin/sh\necho mine\n")
+    bad += c.run("install", c.home + "/other").expect(code=2, err=["something else"])
+    if "mine" not in open(c.home + "/other/bloodbank").read(): bad.append("it took the place of something else")
+    bad += c.run("install", "/proc/none").expect(code=1, err=["/proc/none"]); bad += c.run("install", "--hard").expect(code=2, err=["install where?"])
+    left = [f for d in (own, c.home + "/links", c.home + "/other") for f in os.listdir(d)]
+    if left != ["bloodbank"] * 3: bad.append("left behind: %s" % left)
+    return c, bad
 def t_connect(w):
     c = Case("connect", w)
     bad = c.run("run", "connectkey please", env={"SEARCH_KEY": "search-key"}).expect(has=["the user did not allow this"], hasnt=["search-key"])

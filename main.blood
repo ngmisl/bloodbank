@@ -16,6 +16,8 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
             "pack" => pack_command(args[1..args.len()])
             "skill" | "skills" => skill_command(args[1..args.len()])
             "run" => run_command(args[1..args.len()])
+            "init" => init_command(args[1..args.len()])
+            "install" => install_command(args[1..args.len()])
             "mcp" => mcp_command(args[1..args.len()])
             "models" => models_command(args[1..args.len()])
             "use" => use_command(args[1..args.len()])

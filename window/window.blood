@@ -9,8 +9,8 @@ priv enum Order { Say { line: str }, Stop, End }
 /// How it ended, and what is left to say in the terminal.
 pub struct Ending { code: u8, why: str, talked: bool }
 
-/// Runs the full screen until the user leaves. `me` with `args` is the agent.
-pub fn run(me: str, args: [str], project: str) -> Ending
+/// Runs the full screen until the user leaves. `me` with `args` is the agent, `first` is said at once.
+pub fn run(me: str, args: [str], project: str, first: str) -> Ending
 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
     let all: Vec<str> = ["behind"]
     for a in args { all.push(a.clone()) }
@@ -24,6 +24,7 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.os.Libc,
     let inbox = std.sync.Channel.new<Msg>(4096)
     let orders = std.sync.Channel.new<Order>(256)
     let w = Window.new()
+    w.first = first.trim().clone()
     w.now = std.sys.Clock.now()
     let status: i32 = 0
     scope {

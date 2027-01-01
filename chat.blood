@@ -6,6 +6,7 @@ priv const IN_CHAT: str = """
     /new            start over. The conversation so far stays on disk
     /model [NAME]   the model for the rest of this conversation. It gets notes on what was said
     /think [LEVEL]  how hard the model thinks: low, high and so on. Without a level: what there is
+    /init           let the agent get to know this project. It writes what matters into AGENTS.md
     /net            commands and pages may use the internet from now on, until you leave
     /quit           leave. Ctrl-D does the same
 
@@ -40,7 +41,7 @@ priv fn chat_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.
 priv fn window_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
     let me = try { std.sys.Process.self_path()? } catch { _ => { tell("this program does not find itself. Try: bloodbank --plain"); return 2 } }
     let project = try { std.sys.Fs.resolve(".")? } catch { _ => { tell("this folder is gone"); return 2 } }
-    let e = bloodbank.window.run(me, args, project)
+    let e = bloodbank.window.run(me, args, project, std.text.join((options(args) ?? Options {}).words, " "))
     if !e.why.is_empty() { tell(e.why) }
     if e.talked { let _ = try std.sys.Stdio.write_out("To go on with this conversation: bloodbank -c\n") }
     e.code
@@ -114,6 +115,7 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
                 "/quit" | "/exit" => return .Left
                 "/net" => { g.rules.push("net"); show.note("Commands and pages may use the internet now."); continue }
                 "/new" => other = t.head.model.clone()
+                "/init" => ()
                 "/think" | "/effort" => {
                     let l = provide { bloodbank.gate.Nobody } { levels_now(mut m, t.head.model) }
                     if words.len() != 2 { show.note(levels_shown(t.head.model, l, t.head.effort)); if l.names.len() > 0 { show.note("Change it with: /think LEVEL") }; continue }

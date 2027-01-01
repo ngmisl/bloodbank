@@ -96,4 +96,4 @@ cp .build/src/blood-pdf/LICENSE .build/pack/notices/blood-pdf-LICENSE
 for f in LICENSE LICENSE-APACHE THIRD_PARTY.md; do cp ".build/src/blood-ocr/$f" ".build/pack/notices/blood-ocr-$f"; done
 
 .build/bare pack .build/pack "$out"
-echo "built $out"
+echo "built $out. To run it in every folder: $out install"

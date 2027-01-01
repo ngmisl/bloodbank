@@ -11,7 +11,7 @@ pub struct Choice { name: str, about: str = "" }
 @derive(std.Json, std.Show)
 pub enum Told {
     /// A conversation is there. Without a model, the user has to choose one first.
-    Open { model: str, effort: str = "", project: str, branch: str = "", window: u64 = 0, used: u64 = 0, net: bool = false, yes: bool = false, on: bool = false, tools: u64 = 0 }
+    Open { model: str, effort: str = "", project: str, branch: str = "", window: u64 = 0, used: u64 = 0, net: bool = false, yes: bool = false, on: bool = false, tools: u64 = 0, notes: str = "" }
     /// What was said earlier in it.
     Past { who: str, text: str }
     /// What the user wrote here before, for the up arrow.

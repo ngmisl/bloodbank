@@ -130,8 +130,8 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
     } catch { std.sys.IoError { kind, path } => fail Lost { why: "$path: $kind" } }
     defer clear(dir)
     // It knows only what it was there for.
-    let words = text.clone()
-    if t.session.is_empty() && t.lines.len() > 0 { words = "You take over this work from another agent. Its notes:\n\n${std.text.join(t.lines.map({ l => l.text.clone() }), "\n\n")}\n\n# What the user says now\n\n$text" }
+    let words = meant(text)
+    if t.session.is_empty() && t.lines.len() > 0 { words = "You take over this work from another agent. Its notes:\n\n${std.text.join(t.lines.map({ l => if l.who == "user" { meant(l.text) } else { l.text.clone() } }), "\n\n")}\n\n# What the user says now\n\n${meant(text)}" }
     t.add(Line { who: "user", text: text.clone() })?
     let h = Heard {}
     let r: Result<(), bloodbank.models.Trouble> = try { listen(mut t, p, dir, words, mut h, mut show)?; .Ok(()) } catch { e => .Err(e) }

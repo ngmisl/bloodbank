@@ -211,6 +211,7 @@ priv fn welcome(w: Window, mut v: tui.View<Msg>, l: Look, width: u64, room: u64)
         think.push(bit("   shift-tab", .Faint))
         facts.push(row(move think))
         facts.push(row([bit("project   ", .Faint), bit(tail(w.project, less(text, 12)), .Text)]))
+        facts.push(row(if w.notes.is_empty() { [bit("notes     ", .Faint), bit("none yet", .Text), bit("   /init", .Faint)] } else { [bit("notes     ", .Faint), bit(w.notes, .Text)] }))
         facts.push(row([bit("sandbox   ", .Faint), bit("on", .Good), bit(if w.net { ", with internet" } else { ", without internet" }, .Text)]))
     } else { facts.push(row([bit("Opening ...", .Faint)])) }
     let logo = width >= 64 && room >= DROP.len() + 1

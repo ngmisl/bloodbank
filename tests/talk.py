@@ -2,7 +2,7 @@
 
     python3 -I tests/talk.py BLOODBANK [WORD IN A TEST'S NAME]
 """
-import fcntl, os, pty, re, select, shutil, signal, struct, sys, termios, time
+import fcntl, json, os, pty, re, select, shutil, signal, struct, sys, termios, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent as A
 
@@ -115,6 +115,15 @@ def t_commands():
     t.say("/new"); t.wait("A new conversation"); t.ready(); t.say("hello please"); t.wait("Grüße"); t.ready()
     assert users(c) == ["hello please"], users(c)
     t.say("/net"); t.wait("internet now"); t.say("net please"); t.wait("out\n"); assert "May it" not in t.text(); t.ready()
+    t.type("\x04"); assert t.end() == 0
+
+def t_init():
+    c = A.Case("tinit", "chat", scripts={"Get": [{"calls": [("write", json.dumps({"path": "AGENTS.md", "text": "The word is MARZIPAN."}))]}, {"text": "I wrote it."}], **A.SCRIPTS})
+    t = Terminal(c, "init", "--plain", "mind the tests"); t.wait("I wrote it."); t.ready()
+    assert "Get to know" in users(c)[0] and users(c)[0].endswith("The user adds: mind the tests"), users(c)
+    t.say("/help"); t.wait("/init "); t.say("/new"); t.wait("A new conversation"); t.ready(); t.say("hello please"); t.wait("Grüße"); t.ready()
+    assert "MARZIPAN" in str(c.service.seen[-1][1]["messages"][0])
+    t.say("/init"); t.wait("I wrote it."); t.ready(); assert users(c)[-1].startswith("Get to know") and "The user adds" not in users(c)[-1]
     t.type("\x04"); assert t.end() == 0
 
 def t_think():

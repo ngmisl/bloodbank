@@ -67,6 +67,13 @@ def t_window(p):
     except AssertionError as e: bad.append(str(e))
     c.out, c.err = t.text(), ""
     return c, bad
+def t_init(p):
+    c = Case("init", p); c.service.scripts["Get"] = [{"calls": [("write", j({"path": "AGENTS.md", "text": "The word is MARZIPAN."}))]}, {"text": "I wrote it."}]
+    bad = c.run("init").expect(has=["I wrote it."])
+    if open(c.project + "/AGENTS.md").read() != "The word is MARZIPAN.": bad.append("the file")
+    bad += c.run("run", "hello please").expect(has=["Grüße"])
+    if j(c.service.seen[-1][1]).count("MARZIPAN") != 1: bad.append("the next one does not know it, or twice")
+    return c, bad
 def t_think(p):
     c = Case("think", p)
     def last(): return c.service.level(c.service.seen[-1][1])

@@ -28,7 +28,7 @@ pub struct Asked { rule: str, what: str, since: u64, from: u64 = 0 }
 pub fn commands() -> Vec<bloodbank.screen.Choice> {
     let all: Vec<bloodbank.screen.Choice> = []
     for (name, about) in [
-        ("/think", "how hard the model thinks"), ("/model", "another model"), ("/new", "a new conversation"), ("/open", "an earlier conversation")
+        ("/think", "how hard the model thinks"), ("/model", "another model"), ("/new", "a new conversation"), ("/open", "an earlier conversation"), ("/init", "get to know this project, and write AGENTS.md")
         ("/net", "let commands and pages use the internet"), ("/copy", "copy the last answer"), ("/details", "open or close all details")
         ("/help", "all keys and commands"), ("/quit", "leave")
     ] { all.push(bloodbank.screen.Choice { name: name.clone(), about: about.clone() }) }
@@ -48,7 +48,11 @@ pub struct Window {
     pub net: bool = false
     pub yes: bool = false
     pub tools: u64 = 0
+    /// The file that tells agents about this project, if there is one.
+    pub notes: str = ""
     pub cards: Vec<Card> = []
+    /// Said as soon as the agent is there.
+    pub first: str = ""
     /// The next text belongs to a new answer.
     fresh: bool = true
     // The agent.
@@ -138,7 +142,8 @@ pub fn short_number(n: u64) -> str { thousands(n) }
 /// Something came from the agent.
 pub fn Window.told(mut w: Window, move t: bloodbank.screen.Told) -> Do {
     match t {
-        .Open { model, effort, project, branch, window, used, net, yes, on, tools } => {
+        .Open { model, effort, project, branch, window, used, net, yes, on, tools, notes } => {
+            w.notes = notes
             w.model = model; w.effort = effort; w.project = project; w.branch = branch
             w.window = window; w.used = used; w.net = net; w.yes = yes; w.tools = tools
             w.cards = []
@@ -219,6 +224,8 @@ pub fn Window.told(mut w: Window, move t: bloodbank.screen.Told) -> Do {
             w.met = true
             w.working = false
             w.ask = .None
+            // Not before there is a model to say it to.
+            if !w.first.is_empty() && !w.model.is_empty() { let t = w.first.clone(); w.first = ""; w.wish(.Say { text: t }); return .Draw }
             // So that the levels are there when they are wanted, also while the agent works.
             if w.queue.len() == 0 && w.levels is .None && w.looked != w.model { w.looked = w.model.clone(); w.queue.push(.Levels) }
             w.pump()
@@ -367,6 +374,7 @@ pub fn Window.send(mut w: Window, text: str) -> Do {
         }
         "/model" => if rest.is_empty() { w.open_models() } else if !rest.contains("/") { w.ask_models(rest) } else { w.say("Changing to $rest"); w.wish(.Model { name: rest }) }
         "/open" => w.open_talks()
+        "/init" => { w.wish(.Say { text: t }); w.follow = true }
         "/net" => { w.net = true; w.wish(.Net) }
         "/copy" => w.copy_last()
         "/details" => w.all_details()

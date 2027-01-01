@@ -1,0 +1,71 @@
+namespace bloodbank
+
+/// `bloodbank init [WORDS]`: the agent gets to know the project in this folder and writes down what matters.
+priv fn init_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
+    let all: Vec<str> = []
+    let words: Vec<str> = ["/init"]
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        let takes = a == "-m" || a == "--model" || a == "--think" || a == "--effort"
+        if a.starts_with("-") && a.len() > 1 { all.push(a.clone()) } else { words.push(a.clone()) }
+        if takes && i + 1 < args.len() { i += 1; all.push(args[i].clone()) }
+        i += 1
+    }
+    all.push("--")
+    all.push(std.text.join(words, " "))
+    if std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) { chat_command(all) } else { run_command(all) }
+}
+
+/// `bloodbank install [FOLDER]`: puts this program where every folder finds it.
+priv fn install_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.len() > 1 || (args.len() == 1 && args[0].starts_with("-")) { tell("install where? Like this: bloodbank install, or bloodbank install FOLDER"); return 2 }
+    try {
+        let dir = if args.len() == 1 { whole(args[0]) } else { "${home()}/.local/bin" }
+        std.sys.Fs.make_dir_all(dir)?
+        dir = std.sys.Fs.resolve(dir)?
+        let to = "$dir/bloodbank"
+        let me = std.sys.Process.self_path()?
+        // What stands there may be this program itself, or a link to it.
+        if (std.sys.Fs.resolve(to) ?? "") == std.sys.Fs.resolve(me)? { std.sys.Stdio.write_out("$to is this program already.\n")? } else {
+            if (std.sys.Fs.exists(to) ?? false) && !is_bloodbank(to) { tell("$to is something else, so it stays. Move it away, or say another folder: bloodbank install FOLDER"); return 2 }
+            // In one step, so that one that runs is not disturbed. A copy keeps the right to be run.
+            let next = "$dir/.bloodbank-${std.sys.Process.pid()}"
+            try { let _ = std.sys.Fs.copy_file(me, next)?; std.sys.Fs.rename(next, to)? } catch { e => { let _ = try std.sys.Fs.remove(next); fail e } }
+            std.sys.Stdio.write_out("$to is there. Put it there again after each new build.\n")?
+        }
+        let found = program("bloodbank")
+        if found.is_empty() || (std.sys.Fs.resolve(found) ?? "") != std.sys.Fs.resolve(to)? {
+            let (file, line) = match std.path.file_name(std.sys.Env.var("SHELL") ?? "") ?? "" { "zsh" => ("~/.zshrc", "export PATH=\"$dir:$$PATH\""), "fish" => ("~/.config/fish/config.fish", "fish_add_path $dir"), _ => ("~/.bashrc", "export PATH=\"$dir:$$PATH\"") }
+            std.sys.Stdio.write_out(if found.is_empty() { "Your shell does not look there yet. Add this line to $file, and open a new terminal:\n    $line\n" } else { "Your shell finds another one first: $found. To use this one, add this line to $file, and open a new terminal:\n    $line\n" })?
+        }
+        // The sandbox may need to be told about the new place.
+        let o = std.sys.run_bytes(std.sys.Command { program: to, args: ["doctor"], cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 60000000000 }, 100000)?
+        let wrong = missing(std.text.from_utf8_lossy(o.stdout))
+        std.sys.Stdio.write_out(if wrong.is_empty() { "Now go to the folder of a project: bloodbank init lets the agent get to know it, bloodbank starts a talk.\n" } else { "Still to do:\n$wrong\n" })?
+        0
+    } catch { std.sys.IoError { kind, path } => { tell("$path: $kind"); 1 } }
+}
+
+/// Whether this file is a BloodBank too, maybe an older one.
+priv fn is_bloodbank(file: str) -> bool needs { std.sys.Fs } {
+    let b = try { std.sys.Fs.read(file)? } catch { _ => return false }
+    let all = b.view_of()
+    let n = all.len()
+    n > 4 && all[1] == 69 && all[2] == 76 && all[3] == 70 && std.bytes.find(all, 0, n, std.bytes.of_str("BLOODBANK_ASK")) < n
+}
+
+/// What the doctor found missing, without the rest.
+priv fn missing(said: str) -> str {
+    let out: Vec<str> = []
+    let on = false
+    for l in said.lines() {
+        if !l.starts_with(" ") { on = l.starts_with("✗") }
+        if on { out.push(l.clone()) }
+    }
+    std.text.join(out, "\n")
+}
+
+test "only what is missing" {
+    assert missing("✓ sandbox\n✗ curl: missing\n  get it\n- its own tools\n  none\n✗ models: none yet") == "✗ curl: missing\n  get it\n✗ models: none yet" && missing("✓ a\n- b\n") == ""
+}

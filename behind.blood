@@ -20,6 +20,7 @@ priv fn opened(t: bloodbank.work.Talk, o: Options, g: bloodbank.gate.Gate, on: b
     to_window(.Open {
         model: t.head.model.clone(), effort: t.head.effort.clone(), project: t.head.project.clone(), branch: branch_of(t.head.project)
         window: t.head.window, used: t.used + t.fresh, net: g.rules.contains("net"), yes: o.yes, on, tools: t.head.tools.len()
+        notes: match bloodbank.work.notes_of(t.head.project) { .Some((name, _)) => name, .None => "" }
     })
     if !on { return }
     let from = if t.lines.len() > 300 { t.lines.len() - 300 } else { 0 }

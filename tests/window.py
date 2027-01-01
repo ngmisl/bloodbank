@@ -235,6 +235,22 @@ def t_model():
     p = Person(A.Case("wfirst", "chat", {"model": ""})); p.wait("Which"); p.type("stand"); p.type("\r"); p.wait("stand/big"); p.type("big"); p.wait(gone="stand/small"); p.type("\r"); p.wait("stand/big", gone="Which"); p.ready()
     p.say("hello please"); p.wait("Grüße"); p.ready(); p.type(CTRL_D); assert p.end() == 0
 
+def t_init():
+    """Words given at the start are said at once, `/init` too, and the start shows what a project has."""
+    def case(name, **k): return A.Case(name, "chat", scripts={"Get": [{"calls": [("write", json.dumps({"path": "AGENTS.md", "text": "The word is MARZIPAN."}))]}, {"text": "I wrote it."}], **A.SCRIPTS}, **k)
+    def last(c): return [x["content"] for x in c.service.seen[-1][1]["messages"] if x["role"] == "user"][-1]
+    c = case("winit"); t = Person(c); t.wait("none yet", "/init"); t.ready()
+    t.type("/in"); t.wait("/init", "get to know this project"); t.type("\r"); t.wait("● write  AGENTS.md", "I wrote it."); t.ready()
+    assert last(c).startswith("Get to know") and "Get to know" not in t.text(), last(c)
+    t.say("/new"); t.wait("notes", "AGENTS.md", gone=("none yet", "I wrote it.")); t.ready(); t.type(CTRL_D); assert t.end() == 0; t.tidy()
+    c = case("winit2"); t = Person(c, "init", "mind the tests"); t.wait("/init mind the tests", "I wrote it."); t.ready(); assert last(c).endswith("The user adds: mind the tests")
+    n = len(c.service.seen); t.say("/new"); t.wait(gone="I wrote it."); t.ready(); t.type(CTRL_D); assert t.end() == 0 and len(c.service.seen) == n, "said twice"
+    # Without a model, it waits for one.
+    c = case("winit3", settings={"model": "", "services": {n: {"url": "URL", "api": "chat", "key_env": "STAND_KEY"} for n in ("stand", "two")}})
+    s = c.home + "/.config/bloodbank/settings.json"; x = open(s).read().replace("URL", c.url + "/v1"); open(s, "w").write(x)
+    t = Person(c, "init"); t.wait("Which service?", "stand/..."); t.type("\r"); t.wait("big", gone="Which service?"); assert not [p for p, _ in c.service.seen if "completions" in p]
+    t.type("big"); t.wait("› big"); t.type("\r"); t.wait("I wrote it."); t.ready(); t.type(CTRL_D); assert t.end() == 0; t.tidy()
+
 def t_size():
     c = A.Case("wsize", "chat"); p = Person(c); p.ready(); p.say("tools please"); p.wait("GOT", "tokens in"); p.ready()
     for cols, rows in ((60, 20), (24, 8), (12, 4), (200, 50), (80, 24)):

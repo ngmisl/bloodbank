@@ -58,8 +58,8 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     let w = e.provider.wire
     let file = "${t.file}.ask"
     defer quiet_remove(file)
-    t.add(Line { who: "user", text: text.clone(), items: [bloodbank.models.said(w, text)] })?
-    t.fresh += bloodbank.tokens.count(k.host.table, text) + 10
+    t.add(Line { who: "user", text: text.clone(), items: [bloodbank.models.said(w, meant(text))] })?
+    t.fresh += bloodbank.tokens.count(k.host.table, meant(text)) + 10
     // The same call with the same answer, again and again, is a model that is stuck.
     let last = ""
     let same: u64 = 0

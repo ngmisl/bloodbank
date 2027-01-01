@@ -1,0 +1,7 @@
+namespace bloodbank.work
+
+test "only /init means more than it says" {
+    for t in ["hello", "/initial steps", "what does /init do?", " two\nlines ", ""] { assert meant(t) == t }
+    assert meant("/init").contains("AGENTS.md") && meant(" /init\n") == meant("/init") && !meant("/init").contains("The user adds")
+    assert meant("/init the tests need Docker").ends_with("The user adds: the tests need Docker") && meant("/init\nmore").ends_with("adds: more")
+}

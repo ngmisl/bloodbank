@@ -104,7 +104,7 @@ pub fn talks(dir: str) -> Vec<str> needs { std.sys.Fs } {
 /// the rest as much of the end as fits.
 pub fn tale(t: Talk, table: bloodbank.tokens.Table, max: u64) -> str {
     let wants: Vec<str> = []
-    for l in t.lines { if l.who == "user" { wants.push("- ${bloodbank.models.first_chars(l.text, 3000)}") } }
+    for l in t.lines { if l.who == "user" { wants.push("- ${bloodbank.models.first_chars(meant(l.text), 3000)}") } }
     // The first wish and the last ones say most.
     while wants.len() > 2 && bloodbank.tokens.count(table, std.text.join(wants, "\n")) > max / 2 { let _ = wants.remove(1) ?? "" }
     let head = "What the user wanted, in this order:\n${std.text.join(wants, "\n")}"

@@ -30,9 +30,11 @@ Linux only, for now.
     sh build.sh                      # needs Blood, git and a C compiler; about a minute
     ./bloodbank doctor               # what works on this computer, and what to do about the rest
     ./bloodbank login                # which plans and keys are there
+    ./bloodbank install              # puts it into ~/.local/bin, so that it runs in every folder
 
-Put the file `bloodbank` somewhere in your `PATH`, go to the folder of a project, and:
+Then go to the folder of a project:
 
+    bloodbank init                   once: the agent gets to know the project and writes AGENTS.md
     bloodbank                        talk with an agent about the project
     bloodbank run "TASK"             one task, then end. What comes in over a pipe is added to it
     bloodbank run -c "MORE"          go on with the last conversation here
@@ -40,11 +42,17 @@ Put the file `bloodbank` somewhere in your `PATH`, go to the folder of a project
 
 `bloodbank help` lists the rest. In a talk, F1 or `/help` does.
 
+`init` is not needed to start. It saves the agent from finding out the same things every time: how to build and
+test, how the parts fit together, which rules and traps there are. That goes into `AGENTS.md`, a file that other
+agents read too, so look at it and change what you like. If there is one already, or a `CLAUDE.md`, the agent is told
+to keep what people wrote and to add only what is missing. `/init` in a talk does the same, and words after it are
+added: `/init the tests need Docker`.
+
 ## The screen
 
 | At the start | It asks before it uses the internet |
 |---|---|
-| <img src="pictures/start.png" width="440" alt="The first screen: a red drop, the model, how hard it thinks, the project and the sandbox"> | <img src="pictures/ask.png" width="440" alt="BloodBank asks: may it use the internet for this command? y yes once, a always in this project, n no"> |
+| <img src="pictures/start.png" width="440" alt="The first screen: a red drop, the model, how hard it thinks, the project, its notes and the sandbox"> | <img src="pictures/ask.png" width="440" alt="BloodBank asks: may it use the internet for this command? y yes once, a always in this project, n no"> |
 | **Another model** | **All commands** |
 | <img src="pictures/model.png" width="440" alt="The menu of models, with a field to search in"> | <img src="pictures/commands.png" width="440" alt="The list of commands after typing a slash, on a light ground"> |
 
@@ -62,7 +70,7 @@ The pictures show a made-up project and a stand-in for the model.
 | Shift-Tab, Ctrl-T | think harder, choose how hard |
 | Ctrl-O | thoughts and the whole output of every command |
 | Page up, mouse wheel | what was said before |
-| `/` | the commands: `/model`, `/think`, `/new`, `/open`, `/copy` and more |
+| `/` | the commands: `/init`, `/model`, `/think`, `/new`, `/open`, `/copy` and more |
 | Ctrl-C twice, Ctrl-D | leave |
 
 It follows the light or dark ground of your terminal. What a model writes is cleaned first, so that it
@@ -217,16 +225,16 @@ Short output stays as it is. When something was left out, the agent is told, and
   Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers.
   None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little.
   This is a test, not a proof.
-- **Agent:** 88 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
-  connections, permissions, search, pages, MCP, long conversations, thinking levels.
-- **The screen:** 13 tests at a terminal: talking, questions, stopping, menus, mouse, pasting, five sizes from 12 to
-  200 columns, text that tries to steer the terminal, and each side being killed. 8 more line by line, and 5 of the part
+- **Agent:** 92 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+  connections, permissions, search, pages, MCP, long conversations, thinking levels, `init` and `install`.
+- **The screen:** 14 tests at a terminal: talking, questions, stopping, menus, mouse, pasting, five sizes from 12 to
+  200 columns, text that tries to steer the terminal, and each side being killed. 9 more line by line, and 5 of the part
   behind the screen. It was looked at in one terminal program only, xterm.js.
-- **`claude` and `codex`:** 25 tests with the real programs, against the stand-in service and with a made-up key.
+- **`claude` and `codex`:** 27 tests with the real programs, against the stand-in service and with a made-up key.
 - **ARM:** the sandbox, agent, terminal, `claude` and `codex` tests also ran on an ARM computer at GitHub, with
   nothing wrong.
 - **Token counts:** 12,663 texts with 4.2 million tokens, all counted the same as by OpenAI's own tiktoken.
-- **Not tested:** a real plan or key, and so no real model has worked in it yet. The search services, whose formats
+- **Not tested:** a real plan or key, and so no real model has worked in it yet, nor written an `AGENTS.md` with `init`. The search services, whose formats
   were taken from published code. Whether it does better work than other agents.
 
 Run them, after `sh build.sh`:

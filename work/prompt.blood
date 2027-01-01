@@ -46,13 +46,7 @@ pub fn prompt(p: Place) -> str needs { std.sys.Fs } {
     }
     let own = wishes("${p.config}/AGENTS.md")
     if !own.is_empty() { s.push("\n\n# What the user wants from every agent\n${bloodbank.models.first_chars(own, 40000)}") }
-    for name in ["AGENTS.md", "CLAUDE.md"] {
-        let text = wishes("${p.project}/$name")
-        // Some projects have both, one of them only pointing to the other.
-        if text.is_empty() || text == "@AGENTS.md" { continue }
-        s.push("\n\n# What this project says ($name)\n${bloodbank.models.first_chars(text, 40000)}")
-        break
-    }
+    if notes_of(p.project) is .Some((name, text)) { s.push("\n\n# What this project says ($name)\n${bloodbank.models.first_chars(text, 40000)}") }
     s
 }
 

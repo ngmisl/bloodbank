@@ -1,0 +1,38 @@
+namespace bloodbank.work
+
+/// What the agent is asked with `/init`. It writes down once what every later conversation here starts with.
+priv const INIT: str = """
+    Get to know this project, and write down what an agent must know to work in it, in the file AGENTS.md in this folder. Every agent that starts here gets that file first and pays for each word of it, so write only what helps and can't be seen at a glance.
+
+    Look first: the README, the files that say how it is built (such as Makefile, package.json, pyproject.toml, Cargo.toml, package.blood), the settings of its CI, the main source folders and a few tests. Read what other agents were told here too, if there is anything: CLAUDE.md, .cursorrules, .cursor/rules, .github/copilot-instructions.md.
+
+    Then write, in at most about 60 lines:
+    - what this is, in one or two sentences
+    - the commands that build it, run it, run all tests, run a single test and check the style. Try them before you write them down, as far as they change nothing outside this folder and nothing in it for good. Write which ones you could not try, and why
+    - how the parts fit together, where it takes more than one file to see that
+    - the rules and traps that are really here, each with the file where you saw it
+
+    No general advice, no list of all files, nothing that you only guess, and no secrets. Change nothing else in the project.
+
+    If AGENTS.md is there already, keep what people wrote in it, correct what is wrong and add what is missing. If there is only a CLAUDE.md, do the same with that file instead of writing a second one. If the folder is empty or nearly so, write nothing and ask the user what it will be.
+
+    At the end, say what you wrote and what you could not check.
+    """
+
+/// What the model gets for what the user typed: `/init` is short for a whole task, everything else stays as it is.
+pub fn meant(text: str) -> str {
+    let t = text.trim()
+    if t == "/init" { return INIT.trim().clone() }
+    if t.starts_with("/init ") || t.starts_with("/init\n") { return "${INIT.trim()}\n\nThe user adds: ${t[6..t.len()].trim()}" }
+    text.clone()
+}
+
+/// The file in this project that tells agents about it, and what it says. Some projects have both, one of them only
+/// pointing to the other.
+pub fn notes_of(project: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let text = wishes("$project/$name")
+        if !text.is_empty() && text != "@AGENTS.md" { return .Some((name.clone(), text)) }
+    }
+    .None
+}
