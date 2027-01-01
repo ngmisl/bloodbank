@@ -379,3 +379,29 @@ test "room is made in the conversation" {
     let _ = w.told(.Ready)
     assert !see(mut w, 100, 30).contains("◌")
 }
+
+test "a picture is fetched, and the message waits for it" {
+    let w = begun()
+    types(mut w, "look")
+    let _ = w.press(118, terminal.MOD_CTRL)
+    assert w.look == [([], "")]
+    // Enter comes before the picture does.
+    let _ = enter(mut w)
+    assert sent(mut w) == ""
+    let _ = w.seen(bloodbank.sight.Seen { text: "[Picture 3]" }, "")
+    assert sent(mut w).contains("look [Picture 3]")
+    let _ = w.told(.Ready)
+    // A terminal pastes nothing if there is no text, and the path of a file that was dropped.
+    w.look = []
+    let _ = w.paste("")
+    let _ = w.paste("/tmp/a.png")
+    let _ = w.paste("only words")
+    assert w.look == [([], ""), (["/tmp/a.png"], "/tmp/a.png")]
+    assert w.line.text == "only words"
+    // No picture: the path stays, and nothing is sent by itself.
+    w.line.empty()
+    let _ = w.seen(bloodbank.sight.Seen { why: "The clipboard holds no picture." }, "")
+    let _ = enter(mut w)
+    let _ = w.seen(bloodbank.sight.Seen { why: "/tmp/a.png does not exist" }, "/tmp/a.png")
+    assert w.line.text == "/tmp/a.png" && sent(mut w) == "" && see(mut w, 80, 20).contains("does not exist")
+}

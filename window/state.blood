@@ -11,7 +11,7 @@ pub enum Hit { Fold { card: u64 }, Models, Levels, Pick { at: u64 }, Close, Newe
 
 /// What the loop hands on.
 @derive(std.Show)
-pub enum Msg { Told { t: bloodbank.screen.Told }, Tick, Gone { code: u8, why: str }, Hit { what: Hit } }
+pub enum Msg { Told { t: bloodbank.screen.Told }, Seen { s: bloodbank.sight.Seen, text: str }, Tick, Gone { code: u8, why: str }, Hit { what: Hit } }
 
 @derive(Copy, Eq, std.Show)
 pub enum Do { Nothing, Draw, Leave }
@@ -35,6 +35,7 @@ pub fn commands() -> Vec<bloodbank.screen.Choice> {
         ("/init", "get to know this project, and write AGENTS.md")
         ("/settings", "all that can be set, and changing it")
         ("/net", "let commands and pages use the internet"), ("/copy", "copy the last answer"), ("/details", "open or close all details")
+        ("/paste", "put the picture from the clipboard into your message. Or: /paste FILE")
         ("/help", "all keys and commands"), ("/quit", "leave")
     ] { all.push(bloodbank.screen.Choice { name: name.clone(), about: about.clone() }) }
     all
@@ -98,7 +99,12 @@ pub struct Window {
     details: bool = false
     /// A word at the bottom that goes away again.
     pub hint: (str, u64)
+    /// How many pictures are still being read, and whether Enter was pressed meanwhile.
+    pub looking: u64 = 0
+    sends: bool = false
     // For the loop.
+    /// Pictures to fetch: their files, or none for the clipboard, and the text to put there if that does not work.
+    pub look: Vec<(Vec<str>, str)> = []
     pub out: Vec<bloodbank.screen.Wish> = []
     pub stop: bool = false
     pub copy: Option<str> = .None
@@ -425,8 +431,9 @@ pub fn Window.offered(w: Window) -> Vec<bloodbank.screen.Choice> {
 pub fn Window.send(mut w: Window, text: str) -> Do {
     let t = text.trim().clone()
     w.line.sent(t)
-    if !t.starts_with("/") || t.starts_with("//") || (t.contains("/") && t[1..t.len()].contains("/") && !t.starts_with("/model")) { w.wish(.Say { text: t }); w.follow = true; return .Draw }
     let at = t.find(" ") ?? t.len()
+    // A command is one word. `/etc/hosts` is a path, and belongs to a message.
+    if !t.starts_with("/") || t[1..std.num.max<u64>(at, 1)].contains("/") { w.wish(.Say { text: t }); w.follow = true; return .Draw }
     let name = t[0..at].lower()
     let rest = t[at..t.len()].trim().clone()
     match name {
@@ -446,6 +453,11 @@ pub fn Window.send(mut w: Window, text: str) -> Do {
         "/shake" => w.wish(.Shake)
         "/handover" => w.wish(.Handover { words: rest.clone() })
         "/net" => { w.net = true; w.wish(.Net) }
+        "/paste" => {
+            let files = bloodbank.sight.dropped(t[at..t.len()])
+            if files.len() == 0 && !rest.is_empty() { files.push(rest) }
+            w.fetch(files, "")
+        }
         "/copy" => w.copy_last()
         "/details" => w.all_details()
         "/help" | "/?" => w.menu = .Help
@@ -506,10 +518,25 @@ pub fn Window.hit(mut w: Window, h: Hit) -> Do {
 /// What is seen stays where it is when a card above the end changes its size.
 priv fn Window.stay(mut w: Window) { if w.follow && w.total > w.seen { w.top = w.total - w.seen; w.follow = false } }
 
+/// Fetches pictures into the line. What goes there if it does not work is `text`.
+priv fn Window.fetch(mut w: Window, files: [str], text: str) { w.looking += 1; w.look.push((files.to_vec(), text.clone())) }
+
+/// A picture is there, or none.
+pub fn Window.seen(mut w: Window, s: bloodbank.sight.Seen, text: str) -> Do {
+    w.looking -= std.num.min<u64>(w.looking, 1)
+    if !s.why.is_empty() { w.say(s.why); w.sends = false }
+    if !s.text.is_empty() { w.line.put_apart(bloodbank.screen.plain(s.text)) } else if !text.is_empty() { let _ = w.line.press(.Text { text: text.clone() }) }
+    if w.sends && w.looking == 0 { w.sends = false; let t = w.line.text.clone(); return w.send(t) }
+    .Draw
+}
+
 pub fn Window.paste(mut w: Window, text: str) -> Do {
     let t = bloodbank.screen.plain(text.replace("\r\n", "\n").replace("\r", "\n"))
     if w.menu is .Models | .Talks { w.list.words.push(t.replace("\n", " ")); w.list.at = 0; return .Draw }
     w.typed = w.now
+    // Terminals paste only text. If there is none, it was something else, such as a picture.
+    let files = bloodbank.sight.dropped(t)
+    if files.len() > 0 || t.is_empty() { w.fetch(files, t); return .Draw }
     let _ = w.line.press(.Text { text: t })
     .Draw
 }
@@ -556,6 +583,7 @@ pub fn Window.press(mut w: Window, code: u32, mods: u8) -> Do {
     if ctrl && letter == 't' { w.open_levels(); return .Draw }
     if ctrl && letter == 'o' { w.all_details(); return .Draw }
     if ctrl && letter == 'l' { return .Draw }
+    if (ctrl || alt) && letter == 'v' { w.fetch([], ""); return .Draw }
     if code == terminal.KEY_F1 { w.menu = .Help; return .Draw }
     let page = if w.seen > 3 { w.seen - 2 } else { 1 }
     if code == terminal.KEY_PAGE_UP { w.scroll(true, page); return .Draw }
@@ -598,6 +626,7 @@ pub fn Window.press(mut w: Window, code: u32, mods: u8) -> Do {
     if k is .Nothing { return .Nothing }
     if types || code == 127 || code == 8 { w.typed = w.now; w.command = 0 }
     let act = w.line.press(k)
+    if act is .Send && w.looking > 0 { w.sends = true; return .Draw }
     if act is .Send { let text = w.line.text.clone(); return w.send(text) }
     .Draw
 }

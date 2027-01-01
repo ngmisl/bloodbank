@@ -155,6 +155,16 @@ def t_think():
     t.say("/model stand/big"); t.wait("Now with"); t.ready(); t.say("hello please"); t.wait("Grüße"); t.ready(); assert last() == "high", last()
     t.type("\x04"); assert t.end() == 0
 
+def t_picture():
+    c = A.Case("picture", "chat"); f = c.dir + "/a shot.png"; open(f, "wb").write(A.png())
+    t = Terminal(c, "--plain", env=A.wayland(c, {"image/png": A.png(30, 20)})); t.ready()
+    t.type("hello \x16"); t.wait("hello [Picture 1]"); t.type("there\r"); t.wait("Grüße"); t.ready(); assert A.sizes(c) == [(30, 20)], A.sizes(c)
+    t.type("\x1b[200~%s\x1b[201~" % f.replace(" ", "\\ ")); t.wait("[Picture 2]"); t.type("\x01hello \r"); t.wait("Grüße"); t.ready(); assert A.sizes(c)[-1] == (60, 40), A.sizes(c)
+    t.say("/paste " + f); t.wait("› [Picture 3]"); t.type("\x01hello \r"); t.wait("Grüße"); t.ready(); assert len(A.sizes(c)) == 3, A.sizes(c)
+    t.say("/paste nowhere.png"); t.wait("does not exist"); t.ready()
+    t.type("\x04"); assert t.end() == 0
+    t = Terminal(c, "--plain", "--picture", f, "hello to you"); t.wait("Grüße"); t.ready(); assert A.sizes(c) == [(60, 40)], A.sizes(c); t.type("\x04"); assert t.end() == 0
+
 def t_trouble():
     c = A.Case("trouble", "chat", env={"STAND_KEY": "bad"}); t = Terminal(c, "--plain"); t.wait("BloodBank with"); t.ready()
     t.say("hello please"); t.wait("Incorrect API key"); t.ready(); t.type("\x04"); assert t.end() == 0

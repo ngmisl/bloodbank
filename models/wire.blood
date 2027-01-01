@@ -84,6 +84,25 @@ fn q(s: str) -> str { std.json.encode(s) }
 /// What the user said.
 pub fn said(w: Wire, text: str) -> str { "{\"role\":\"user\",\"content\":${q(text)}}" }
 
+/// A picture, ready to be sent: what it is called, its kind such as `image/png`, and itself in base64.
+pub struct Shown { words: str, kind: str, data: str }
+
+/// What the user said, with pictures. They come first, each after its name.
+pub fn said_with(w: Wire, text: str, pictures: [Shown]) -> str {
+    let all: Vec<str> = []
+    let words = if w == .Responses { "input_text" } else { "text" }
+    for p in pictures {
+        all.push("{\"type\":\"$words\",\"text\":${q(p.words)}}")
+        all.push(match w {
+            .Chat => "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${p.kind};base64,${p.data}\"}}"
+            .Responses => "{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:${p.kind};base64,${p.data}\"}"
+            .Messages => "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":${q(p.kind)},\"data\":\"${p.data}\"}}"
+        })
+    }
+    all.push("{\"type\":\"$words\",\"text\":${q(text)}}")
+    "{\"role\":\"user\",\"content\":[${std.text.join(all, ",")}]}"
+}
+
 /// What the tools answered, in the order of the calls. `bad` says that a tool failed.
 pub fn answered(w: Wire, results: [(str, str, bool)]) -> Vec<str> {
     let out: Vec<str> = []

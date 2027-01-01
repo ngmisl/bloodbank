@@ -45,13 +45,23 @@ priv fn draw(mut d: Drawn, l: Line, last: bool, colour: bool) needs { std.sys.St
     out(s)
 }
 
-/// Lets the user write one message.
-pub fn read_line(move old: Vec<str>, colour: bool) -> Said needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+/// Fetches a picture, and says so if that did not work.
+priv fn look(mut l: Line, mut d: Drawn, dir: str, paths: [str], else_: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let s = bloodbank.sight.look(dir, paths)
+    if s.why.is_empty() { l.put_apart(s.text); return }
+    if !s.text.is_empty() { l.put_apart(s.text) } else if !else_.is_empty() { let _ = l.press(.Text { text: else_.clone() }) }
+    out("\r${if d.row > 0 { "\u{1b}[${d.row}A" } else { "" }}\u{1b}[J${plain(s.why).replace("\n", " ")}\r\n")
+    d.row = 0
+}
+
+/// Lets the user write one message. `begun` stands there already, pictures are kept in `dir`.
+pub fn read_line(move old: Vec<str>, begun: str, dir: str, colour: bool) -> Said needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let fd: std.os.Fd = std.os.from_raw(0i32)
     let mode = try { std.sys.Tty.raw_mode(fd)? } catch { _ => { let _ = std.os.into_raw(move fd); return .Bye } }
     // Pasted text comes marked, so that its line ends do not send it.
     out("\u{1b}[?2004h")
     let l = Line.new(move old)
+    if !begun.is_empty() { l.set(begun) }
     let d = Drawn {}
     draw(mut d, l, false, colour)
     let b = std.bytes.Bytes.new()
@@ -69,6 +79,11 @@ pub fn read_line(move old: Vec<str>, colour: bool) -> Said needs { std.sys.Clock
         b.push_bytes(more.view_of())
         while key_of(b.view_of()) is .Some((k, took)) {
             b.consume(took)
+            if k is .Look { look(mut l, mut d, dir, [], ""); continue }
+            if k is .Pasted { text } {
+                let files = bloodbank.sight.dropped(text)
+                if files.len() > 0 || text.is_empty() { look(mut l, mut d, dir, files, text); continue }
+            }
             match l.press(k) {
                 .Go => ()
                 .Send => { said = .Text { text: l.text.trim().clone() }; done = true; break }

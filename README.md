@@ -78,6 +78,22 @@ can't steer the terminal. A question
 is not answered by a key you were just typing: for a moment, it waits. Terminals that can do little get the
 simple talk, line by line, and so do you with `bloodbank --plain`.
 
+## Screenshots
+
+Press Ctrl-V, and the picture from your clipboard goes into your message as `[Picture 1]`. Some terminals keep Ctrl-V for
+themselves: Alt-V and `/paste` do the same. Dropping the file of a picture into the terminal works too, and so does
+`/paste FILE`. From the command line:
+
+    bloodbank run --picture shot.png "why is this button cut off?"
+    some-program-that-makes-a-png | bloodbank run "what does this show?"
+
+The model sees the picture itself. Commands find it as `/out/picture-1.png`, so the agent can also cut or measure it. If a
+model takes no pictures, it gets the text that the built-in reader finds in them, and you are told so. Large pictures are
+made smaller, to 2000 pixels at most, and BMP, TIFF and GIF become PNG.
+
+Terminals hand over text only, so BloodBank asks the clipboard itself: with `wl-clipboard` on Wayland, `xclip` on X11, and
+PowerShell on Windows (WSL). `bloodbank doctor` says what is missing. Over SSH there is no clipboard, but files work.
+
 ## How hard it thinks
 
 <img src="pictures/think.png" width="720" alt="The menu: xhigh, high, medium, low and default">
@@ -255,15 +271,16 @@ Short output stays as it is. When something was left out, the agent is told, and
   Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers.
   None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little.
   This is a test, not a proof.
-- **Agent:** 104 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+- **Agent:** 111 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
   connections, permissions, search, pages, MCP, long conversations and cleaning them, settings, thinking levels, `init` and `install`.
-- **The screen:** 15 tests at a terminal: talking, questions, stopping, menus, settings, mouse, pasting, five sizes from 12 to
-  200 columns, text that tries to steer the terminal, and each side being killed. 10 more line by line, and 6 of the part
+- **The screen:** 17 tests at a terminal: talking, questions, stopping, menus, settings, mouse, pasting, pictures, five sizes from 12 to
+  200 columns, text that tries to steer the terminal, and each side being killed. 11 more line by line, and 7 of the part
   behind the screen. It was looked at in one terminal program only, xterm.js.
-- **`claude` and `codex`:** 29 tests with the real programs, against the stand-in service and with a made-up key.
+- **`claude` and `codex`:** 31 tests with the real programs, against the stand-in service and with a made-up key.
 - **ARM:** the sandbox, agent, terminal, `claude` and `codex` tests also ran on an ARM computer at GitHub, with
   nothing wrong.
 - **Token counts:** 12,663 texts with 4.2 million tokens, all counted the same as by OpenAI's own tiktoken.
+- **Pasting pictures:** with a real clipboard on X11. For Wayland and Windows only with stand-ins for their programs.
 - **Not tested:** a real plan or key, and so no real model has worked in it yet, nor written an `AGENTS.md` with `init` or the notes for a handover. The search services, whose formats
   were taken from published code. Whether it does better work than other agents.
 
@@ -279,7 +296,8 @@ Run them, after `sh build.sh`:
 
 ## Not yet
 
-macOS. Several agents at once. Words from `codex` as they are written: it hands over a message when it is complete. Pictures sent to the model as pictures: it gets their text.
+macOS. Several agents at once. Words from `codex` as they are written: it hands over a message when it is complete. Pictures that the agent opens by itself: it gets the text in them, only yours are
+shown to the model as they are.
 
 ## Licence
 

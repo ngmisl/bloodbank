@@ -18,6 +18,8 @@ pub struct Program {
     off: Vec<str> = []
     /// How many tokens `codex` lets a conversation have before it sums it up. 0: as it likes.
     most: u64 = 0
+    /// Where the pictures of this project are kept.
+    out: str = ""
     /// What `claude` was told about it comes from here, not from the user's own environment.
     told: bool = false
 }
@@ -62,7 +64,7 @@ fn codex_window(list: str, model: str) -> u64 {
 pub const CODEX_PARTS: [str; 12] = ["shell_tool", "unified_exec", "view_image", "image_generation", "goals", "apps", "plugins", "tool_suggest", "sleep_tool", "browser_use", "computer_use", "skill_mcp_dependency_install"]
 
 /// The arguments for one turn. The prompt goes in over stdin.
-pub fn arguments(p: Program, h: Head, session: str, dir: str) -> Vec<str> {
+pub fn arguments(p: Program, h: Head, session: str, dir: str, pictures: [bloodbank.sight.Picture]) -> Vec<str> {
     let at = h.model.find("/") ?? h.model.len()
     let model = h.model[std.num.min<u64>(at + 1, h.model.len())..h.model.len()].clone()
     if p.name == "claude" {
@@ -71,6 +73,7 @@ pub fn arguments(p: Program, h: Head, session: str, dir: str) -> Vec<str> {
         if !model.is_empty() { a.push("--model"); a.push(model) }
         if !h.effort.is_empty() { a.push("--effort"); a.push(h.effort.clone()) }
         if !session.is_empty() { a.push("--resume"); a.push(session.clone()) }
+        if pictures.len() > 0 { a.push("--input-format"); a.push("stream-json") }
         return a
     }
     let names: Vec<str> = []
@@ -85,8 +88,19 @@ pub fn arguments(p: Program, h: Head, session: str, dir: str) -> Vec<str> {
     if !h.effort.is_empty() { a.push("--effort"); a.push(h.effort.clone()) }
     // A conversation that goes on keeps this by itself.
     if session.is_empty() { a.push("--no-subagents") } else { a.push("resume"); a.push(session.clone()) }
+    // With `=`, or it would take the dash for another picture.
+    for x in pictures { a.push("--image=${x.file}") }
     a.push("-")
     a
+}
+
+/// What goes in over stdin: the words, and for `claude` the pictures too.
+fn prompt_of(p: Program, words: str, pictures: [bloodbank.sight.Picture]) -> str needs { std.sys.Fs } {
+    if pictures.len() == 0 { return words.clone() }
+    if p.name == "claude" { return "{\"type\":\"user\",\"message\":${bloodbank.models.said_with(.Messages, words, shown(pictures))}}\n" }
+    let names: Vec<str> = []
+    for x in pictures { names.push("[Picture ${x.n}], also the file ${x.seen()}, ${x.w} x ${x.h}") }
+    "$words\n\n(The pictures that come with this, in this order: ${std.text.join(names, "; ")})"
 }
 
 /// How hard the model of a plan can think, as its program tells.
@@ -234,11 +248,13 @@ priv fn clear(dir: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tre
 
 priv fn listen(mut t: Talk, p: Program, dir: str, text: str, mut h: Heard, mut show: bloodbank.screen.Screen)
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.models.Trouble } {
-    let cmd = std.sys.Command { program: p.path.clone(), args: arguments(p, t.head, t.session, dir), cwd: t.head.project.clone(), env: .Some(p.env.clone()), stdout: .Capture, stderr: .Capture, timeout_ns: 0 }
+    let pictures = bloodbank.sight.named(p.out, text)
+    while pictures.len() > 20 { let _ = try pictures.remove(0) }
+    let cmd = std.sys.Command { program: p.path.clone(), args: arguments(p, t.head, t.session, dir, pictures), cwd: t.head.project.clone(), env: .Some(p.env.clone()), stdout: .Capture, stderr: .Capture, timeout_ns: 0 }
     let c = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })? } catch {
         std.sys.IoError { kind, .. } => fail bloodbank.models.Trouble { why: "${p.name} did not start: $kind" }
     }
-    try { std.sys.IoChild.write_all(mut c, std.bytes.of_str(text))? } catch { _ => () }
+    try { std.sys.IoChild.write_all(mut c, std.bytes.of_str(prompt_of(p, text, pictures)))? } catch { _ => () }
     std.sys.IoChild.close_stdin(mut c)
     let r = bloodbank.models.Reader.new()
     let quiet: u64 = 0

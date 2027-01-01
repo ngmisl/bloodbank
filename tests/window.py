@@ -314,6 +314,41 @@ def t_paste():
     p.type("\r"); p.wait("Grüße"); p.ready(); assert c.service.seen[-1][1]["messages"][-1]["content"] == "hello one\ntwo\nthree", c.service.seen[-1][1]["messages"][-1]
     p.type("hello\x1b\rmore"); p.wait("› hello", "  more"); p.type(CTRL_C); p.ready(); p.type(CTRL_D); assert p.end() == 0
 
+def t_picture():
+    """A screenshot from a real clipboard, and files that are dropped here."""
+    x = A.Clipboard()
+    if not x.p: print("left out: picture (no Xvfb or xclip here)"); return
+    try:
+        c = A.Case("wpicture", "chat"); p = Person(c, env=x.env); p.ready()
+        x.copy(A.png(), "image/png"); p.type("hello \x16"); p.wait("› hello [Picture 1]"); p.type("there\r"); p.wait("Grüße"); p.ready()
+        assert A.sizes(c) == [(60, 40)], A.sizes(c)
+        # Enter right after it, and many terminals send an empty paste if there is no text.
+        x.copy(A.png(50, 30), "image/png"); p.type("hello \x1b[200~\x1b[201~\r"); p.wait("[Picture 2]", "Grüße", "tokens in"); p.ready()
+        end = time.time() + 10
+        while len(c.service.seen) < 2 and time.time() < end: p.read(0.05)
+        p.ready(); assert A.sizes(c) == [(60, 40), (50, 30)], A.sizes(c)
+        f = c.dir + "/my shot.png"; open(f, "wb").write(A.png(20, 10))
+        p.type("\x1b[200~'%s'\x1b[201~" % f); p.wait("› [Picture 3]"); p.type("\x7f\x7f"); p.ready()
+        p.say("/paste " + f); p.wait("› [Picture 4]"); p.type("\x7f\x7f"); p.ready()
+        # A file that is not there stays what it was: text. Text in the clipboard is pasted as text.
+        p.type("\x1b[200~/nowhere/a.png\x1b[201~"); p.wait("does not exist", "› /nowhere/a.png"); p.type(CTRL_C); p.ready()
+        x.copy("hello Grüße".encode()); p.type("\x16"); p.wait("› hello Grüße"); p.type(CTRL_C); p.ready()
+        x.copy(("file://%s\r\n" % f.replace(" ", "%20")).encode(), "text/uri-list"); p.type("\x1bv"); p.wait("› [Picture 5]"); p.type(CTRL_C); p.ready()
+        x.copy(b"no picture at all", "image/png"); p.type("\x16"); p.wait("can't read this kind of picture"); p.ready()
+        p.type(CTRL_D); assert p.end() == 0; p.tidy()
+    finally: x.end()
+
+def t_picture_none():
+    c = A.Case("wpicturenone", "chat"); p = Person(c); p.ready()
+    p.type("\x16"); p.wait("There is no clipboard here", "/paste FILE"); p.ready()
+    p.type(CTRL_D); assert p.end() == 0
+    # Another kind of desktop, and a picture that the services do not take as it is.
+    import struct
+    bmp = b"BM" + struct.pack("<IHHI", 54 + 8 * 4, 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, 2, 4, 1, 24, 0, 32, 0, 0, 0, 0) + bytes(32)
+    p = Person(c, env=A.wayland(c, {"text/html": b"<img>", "image/bmp": bmp})); p.ready()
+    p.type("hello \x16"); p.wait("› hello [Picture 1]"); p.type("\r"); p.wait("Grüße"); p.ready(); assert A.sizes(c) == [(2, 4)], A.sizes(c)
+    p.type(CTRL_D); assert p.end() == 0
+
 def t_mouse():
     c = A.Case("wmouse", "chat"); p = Person(c); p.ready(); p.say("tools please"); p.wait("GOT", "tokens in"); p.ready()
     def click(text):

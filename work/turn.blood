@@ -2,12 +2,12 @@ namespace bloodbank.work
 
 /// Another conversation that knows what matters of this one. The past of a conversation is never changed, because
 /// the services keep it ready at a tenth of the price, and newer models refuse a changed one.
-pub fn Talk.fresh_start(mut t: Talk, w: bloodbank.models.Wire, note: str, stamp: str) needs { std.sys.Fs } fails { Lost } {
+pub fn Talk.fresh_start(mut t: Talk, k: Kit, w: bloodbank.models.Wire, note: str, stamp: str) needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Lost } {
     let h = t.head.clone()
     h.mark = stamp.clone()
     h.title = t.title()
     let next = Talk.new(std.path.parent(t.file) ?? ".", move h)?
-    next.take_over(w, "$note\n\nGo on with it now.")?
+    next.take_over(k, w, "$note\n\nGo on with it now.")?
     t.moved_to(move next)?
 }
 
@@ -23,9 +23,13 @@ pub fn Talk.moved_to(mut t: Talk, move next: Talk) needs { std.sys.Fs } fails { 
 }
 
 /// Starts a new conversation with what another agent wrote down.
-pub fn Talk.take_over(mut t: Talk, w: bloodbank.models.Wire, note: str) needs { std.sys.Fs } fails { Lost } {
-    t.add(Line { who: "handover", text: note.clone(), items: [bloodbank.models.said(w, "You take over this work from another agent. Its notes:\n\n$note")] })?
+pub fn Talk.take_over(mut t: Talk, k: Kit, w: bloodbank.models.Wire, note: str) needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Lost } {
+    // The last pictures go along. All of them could be more than the notes save.
+    let (item, _) = message(k, w, t.head.blind, taken(note), 4)
+    t.add(Line { who: "handover", text: note.clone(), items: [item] })?
 }
+
+fn taken(note: str) -> str { "You take over this work from another agent. Its notes:\n\n$note" }
 
 pub struct Engine {
     provider: bloodbank.models.Provider
@@ -59,8 +63,10 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     let w = e.provider.wire
     let file = "${t.file}.ask"
     defer quiet_remove(file)
-    t.add(Line { who: "user", text: text.clone(), items: [bloodbank.models.said(w, meant(text))] })?
-    t.fresh += bloodbank.tokens.count(k.host.table, meant(text)) + 10
+    let (item, size) = message(k, w, t.head.blind, meant(text), std.u64.MAX)
+    if t.head.blind && bloodbank.sight.named(k.host.out, meant(text)).len() > 0 { show.note("This model takes no pictures. It gets the text in them.") }
+    t.add(Line { who: "user", text: text.clone(), items: [item] })?
+    t.fresh += size
     // The same call with the same answer, again and again, is a model that is stuck.
     let last = ""
     let same: u64 = 0
@@ -81,11 +87,16 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
                         continue
                     }
                 }
+                if !stopped && !t.head.blind && no_pictures(code, why) && t.has_pictures() {
+                    show.note("The model did not take the picture: $why. It gets the text in it instead.")
+                    t.blinded(mut e, k)?
+                    continue
+                }
                 if !stopped && (code == 400 || code == 413) && too_long(why) && short == 0 && t.lines.len() > 2 {
                     short += 1
                     show.note("The conversation got too long for this model. Going on with notes on it.")
                     let tale = tale(t, k.host.table, t.head.window / 4)
-                    t.fresh_start(w, tale, new_mark())?
+                    t.fresh_start(k, w, tale, new_mark())?
                     t.fresh = bloodbank.tokens.count(k.host.table, tale) + frame_size(t.head, k.host.table)
                     e.frame.mark = t.head.mark.clone()
                     continue

@@ -23,29 +23,34 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.os.Libc,
     let waker = wake.waker()
     let inbox = std.sync.Channel.new<Msg>(4096)
     let orders = std.sync.Channel.new<Order>(256)
+    let looks = std.sync.Channel.new<(Vec<str>, str)>(64)
     let w = Window.new()
     w.first = first.trim().clone()
     w.now = std.sys.Clock.now()
     let status: i32 = 0
     scope {
         let agent = fork { behind(command, inbox, orders, waker) }
+        let eyes = fork { looking(me, inbox, looks, waker) }
         status = tui.run(mut rt, mut w, config, wake, inbox,
             { mut w, mut v => w.now = std.sys.Clock.now(); draw(mut w, mut v) }
             { mut w, move m =>
                 w.now = std.sys.Clock.now()
-                let d = match m { .Told { t } => w.told(t), .Tick => w.tick(), .Gone { code, why } => w.gone(code, why), .Hit { what } => w.hit(what) }
-                done(mut w, orders, d)
+                let d = match m { .Told { t } => w.told(t), .Seen { s, text } => w.seen(s, text), .Tick => w.tick(), .Gone { code, why } => w.gone(code, why), .Hit { what } => w.hit(what) }
+                done(mut w, orders, looks, d)
             }
             { mut w, e, bytes =>
                 w.now = std.sys.Clock.now()
                 let d = event(mut w, e, bytes)
-                done(mut w, orders, d)
+                done(mut w, orders, looks, d)
             })
         let _ = std.sync.Channel.send(orders, Order.End)
+        std.sync.Channel.close(looks)
         std.sync.Channel.close(inbox)
         let _ = std.tasks.Task.join(move agent)
+        let _ = std.tasks.Task.join(move eyes)
     }
     std.sync.Channel.release(orders)
+    std.sync.Channel.release(looks)
     std.sync.Channel.release(inbox)
     terminal.WakeChannel.close(move wake)
     if status != 0 && w.left.is_empty() { w.left = "the terminal could not show the full screen. Try: bloodbank --plain"; w.code = 2 }
@@ -53,9 +58,11 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.os.Libc,
 }
 
 /// Sends what the user wants, and says whether to draw again.
-priv fn done(mut w: Window, orders: std.sync.Channel<Order>, d: Do) -> tui.Action needs { std.sys.Stdio } {
+priv fn done(mut w: Window, orders: std.sync.Channel<Order>, looks: std.sync.Channel<(Vec<str>, str)>, d: Do) -> tui.Action needs { std.sys.Stdio } {
     for x in w.out { let _ = std.sync.Channel.try_send(orders, Order.Say { line: std.json.encode(x) }) }
     w.out = []
+    for (files, text) in w.look { let _ = std.sync.Channel.try_send(looks, (files.clone(), text.clone())) }
+    w.look = []
     if w.stop { w.stop = false; let _ = std.sync.Channel.try_send(orders, Order.Stop) }
     if w.copy is .Some(t) {
         let b = std.bytes.Bytes.new()
@@ -78,6 +85,21 @@ priv fn event(mut w: Window, e: terminal.Event, bytes: [u8]) -> Do {
             .Draw
         }
         _ => .Nothing
+    }
+}
+
+/// Fetches pictures, one after the other. Another process does it, because a clipboard may take its time.
+priv fn looking(me: str, inbox: std.sync.Channel<Msg>, looks: std.sync.Channel<(Vec<str>, str)>, waker: terminal.Waker) -> u8 needs { std.sys.Process, terminal.TermWakeSys } {
+    loop {
+        let (files, text) = try { std.sync.Channel.recv(looks)? } catch { _ => return 0 }
+        let args: Vec<str> = ["picture"]
+        for f in files { args.push(f.clone()) }
+        let s = try {
+            let o = std.sys.run_bytes(std.sys.Command { program: me.clone(), args, cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 30000000000 }, 1000000)?
+            std.json.decode<bloodbank.sight.Seen>(std.text.from_utf8_lossy(o.stdout))?
+        } catch { _ => bloodbank.sight.Seen { why: "The picture could not be read" } }
+        let _ = std.sync.Channel.send(inbox, Msg.Seen { s, text })
+        let _ = waker.wake()
     }
 }
 

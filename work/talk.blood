@@ -17,6 +17,8 @@ pub struct Head {
     mark: str
     /// How it began, in the user's words. For a conversation that goes on from a handover.
     title: str = ""
+    /// The model takes no pictures. It gets the text in them.
+    blind: bool = false
 }
 
 /// Something that was said. `items` is what the service gets of it, word for word.

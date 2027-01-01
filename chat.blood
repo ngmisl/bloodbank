@@ -10,11 +10,12 @@ priv const IN_CHAT: str = """
     /handover [..]  go on from a summary with the open todos. Words after it go into the summary
     /init           let the agent get to know this project. It writes what matters into AGENTS.md
     /set [NAME VALUE]  everything that can be set, and changing it
+    /paste [FILE]   put the picture from the clipboard into your message, or the one in a file
     /net            commands and pages may use the internet from now on, until you leave
     /quit           leave. Ctrl-D does the same
 
     Enter sends. Alt-Enter, Ctrl-J or a backslash before Enter makes a new line. Up and down bring back
-    what you said before. Ctrl-C stops the agent.
+    what you said before. Ctrl-V pastes a picture, and so does dropping its file here. Ctrl-C stops the agent.
     """
 
 /// Why the conversation ended.
@@ -45,7 +46,10 @@ priv fn window_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, st
     let me = try { std.sys.Process.self_path()? } catch { _ => { tell("this program does not find itself. Try: bloodbank --plain"); return 2 } }
     let project = try { std.sys.Fs.resolve(".")? } catch { _ => { tell("this folder is gone"); return 2 } }
     let look = try { bloodbank.settings.load(config_dir())?.look } catch { bloodbank.settings.Wrong { why } => { tell(why); return 2 } }
-    let e = bloodbank.window.run(me, args, project, std.text.join((options(args) ?? Options {}).words, " "), look)
+    let o = options(args) ?? Options {}
+    let first = std.text.join(o.words, " ")
+    match shown_first(o) { .Ok(marks) => if marks.len() > 0 { first = "${if first.is_empty() { "What does this show?" } else { first.clone() }} ${std.text.join(marks, " ")}" }, .Err(why) => { tell(why); return 2 } }
+    let e = bloodbank.window.run(me, args, project, first, look)
     if !e.why.is_empty() { tell(e.why) }
     if e.talked { let _ = try std.sys.Stdio.write_out("To go on with this conversation: bloodbank -c\n") }
     e.code
@@ -100,11 +104,15 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
     show.note(if o.again { "Going on where you stopped. /help shows what else there is." } else { "/help shows what else there is." })
     let empty: u64 = 0
     let next = std.text.join(o.words, " ")
+    match shown_first(o) { .Ok(marks) => if marks.len() > 0 { next = "${if next.is_empty() { "What does this show?" } else { next.clone() }} ${std.text.join(marks, " ")}" }, .Err(why) => { tell(why); return .Failed } }
+    let begun = ""
     loop {
         let text = next.clone()
         if text.is_empty() {
             let _ = try std.sys.Stdio.write_out("\n")
-            match bloodbank.screen.read_line(past.clone(), show.colour) {
+            let b = begun
+            begun = ""
+            match bloodbank.screen.read_line(past.clone(), b, k.host.out, show.colour) {
                 .Text { text: x } => text = x
                 .Stop => { empty += 1; if empty > 1 { return .Left }; show.note("Ctrl-C again leaves."); continue }
                 .Bye => return .Left
@@ -120,6 +128,15 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
                 "/help" => { show.note(IN_CHAT.trim()); continue }
                 "/quit" | "/exit" => return .Left
                 "/net" => { o.net = true; g.rules = rules_of(o, s); show.note("Commands and pages may use the internet now."); continue }
+                "/paste" => {
+                    let file = text[6..text.len()].trim().clone()
+                    let files = bloodbank.sight.dropped(file)
+                    if files.len() == 0 && !file.is_empty() { files.push(file) }
+                    let seen = bloodbank.sight.look(k.host.out, files)
+                    if !seen.why.is_empty() { show.note(seen.why) }
+                    if !seen.text.is_empty() { begun = "${seen.text} " }
+                    continue
+                }
                 "/set" | "/settings" => {
                     try { show.note(set_words(mut s, words[1..words.len()])?) } catch { bloodbank.settings.Wrong { why } => show.note(why), std.sys.IoError { kind, path } => show.note("$path: $kind") }
                     if words.len() == 1 { show.note("Change one with: /set NAME VALUE") }

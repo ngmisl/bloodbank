@@ -4,8 +4,11 @@ namespace bloodbank.screen
 
 @derive(Eq, std.Show)
 pub enum Key {
-    /// Typed, or pasted in one piece.
     Text { text: str }
+    /// Pasted in one piece. Empty if what was pasted is no text.
+    Pasted { text: str }
+    /// Fetch the picture from the clipboard.
+    Look
     Enter
     NewLine
     Back
@@ -51,6 +54,7 @@ pub fn key_of(b: [u8]) -> Option<(Key, u64)> {
         12 => .Clear
         21 => .CutStart
         23 => .CutWord
+        22 => .Look
         9 => .Text { text: "\t" }
         _ => .Nothing
     }
@@ -79,6 +83,7 @@ priv fn escape(b: [u8]) -> Option<(Key, u64)> {
     if c == 98 { return .Some((.WordLeft, 2)) }
     if c == 102 { return .Some((.WordRight, 2)) }
     if c == 127 { return .Some((.CutWord, 2)) }
+    if c == 118 { return .Some((.Look, 2)) }
     if c == 79 { return if b.len() < 3 { .None } else { .Some((arrow(b[2], false), 3)) } }
     if c != 91 { return .Some((.Nothing, 2)) }
     // ESC [ numbers letter
@@ -91,7 +96,7 @@ priv fn escape(b: [u8]) -> Option<(Key, u64)> {
             let ends = std.bytes.of_str(PASTE_ENDS)
             let .Some(m) = place_of(b, ends, n + 1) else { return .None }
             let text = plain(std.text.from_utf8_lossy(b[n + 1..m]).replace("\r\n", "\n").replace("\r", "\n"))
-            return .Some((.Text { text }, m + ends.len()))
+            return .Some((.Pasted { text }, m + ends.len()))
         }
         let k: Key = match words { "1" | "7" => .Home, "4" | "8" => .End, "3" => .Delete, _ => .Nothing }
         return .Some((move k, n + 1))
@@ -178,17 +183,28 @@ priv fn Line.move_row(mut l: Line, up: bool) -> bool {
     true
 }
 
+/// Puts words for themselves at the cursor, with a space on both sides.
+pub fn Line.put_apart(mut l: Line, words: str) {
+    let before = l.text[0..l.at]
+    let gap = if before.is_empty() || before.ends_with(" ") || before.ends_with("\n") { "" } else { " " }
+    l.put("$gap$words${if l.text[l.at..l.text.len()].starts_with(" ") { "" } else { " " }}")
+}
+
 /// What a key does to the text.
 pub fn Line.press(mut l: Line, k: Key) -> Act {
     match k {
-        .Text { text } => l.put(text)
+        .Text { text } | .Pasted { text } => l.put(text)
         .Enter => {
             // A backslash before it: the user wants another line, as in a shell.
             if l.at > 0 && l.text[0..l.at].ends_with("\\") { l.cut(l.at - 1, l.at); l.put("\n"); return .Go }
             return if l.text.trim().is_empty() { .Go } else { .Send }
         }
         .NewLine => l.put("\n")
-        .Back => if l.at > 0 { l.cut(std.text.prev_grapheme(l.text, l.at), l.at) }
+        .Back => if l.at > 0 {
+            // A picture goes away as a whole.
+            let n = bloodbank.sight.mark_at_end(l.text[0..l.at])
+            l.cut(if n > 0 { l.at - n } else { std.text.prev_grapheme(l.text, l.at) }, l.at)
+        }
         .Delete => if l.at < l.text.len() { l.cut(l.at, std.text.next_grapheme(l.text, l.at)) }
         .Left => if l.at > 0 { l.at = std.text.prev_grapheme(l.text, l.at) }
         .Right => if l.at < l.text.len() { l.at = std.text.next_grapheme(l.text, l.at) }
@@ -210,7 +226,7 @@ pub fn Line.press(mut l: Line, k: Key) -> Act {
         .Clear => return .Clear
         .Stop => return .Stop
         .Bye => if l.text.is_empty() { return .Bye } else if l.at < l.text.len() { l.cut(l.at, std.text.next_grapheme(l.text, l.at)) }
-        .Nothing => ()
+        .Look | .Nothing => ()
     }
     .Go
 }

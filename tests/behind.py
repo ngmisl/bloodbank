@@ -60,6 +60,19 @@ def t_talk():
     b.say("Resume", file=all[0]["name"]); got = b.until("Ready"); assert of(got, "Open")[0]["on"] and len(of(got, "Past")) == 4, got
     assert b.end() == 0
 
+def t_picture():
+    """A picture stays in the conversation, comes back with it, and goes along when another agent takes over."""
+    c = A.Case("bpicture", "chat"); f = c.dir + "/shot.png"; open(f, "wb").write(A.png())
+    r = subprocess.run([A.bank, "picture", f, c.dir + "/none.png"], cwd=c.project, env=c.env, capture_output=True, text=True, timeout=20)
+    s = json.loads(r.stdout); assert s["text"] == "[Picture 1]" and "none.png does not exist" in s["why"], s
+    b = Behind(c); b.until("Ready"); b.say("Say", text="hello [Picture 1] and [Picture 9]"); b.until("Ready"); assert A.sizes(c) == [(60, 40)], A.sizes(c)
+    assert b.end() == 0
+    b = Behind(c, "-c"); got = b.until("Ready"); assert of(got, "Before")[0]["texts"] == ["hello [Picture 1] and [Picture 9]"], got
+    b.say("Say", text="hello again"); b.until("Ready"); assert A.sizes(c) == [(60, 40)], A.sizes(c)
+    b.say("Handover"); got = b.until("Ready"); assert of(got, "Cleaned"), got
+    b.say("Say", text="hello"); b.until("Ready"); assert "You take over" in json.dumps(c.service.seen[-1][1]), c.service.seen[-1][1]
+    assert b.end() == 0
+
 def t_think():
     c = A.Case("bthink", "chat"); b = Behind(c); b.until("Ready")
     b.say("Levels"); l = of(b.until("Ready"), "Levels")[0]

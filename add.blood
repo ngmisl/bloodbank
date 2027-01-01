@@ -92,6 +92,7 @@ priv fn doctor_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process,
     let tools = bank()
     out.push(if tools.is_empty() { "- its own tools: this build carries none. Build it with: sh build.sh" } else { "✓ its own tools: ${std.text.join((std.sys.Fs.list("$tools/bin") ?? []).map({ e => e.name.clone() }), ", ")}" })
     out.push(if program("bb").is_empty() { "- Clojure scripts: not yet. Add them with: bloodbank add clojure" } else { "✓ Clojure scripts, with ${program("bb")}" })
+    out.push(match bloodbank.sight.clipboard_tool() { .Ok(x) => "✓ pasting pictures, with $x", .Err(why) => "- pasting pictures: $why" })
     try {
         let s = bloodbank.settings.load(config_dir())?
         let all = available(s)

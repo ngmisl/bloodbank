@@ -94,6 +94,7 @@ SCRIPTS = {
     "helper": [{"calls": [("helper__say_it", j({"what": "hello"})), ("helper__fail", "{}")]}, echo],
     "clojure": [{"calls": [("clojure", j({"script": "(println (reduce + (range 10)))"})), ("clojure", j({"script": "(sh \"touch never\") (println (slurp \".env\"))"}))]}, echo],
     "wishes": [{"calls": [("shell", j({"command": "cat $SHELF/note $DESK/note .env $TEA; echo \"$BB_NAME, $BB_OTHER\"; touch $SHELF/new 2>/dev/null || echo shelf stays; touch $DESK/new && echo desk written"}))]}, echo],
+    "peek": [{"calls": [("shell", j({"command": "file -b --mime-type /out/picture-*; wc -c < /out/picture-1.png"}))]}, echo],
     "papers": [{"calls": [("read", j({"path": "paper.pdf"})), ("read", j({"path": "receipt.png"}))]}, echo],
     "search": [{"calls": [("search", j({"query": "blood & bank"}))]}, echo],
 }
@@ -103,6 +104,44 @@ def here(x, url):
     if type(x) is str: return x.replace("URL/", url + "/")
     if type(x) in (list, tuple): return type(x)(here(y, url) for y in x)
     return {k: here(v, url) for k, v in x.items()} if type(x) is dict else x
+
+
+def png(w=60, h=40, shade=200):
+    """A plain picture, made here so that no file has to be kept for it."""
+    import struct, zlib
+    def part(k, d): return struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(b"".join(b"\0" + bytes([x % 251, y % 251, shade][i] for x in range(w) for i in range(3)) for y in range(h)))) + part(b"IEND", b"")
+
+
+def sizes(c, n=-1):
+    """How large the pictures were that the service got with a request."""
+    import struct
+    return [struct.unpack(">II", p[16:24]) if p[:4] == b"\x89PNG" else ("other", len(p)) for p in c.service.pictures(c.service.seen[n][1])]
+
+
+class Clipboard:
+    """A screen that nobody sees, with a clipboard of its own, and a program that puts things into it. Nothing if this
+    computer lacks the programs for it."""
+    def __init__(self):
+        self.p = None
+        if not (shutil.which("Xvfb") and shutil.which("xclip")): return
+        r, w = os.pipe()
+        self.p = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "64x64x24", "-nolisten", "tcp", "-noreset"], pass_fds=[w], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); os.close(w)
+        self.env = {"DISPLAY": ":" + os.read(r, 20).decode().strip()}; os.close(r)
+    def copy(self, data, kind=None):
+        """Another program copies this. `xclip` stays and hands it out."""
+        subprocess.run(["xclip", "-selection", "clipboard", "-i"] + (["-t", kind] if kind else []), input=data, env={**os.environ, **self.env}, stdout=subprocess.DEVNULL, check=True, timeout=10)
+    def end(self):
+        if self.p: self.p.terminate(); self.p.wait(5)
+
+
+def wayland(case, kinds):
+    """A stand-in for `wl-paste`: these kinds are in the clipboard, each with its bytes."""
+    b = case.dir + "/wl"; os.makedirs(b)
+    for i, (k, v) in enumerate(kinds.items()): open("%s/%d" % (b, i), "wb").write(v)
+    open(b + "/wl-paste", "w").write("#!/bin/sh\ncase \"$*\" in\n--list-types) printf '%s\\n' " + " ".join("'%s'" % k for k in kinds) + ";;\n" + "".join("'--no-newline --type %s') cat %s/%d;;\n" % (k, b, i) for i, k in enumerate(kinds)) + "*) exit 1;;\nesac\n")
+    os.chmod(b + "/wl-paste", 0o755)
+    return {"WAYLAND_DISPLAY": "wayland-9", "PATH": b + ":" + case.env["PATH"]}
 
 
 results = []
@@ -189,6 +228,52 @@ def t_net(w): return simple("net", w, has=["the user did not allow this"])
 def t_net_yes(w):
     c = Case("netyes", w)
     return c, c.run("run", "--net", "net please").expect(has=["out"], hasnt=["did not allow"])
+def t_picture(w):
+    """A picture goes along as one, in every interface, and commands can read its file."""
+    c = Case("picture", w)
+    open(c.project + "/../shot one.png", "wb").write(png())
+    bad = c.run("run", "--picture", c.dir + "/shot one.png", "peek at it").expect(has=["image/png", str(len(png()))])
+    if sizes(c) != [(60, 40)]: bad.append("the service got %s" % sizes(c))
+    said = j(c.service.seen[-1][1], ensure_ascii=False)
+    if "peek at it [Picture 1]" not in said or "the file /out/picture-1.png, 60 x 40" not in said: bad.append("the words around it")
+    # It stays in the conversation, and another one gets the next number. Too large ones get smaller.
+    open(c.dir + "/wide.png", "wb").write(png(2400, 30))
+    bad += c.run("run", "-c", "--picture", c.dir + "/wide.png", "hello again").expect(has=["Grüße"])
+    if sizes(c) != [(60, 40), (2000, 25)]: bad.append("then the service got %s" % sizes(c))
+    # Over a pipe.
+    r = subprocess.run([bank, "run", "hello from a pipe"], cwd=c.project, env=c.env, input=png(20, 20), capture_output=True, timeout=25)
+    if r.returncode or sizes(c) != [(20, 20)] or "[Picture 3]" not in j(c.service.seen[-1][1]): bad.append("the pipe: %r %s" % (r.stderr[-300:], sizes(c)))
+    open(c.dir + "/none.png", "w").write("no picture")
+    bad += c.run("run", "--picture", c.dir + "/none.png", "hello").expect(code=2, err=["can't read this kind of picture"])
+    bad += c.run("run", "--picture", c.dir + "/away.png", "hello").expect(code=2, err=["does not exist"])
+    return c, bad
+def t_picture_windows(w):
+    """A Linux inside Windows asks PowerShell. This one is a stand-in that checks what it is asked."""
+    if w != "chat": return None
+    import base64
+    c = Case("windows", w); b = c.dir + "/ps"; os.makedirs(b)
+    open(b + "/powershell.exe", "w").write("#!/bin/sh\ncase \"$5\" in *'$i=[System.Windows.Forms.Clipboard]::GetImage()'*) printf '%%s\\r\\n' '%s';; *) exit 1;; esac\n" % base64.b64encode(png(33, 11)).decode()); os.chmod(b + "/powershell.exe", 0o755)
+    bad = c.run("picture", env={"WSL_DISTRO_NAME": "Ubuntu", "PATH": b + ":" + c.env["PATH"]}).expect(has=['"text":"[Picture 1]"'])
+    bad += c.run("run", "hello [Picture 1]").expect(has=["Grüße"])
+    if sizes(c) != [(33, 11)]: bad.append("the service got %s" % sizes(c))
+    return c, bad
+def t_picture_blind(w):
+    """A model that takes no pictures gets the text in them, whether its service says so or refuses."""
+    c = Case("blind", w, {"model": "stand/small"})
+    c.set(window=200000) if w == "responses" else None
+    open(c.dir + "/shot.png", "wb").write(png())
+    bad = []
+    if w != "responses":
+        bad += c.run("run", "--picture", c.dir + "/shot.png", "hello there").expect(has=["Grüße"], err=["takes no pictures"])
+        if c.service.pictures(c.service.seen[-1][1]): bad.append("it got the picture")
+        if "You can't see pictures" not in j(c.service.seen[-1][1]): bad.append("it was not told")
+    c.service.shakes = 1
+    bad += c.run("run", "-m", "stand/mute", "--picture", c.dir + "/shot.png", "hello you").expect(has=["Grüße"], err=["did not take the picture", "text in it instead"])
+    if c.service.pictures(c.service.seen[-1][1]): bad.append("it got the picture again")
+    n = len(c.service.seen)
+    bad += c.run("run", "-c", "--picture", c.dir + "/shot.png", "hello once more").expect(has=["Grüße"], err=["takes no pictures"])
+    if len(c.service.seen) != n + 1: bad.append("it was asked twice")
+    return c, bad
 def t_secret(w): return simple("secret", w, hasnt=["topsecret", "STAND_KEY"])
 def t_set(w):
     c = Case("set", w)

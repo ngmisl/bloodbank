@@ -18,10 +18,23 @@ test "keys" {
     assert all("hi\r") == [Key.Text { text: "hi" }, .Enter]
     assert all("\u{1b}[A\u{1b}OB\u{1b}[1;5C\u{1b}[3~\u{1b}\r\u{1b}[H") == [Key.Up, .Down, .WordRight, .Delete, .NewLine, .Home]
     // A paste is text, also when it holds keys, and it is taken only as a whole.
-    assert all("\u{1b}[200~a\r\nb\rc\u{3}\u{1b}[31m\u{1b}[201~x") == [Key.Text { text: "a\nb\nc[31m" }, .Text { text: "x" }]
+    assert all("\u{1b}[200~a\r\nb\rc\u{3}\u{1b}[31m\u{1b}[201~x") == [Key.Pasted { text: "a\nb\nc[31m" }, .Text { text: "x" }]
     assert all("\u{1b}[200~half").len() == 0
     // Focus reports and unknown keys do nothing.
     assert all("\u{1b}[I\u{1b}[99~") == [Key.Nothing, .Nothing]
+}
+
+test "a picture in the line" {
+    assert all("\u{16}\u{1b}v\u{1b}[200~\u{1b}[201~") == [Key.Look, .Look, .Pasted { text: "" }]
+    let l = typed(Line.new([]), "what is this?")
+    l.put_apart("[Picture 12]")
+    assert l.text == "what is this? [Picture 12] "
+    // One press for the space, one for the whole picture.
+    assert typed(l, "\u{7f}\u{7f}").text == "what is this? "
+    assert typed(Line.new([]), "[Picture x]\u{7f}").text == "[Picture x"
+    let m = typed(Line.new([]), "a b\u{1b}[D")
+    m.put_apart("[Picture 1]")
+    assert m.text == "a [Picture 1] b"
 }
 
 test "a character that came in half waits for the rest" {

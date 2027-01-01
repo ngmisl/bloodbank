@@ -11,6 +11,7 @@ pub const HELP: str = """
         --think LEVEL                how hard the model thinks, for this time only
         --net                        commands and pages may use the internet without a question
         --yes                        yes to every question. The sandbox stays
+        --picture FILE               show it a picture, such as a screenshot
     bloodbank init                   let the agent get to know this project. It writes what matters into AGENTS.md
 
     bloodbank install [FOLDER]       put this program where every folder finds it: ~/.local/bin
@@ -43,6 +44,8 @@ struct Options {
     plain: bool = false
     /// It works behind the full screen, where the user sits.
     window: bool = false
+    /// Files that the first message shows.
+    pictures: Vec<str> = []
 }
 
 priv fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bloodbank: $text") }
@@ -55,9 +58,9 @@ priv fn options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
         let a = args[i].clone()
         let value = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
         match a {
-            "-m" | "--model" | "--think" | "--effort" => {
+            "-m" | "--model" | "--think" | "--effort" | "--picture" => {
                 if value.is_empty() { tell("$a needs a value"); return .None }
-                if a == "--think" || a == "--effort" { o.effort = .Some(level_word(value)); o.typed = true } else { o.model = value }
+                if a == "--picture" { o.pictures.push(value) } else if a == "--think" || a == "--effort" { o.effort = .Some(level_word(value)); o.typed = true } else { o.model = value }
                 i += 1
             }
             "-c" | "--continue" => o.again = true
@@ -162,10 +165,17 @@ priv fn run_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.s
     let .Some(o) = options(args) else { return 2 }
     try {
         let words = std.text.join(o.words, " ")
+        let marks = match shown_first(o) { .Ok(x) => x, .Err(why) => { tell(why); return 2 } }
         if !std.sys.Stdio.is_tty(0) {
-            let more = std.sys.Stdio.read_all_bytes(20000000)?.to_str()?
+            let b = std.sys.Stdio.read_all_bytes(bloodbank.sight.LARGEST)?
+            if bloodbank.sight.is_picture(b.view_of()) {
+                match (try bloodbank.sight.keep(picture_dir()?, b.view_of())) { .Ok(n) => marks.push(bloodbank.sight.mark(n)), .Err(e) => { tell(e.why); return 2 } }
+                b.clear()
+            }
+            let more = b.to_str()?.clone()
             if !more.trim().is_empty() { words = if words.is_empty() { more } else { "$words\n\n$more" } }
         }
+        if marks.len() > 0 { words = "${if words.trim().is_empty() { "What does this show?" } else { words.clone() }} ${std.text.join(marks, " ")}" }
         if words.trim().is_empty() { tell("run what? Say it like this: bloodbank run \"fix the failing test\""); return 2 }
         let s = bloodbank.settings.load(config_dir())?
         let project = std.sys.Fs.resolve(".")?
@@ -181,6 +191,29 @@ priv fn run_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.s
         std.sys.IoError { kind, path } => { tell("$path: $kind"); 2 }
         std.Malformed { .. } => { tell("what came in is no text"); 2 }
     }
+}
+
+/// Where the pictures of this project are kept.
+priv fn picture_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let out = "${store(std.sys.Fs.resolve(".")?)}/out"
+    std.sys.Fs.make_dir_all(out)?
+    out
+}
+
+/// The pictures from the command line, as the words that stand for them in a message.
+priv fn shown_first(o: Options) -> Result<Vec<str>, str> needs { std.sys.Env, std.sys.Fs } {
+    let marks: Vec<str> = []
+    for f in o.pictures {
+        try { marks.push(bloodbank.sight.mark(bloodbank.sight.keep_file(picture_dir()?, f)?)) } catch { bloodbank.sight.Unseen { why } => return .Err(why), std.sys.IoError { kind, path } => return .Err("$path: $kind") }
+    }
+    .Ok(marks)
+}
+
+/// `bloodbank picture [FILE...]`: fetches pictures for the full screen, in a process of its own, so that the screen never waits.
+priv fn picture_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let s = try { bloodbank.sight.look(picture_dir()?, args) } catch { std.sys.IoError { kind, path } => bloodbank.sight.Seen { why: "$path: $kind" } }
+    let _ = try std.sys.Stdio.write_out("${std.json.encode(s)}\n")
+    0
 }
 
 /// Finds the model, starts the tools, does the work.
@@ -242,7 +275,7 @@ priv fn program_of(name: str, searches: bool) -> bloodbank.work.Program needs { 
         // Without this list, its own tools would stay on, outside the cage.
         if known == 0 || off.len() == 0 { fail bloodbank.settings.Wrong { why: "this version of codex does not tell which tools it has, so BloodBank can't turn them off. Update codex, or BloodBank" } }
     }
-    bloodbank.work.Program { name: name.clone(), path, me: std.sys.Process.self_path()?, env, searches, off }
+    bloodbank.work.Program { name: name.clone(), path, me: std.sys.Process.self_path()?, env, searches, off, out: "${store(std.sys.Fs.resolve(".")?)}/out" }
 }
 
 /// `bloodbank mcp`: the tools for another program.
@@ -318,6 +351,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
         let f = bloodbank.models.facts(p, c.model, given)
         head.window = f.window
         head.longest = f.longest
+        head.blind = f.sees is .Some(false)
         head.thinks = f.thinks
         head.tools = k.tools()
         mind.engine = bloodbank.work.Engine { provider: p.clone(), frame: bloodbank.models.Frame { model: c.model.clone(), system: "", tools: [] }, levels: f.levels }
@@ -327,7 +361,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     let levels = mind.engine.levels
     let t = bloodbank.work.Talk.new(dir, move head)?
     let wire = match c.provider { .Some(p) => p.wire, _ => bloodbank.models.Wire.Chat }
-    if old is .Some(was) { t.take_over(wire, bloodbank.work.tale(was, k.host.table, t.head.window / 4))? }
+    if old is .Some(was) { t.take_over(k, wire, bloodbank.work.tale(was, k.host.table, t.head.window / 4))? }
     if c.provider is .Some(p) { mind.engine = bloodbank.work.engine(t, p) }
     mind.engine.levels = levels
     (move t, move mind)

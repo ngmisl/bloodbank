@@ -6,10 +6,12 @@ answers followed it. A script is a list of turns; a turn is a dict:
     text, thought, calls=[(name, arguments as text)], end="length|pause|refusal", status=(code, body, headers),
     breaks=True (the connection ends in the middle), slow=seconds between pieces, used=tokens to report
 """
-import http.server, json, threading, time, traceback
+import base64, http.server, json, threading, time, traceback
 
 
 # How hard each model can think. `mute` has some levels and tells nobody.
+# What they can see: `small` says that it takes only text, `mute` refuses pictures without having said so.
+SEES = {"big": True, "small": False}
 LEVELS = {"big": ["low", "medium", "high"], "small": [], "mute": ["minimal", "low", "high"]}
 
 
@@ -52,11 +54,11 @@ class Service:
         if path == "/away": return self.send(h, 302, "", more={"Location": "http://other.example/page"})
         if path == "/search": return self.send(h, 200, json.dumps({"results": [{"title": "One <b>hit</b>", "url": "https://one.example/", "content": "asked: " + h.path.split("q=")[1].split("&")[0]}, {"title": "Two", "url": "https://two.example/", "content": "second"}]}))
         if not self.may(h): return
-        if path.endswith("/models"): return self.send(h, 200, json.dumps({"object": "list", "data": [{"id": "small", "context_length": 9000, "capabilities": {"reasoning": False}}, {"id": "big", "context_length": 200000, "name": "The big one", "reasoning": {"supported_efforts": LEVELS["big"][::-1], "default_effort": "medium", "mandatory": False}}, {"id": "mute", "context_length": 200000}]}))
+        if path.endswith("/models"): return self.send(h, 200, json.dumps({"object": "list", "data": [{"id": "small", "context_length": 9000, "capabilities": {"reasoning": False}, "architecture": {"input_modalities": ["text"]}}, {"id": "big", "architecture": {"input_modalities": ["text", "image"]}, "context_length": 200000, "name": "The big one", "reasoning": {"supported_efforts": LEVELS["big"][::-1], "default_effort": "medium", "mandatory": False}}, {"id": "mute", "context_length": 200000}]}))
         if "/models/" in path:
             id = path.split("/")[-1]; own = LEVELS.get(id, [])
             effort = {} if id == "mute" else {"effort": {"supported": bool(own), **{l: {"supported": l in own} for l in ("low", "medium", "high", "xhigh", "max")}}}
-            return self.send(h, 200, json.dumps({"id": id, "max_input_tokens": 9000 if id == "small" else 200000, "max_tokens": 64000, "capabilities": {"thinking": {"types": {"adaptive": {"supported": True}}}, **effort}}))
+            return self.send(h, 200, json.dumps({"id": id, "max_input_tokens": 9000 if id == "small" else 200000, "max_tokens": 64000, "capabilities": {**({"image_input": {"supported": SEES[id]}} if id in SEES else {}), "thinking": {"types": {"adaptive": {"supported": True}}}, **effort}}))
         self.send(h, 404, json.dumps({"error": {"message": "no such page"}}))
 
     def may(self, h):
@@ -77,6 +79,10 @@ class Service:
         if level and not self.program and level not in LEVELS.get(b["model"], [level]):
             own = LEVELS[b["model"]]
             return self.send(h, 400, json.dumps({"error": {"message": "Unsupported value: '%s' is not supported with the '%s' model. Supported values are: %s." % (level, b["model"], ", ".join("'%s'" % l for l in own)) if own else "this model does not support the effort parameter"}}))
+        pictures = self.pictures(b)
+        if pictures and b["model"] == "mute": return self.send(h, 400, json.dumps({"error": {"message": "this model does not support image input"}}))
+        if pictures and b["model"] == "small": tell = tell or "pictures for a model that says it takes none"
+        tell = tell or next((p for p in pictures if type(p) is str), "")
         if tell: self.wrong.append((said, tell)); return self.send(h, 400, json.dumps({"error": {"message": tell}}))
         name = said.split()[0] if said.split() else ""
         script = self.scripts.get(name)
@@ -89,6 +95,22 @@ class Service:
         if self.program: turn = dict(turn, calls=[(("mcp__bloodbank__" + n if n in ("shell", "write", "fetch", "search") else n), a) for n, a in turn.get("calls", [])])
         if "status" in turn: code, body, more = turn["status"]; return self.send(h, code, json.dumps({"error": {"message": body}}), more=more)
         self.stream(h, wire, turn)
+
+    def pictures(self, b):
+        """Every picture in a request, as bytes, or what is wrong with it as text."""
+        out = []
+        def look(x):
+            if type(x) is list: [look(y) for y in x]
+            if type(x) is not dict: return
+            k = x.get("type")
+            try:
+                if k == "image_url": kind, data = x["image_url"]["url"].split(";base64,"); out.append(picture(kind[5:], data))
+                elif k == "input_image": kind, data = x["image_url"].split(";base64,"); out.append(picture(kind[5:], data))
+                elif k == "image": out.append(picture(x["source"]["media_type"], x["source"]["data"]))
+                else: [look(y) for y in x.values() if type(y) in (list, dict)]
+            except Exception as e: out.append("a damaged picture: %r" % e)
+        look(b.get("messages") or b.get("input"))
+        return out
 
     def level(self, b):
         """How hard the model should think."""
@@ -127,7 +149,7 @@ class Service:
                 if x["tool_call_id"] not in waiting: return said, n, "a tool message without a call"
                 waiting.remove(x["tool_call_id"]); continue
             if waiting: return said, n, "an assistant message with tool_calls must be followed by tool messages"
-            if x["role"] == "user": said, n = x["content"], 0
+            if x["role"] == "user": said, n = words(x["content"], "text"), 0
             if x["role"] == "assistant":
                 n += 1
                 for c in x.get("tool_calls", []):
@@ -140,7 +162,7 @@ class Service:
         if said.startswith("strict") and "stream_options" in b: return said, n, ""
         for t in b["tools"]:
             if set(t["function"]["parameters"]) - {"type", "properties", "required", "additionalProperties"}: return said, n, "schema"
-        return said, n, self.same_start(m[1]["content"], [m[0], b["tools"], b["model"]], m[1:])
+        return said, n, self.same_start(json.dumps(m[1]["content"]), [m[0], b["tools"], b["model"]], m[1:])
 
     def responses(self, b, h):
         said, n, waiting = "", 0, []
@@ -152,13 +174,13 @@ class Service:
                 waiting.remove(x["call_id"]); fresh = False; continue
             if k == "message" and x["role"] == "user":
                 if waiting: return said, n, "No tool output found for function call"
-                said, n, fresh = x["content"], 0, False; continue
+                said, n, fresh = words(x["content"], "input_text"), 0, False; continue
             if not fresh: n += 1; fresh = True
             if k == "function_call": waiting.append(x["call_id"])
             if k == "reasoning" and not x.get("encrypted_content"): return said, n, "item not found, store is false"
         if waiting: return said, n, "No tool output found for function call"
         if b.get("store") is not False or "messages" in b or "max_tokens" in b: return said, n, "fields"
-        return said, n, self.same_start(b["input"][0]["content"], [b["instructions"], b["tools"], b["model"]], b["input"])
+        return said, n, self.same_start(json.dumps(b["input"][0]["content"]), [b["instructions"], b["tools"], b["model"]], b["input"])
 
     def messages(self, b, h):
         if h.headers.get("anthropic-version") != "2026-10-21": return "", 0, "version"
@@ -171,7 +193,7 @@ class Service:
                 got = [y["tool_use_id"] for y in c if y["type"] == "tool_result"]
                 if sorted(got) != sorted(waiting): return said, n, "tool_use ids were found without tool_result blocks immediately after"
                 waiting = []
-                if not got: said, n = c[0]["text"], 0
+                if not got: said, n = words(c, "text"), 0
                 continue
             if waiting: return said, n, "two answers"
             n += 1
@@ -201,6 +223,19 @@ class Service:
             if t.get("breaks"): h.close_connection = True; h.connection.close(); return
             h.wfile.write(b"0\r\n\r\n"); h.wfile.flush()
         except OSError: h.close_connection = True
+
+
+def words(c, kind):
+    """What the user said last in a message: the text after its pictures."""
+    if type(c) is str: return c
+    assert all(y["type"] in (kind, "image_url", "input_image", "image") for y in c), c
+    return c[-1]["text"]
+
+
+def picture(kind, data):
+    b = base64.b64decode(data, validate=True)
+    starts = {"image/png": b"\x89PNG", "image/jpeg": b"\xff\xd8\xff", "image/webp": b"RIFF"}
+    return b if b.startswith(starts[kind]) else "a picture that is not " + kind
 
 
 def cut(s, n): return [s[i:i + n] for i in range(0, len(s), n)] or [""]

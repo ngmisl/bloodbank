@@ -11,6 +11,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
             "cage" => cage_command(args[1..args.len()])
             "tokens" => tokens_command(args[1..args.len()])
             "brief" => brief_command(args[1..args.len()])
+            "picture" => picture_command(args[1..args.len()])
             "inside" => bloodbank.hands.inside()
             "tool" => tool_command(args[1..args.len()])
             "pack" => pack_command(args[1..args.len()])

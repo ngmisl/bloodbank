@@ -1,0 +1,103 @@
+namespace bloodbank.sight
+
+// Terminals hand over text only. So when the user pastes a picture, BloodBank fetches it from the clipboard itself,
+// with the program that this computer has for it. It happens only when the user presses the key.
+
+pub enum Clip {
+    Picture { bytes: Vec<u8> }
+    /// Files that were copied in a file manager.
+    Files { paths: Vec<str> }
+    Text { text: str }
+    Nothing { why: str }
+}
+
+/// A program that reads the clipboard: how to ask it what is there, and how to get one kind of it.
+struct Reader { program: str, lists: Vec<str>, gets: Vec<str>, pack: str }
+
+fn readers(wayland: bool, x: bool) -> Vec<Reader> {
+    let out: Vec<Reader> = []
+    if wayland { out.push(Reader { program: "wl-paste", lists: ["--list-types"], gets: ["--no-newline", "--type"], pack: "wl-clipboard" }) }
+    if x { out.push(Reader { program: "xclip", lists: ["-selection", "clipboard", "-o", "-t", "TARGETS"], gets: ["-selection", "clipboard", "-o", "-t"], pack: "xclip" }) }
+    out
+}
+
+priv enum Got { Bytes { b: Vec<u8> }, Empty, Missing }
+
+priv fn said(program: str, args: [str]) -> Got needs { std.sys.Process } {
+    // A program that has copied something may be stuck, and then the answer never comes.
+    let c = std.sys.Command { program: program.clone(), args: args.to_vec(), cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 5000000000 }
+    try { let o = std.sys.run_bytes(c, LARGEST)?; if o.status is .Code { code: 0 } { .Bytes { b: o.stdout.clone() } } else { .Empty } } catch { std.sys.IoError { kind: .NotFound, .. } => .Missing, _ => .Empty }
+}
+
+/// The best of the kinds that are offered: pictures first, then files, then text. The second one says which it is.
+fn best(kinds: Vec<str>) -> (str, str) {
+    for want in ["image/png", "image/webp", "image/jpeg", "image/bmp", "image/tiff", "image/gif"] { if kinds.contains(want) { return (want.clone(), "picture") } }
+    for want in ["text/uri-list", "x-special/gnome-copied-files"] { if kinds.contains(want) { return (want.clone(), "files") } }
+    for want in ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING"] { if kinds.contains(want) { return (want.clone(), "text") } }
+    ("", "")
+}
+
+/// Windows, seen from a Linux inside it. PowerShell gives the picture as letters, because its pipes change bytes.
+priv const WINDOWS: str = "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $$i=[System.Windows.Forms.Clipboard]::GetImage(); if ($$i) { $$m=New-Object System.IO.MemoryStream; $$i.Save($$m,[System.Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String($$m.ToArray()) }"
+
+pub fn clipboard() -> Clip needs { std.sys.Env, std.sys.Process } {
+    let all = readers(std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_), std.sys.Env.var_non_empty("DISPLAY") is .Some(_))
+    let windows = std.sys.Env.var_non_empty("WSL_DISTRO_NAME") is .Some(_)
+    let missing: Vec<str> = []
+    let there = false
+    for r in all {
+        let kinds: Vec<str> = match said(r.program, r.lists) { .Bytes { b } => std.text.split_whitespace(std.text.from_utf8_lossy(b)), .Missing => { missing.push(r.pack.clone()); continue }, .Empty => { there = true; continue } }
+        there = true
+        let (kind, what) = best(kinds)
+        if kind.is_empty() { continue }
+        let args = r.gets.clone()
+        args.push(kind)
+        let .Bytes { b } = said(r.program, args) else { continue }
+        if what == "picture" { return .Picture { bytes: b.clone() } }
+        let text = std.text.from_utf8_lossy(b)
+        if what == "text" { if text.trim().is_empty() { continue }; return .Text { text } }
+        let files = text.lines().filter({ l => l.starts_with("file://") })
+        let paths = dropped(std.text.join(files, "\n"))
+        if paths.len() > 0 { return .Files { paths } }
+    }
+    if windows {
+        if said("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS]) is .Bytes { b } {
+            let letters = std.text.from_utf8_lossy(b).trim().clone()
+            if !letters.is_empty() { try { return .Picture { bytes: std.enc.base64_decode_vec(letters, .Standard)? } } catch { _ => () } }
+            there = true
+        }
+    }
+    .Nothing { why: if there { "The clipboard holds no picture." } else if missing.len() > 0 { "Pasting pictures needs ${std.text.join(missing, " or ")}. Without it: /paste FILE" } else { "There is no clipboard here. Give it the file: /paste FILE" } }
+}
+
+/// What this computer has for it, for `bloodbank doctor`.
+pub fn clipboard_tool() -> Result<str, str> needs { std.sys.Env, std.sys.Process } {
+    let all = readers(std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_), std.sys.Env.var_non_empty("DISPLAY") is .Some(_))
+    for r in all { if !(said(r.program, r.lists) is .Missing) { return .Ok(r.program.clone()) } }
+    if std.sys.Env.var_non_empty("WSL_DISTRO_NAME") is .Some(_) { return .Ok("powershell.exe") }
+    .Err(if all.len() == 0 { "there is no clipboard here. Files work: /paste FILE" } else { "install ${std.text.join(all.map({ r => r.pack.clone() }), " or ")}" })
+}
+
+/// What a paste brought: the words that go into the message, and what there is to say about it.
+@derive(Eq, std.Json, std.Show)
+pub struct Seen { text: str = "", why: str = "" }
+
+/// Fetches pictures and keeps them: those in these files, or without any file the one in the clipboard.
+pub fn look(dir: str, paths: [str]) -> Seen needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let marks: Vec<str> = []
+    let files: Vec<str> = paths.to_vec()
+    try {
+        if files.len() == 0 {
+            match clipboard() {
+                .Picture { bytes } => marks.push(mark(keep(dir, bytes)?))
+                .Files { paths: p } => files = p.clone()
+                .Text { text } => return Seen { text }
+                .Nothing { why } => return Seen { why }
+            }
+        }
+        for f in files { marks.push(mark(keep_file(dir, whole(f))?)) }
+    } catch { Unseen { why } => return Seen { text: std.text.join(marks, " "), why } }
+    Seen { text: std.text.join(marks, " ") }
+}
+
+priv fn whole(path: str) -> str needs { std.sys.Env } { if path.starts_with("~/") { "${std.sys.Env.var("HOME") ?? ""}${path[1..path.len()]}" } else { path.clone() } }

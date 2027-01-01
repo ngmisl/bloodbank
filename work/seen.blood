@@ -1,0 +1,73 @@
+namespace bloodbank.work
+
+// Pictures in a message. A model that can see gets them as they are. For any other, blood_ocr reads the text in them.
+
+priv fn called(p: bloodbank.sight.Picture) -> str { "[Picture ${p.n}] is also the file ${p.seen()}, ${p.w} x ${p.h}:" }
+
+/// The pictures, ready to be sent.
+fn shown(all: [bloodbank.sight.Picture]) -> Vec<bloodbank.models.Shown> needs { std.sys.Fs } {
+    let out: Vec<bloodbank.models.Shown> = []
+    for p in all { out.push(bloodbank.models.Shown { words: called(p), kind: p.kind.clone(), data: p.data() }) }
+    out
+}
+
+/// What the model gets for a message of the user, and about how many tokens that is. Of the pictures that it names,
+/// only the last `most`.
+fn message(k: Kit, w: bloodbank.models.Wire, blind: bool, words: str, most: u64) -> (str, u64) needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let table = k.host.table
+    let all = bloodbank.sight.named(k.host.out, words)
+    while all.len() > most { let _ = try all.remove(0) }
+    if all.len() == 0 { return (bloodbank.models.said(w, words), bloodbank.tokens.count(table, words) + 10) }
+    if blind {
+        let text = words.clone()
+        for p in all {
+            let a = bloodbank.hands.call(k.host, "read", "{\"path\":${std.json.encode(p.seen())}}")
+            text.push("\n\n${called(p)} You can't see pictures. ${if a.bad || a.text.trim().is_empty() { "No text could be read in it." } else { "This is the text that blood_ocr read in it:\n${a.text.trim()}" }}")
+        }
+        return (bloodbank.models.said(w, text), bloodbank.tokens.count(table, text) + 10)
+    }
+    let n = bloodbank.tokens.count(table, words) + 10
+    for p in all { n += p.tokens() + 30 }
+    (bloodbank.models.said_with(w, words, shown(all)), n)
+}
+
+/// Whether a service complains about a picture. Each has its own words for it.
+fn no_pictures(code: u64, why: str) -> bool {
+    if code < 400 || code == 401 || code == 402 || code == 403 || code == 429 { return false }
+    let low = why.lower()
+    for x in ["image", "vision", "multimodal", "multi-modal", "modalit", "mmproj", "picture", "must be a string", "should be a string", "valid string", "expected a string"] { if low.contains(x) { return true } }
+    false
+}
+
+/// Whether pictures went along in this conversation.
+fn Talk.has_pictures(t: Talk) -> bool { for i in t.items { if i.contains(";base64,") || i.contains("\"type\":\"base64\"") { return true } }; false }
+
+/// The same conversation for a model that can't see: with the text in the pictures. It goes on in a file of its own,
+/// like after a shake, because the past of a conversation is never changed.
+fn Talk.blinded(mut t: Talk, mut e: Engine, k: Kit) needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Lost } {
+    let w = e.provider.wire
+    let h = t.head.clone()
+    h.mark = new_mark()
+    h.title = t.title()
+    h.blind = true
+    let next = Talk.new(std.path.parent(t.file) ?? ".", move h)?
+    let n = frame_size(t.head, k.host.table)
+    for x in t.lines {
+        let l = x.clone()
+        l.used = 0
+        if l.who == "user" || l.who == "handover" {
+            let (item, size) = message(k, w, true, if l.who == "user" { meant(l.text) } else { taken(l.text) }, std.u64.MAX)
+            l.items = [item]
+            n += size
+        } else { n += bloodbank.tokens.count(k.host.table, std.text.join(l.items, "")) }
+        if l.who == "assistant" && w == .Messages {
+            let kept: Vec<str> = []
+            for i in l.items { if bloodbank.models.without_thoughts(i) is .Some(y) { kept.push(y) } }
+            l.items = kept
+        }
+        next.add(move l)?
+    }
+    next.fresh = n
+    t.moved_to(move next)?
+    e.frame.mark = t.head.mark.clone()
+}

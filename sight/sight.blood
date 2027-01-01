@@ -1,0 +1,224 @@
+/// Pictures that the user gives to the model, such as a screenshot.
+///
+/// In a message, a picture is the word `[Picture 3]`, and the picture itself is the file `picture-3.png` among the
+/// kept outputs of the project. So a message stays plain text wherever it goes: into the line, into the file of the
+/// conversation, and back with the up arrow. Commands can read the same file as `/out/picture-3.png`.
+namespace bloodbank.sight
+
+pub struct Picture {
+    n: u64
+    /// Where it is on this computer.
+    file: str
+    /// Such as `image/png`.
+    kind: str
+    w: u64
+    h: u64
+}
+
+pub struct Unseen { why: str }
+
+/// Larger ones are made smaller: the services do it too, and some refuse them.
+priv const SIDE: u32 = 2000
+priv const MOST: u64 = 5000000
+/// What a file may have at most.
+pub const LARGEST: u64 = 60000000
+
+/// The word that stands for a picture in a message.
+pub fn mark(n: u64) -> str { "[Picture $n]" }
+
+/// Where commands find it.
+pub fn Picture.seen(p: Picture) -> str { "/out/${std.path.file_name(p.file) ?? ""}" }
+
+/// About how many tokens it takes. The services count in their own ways, this is the middle of them.
+pub fn Picture.tokens(p: Picture) -> u64 { std.num.max<u64>(p.w * p.h / 750, 100) }
+
+/// As a picture that every service takes: PNG, JPEG or WebP, and not too large.
+fn fitted(bytes: [u8]) -> (Vec<u8>, str) fails { Unseen } {
+    try {
+        let caps = image.Caps.default()
+        let first = image.inspect(bytes, caps)?
+        let plain: Vec<u8> = if first.format is .Png | .Jpeg | .Webp { bytes.to_vec() } else { image.png_encode(image.decode(bytes, caps)?)? }
+        let kind = if first.format is .Png | .Jpeg | .Webp { first.format.mime() } else { "image/png" }
+        match image.normalize(plain, image.Limits { max_width: SIDE, max_height: SIDE, max_base64_bytes: MOST }) {
+            .Unchanged => (plain, kind)
+            .Content { bytes: b, mime } => (b.clone(), mime.clone())
+            .SizeError { .. } => fail Unseen { why: "this picture is too large" }
+            _ => fail Unseen { why: "this is no picture that BloodBank can read" }
+        }
+    } catch {
+        image.Error.PixelLimit { w, h } => fail Unseen { why: "this picture is too large: $w x $h" }
+        image.Error.Malformed => fail Unseen { why: "this picture is damaged, or none at all" }
+        image.Error.Unsupported => fail Unseen { why: "BloodBank can't read this kind of picture. It reads PNG, JPEG, WebP, GIF, BMP and TIFF" }
+        Unseen { why } => fail Unseen { why }
+    }
+}
+
+/// Whether these bytes start like a picture.
+pub fn is_picture(bytes: [u8]) -> bool { image.probe(bytes, image.Caps.default()) is .Some(_) }
+
+/// The number in `picture-12.png`.
+fn number_in(name: str) -> u64 {
+    if !name.starts_with("picture-") { return 0 }
+    std.num.parse_u64(name[8..name.find(".") ?? name.len()]) ?? 0
+}
+
+/// Keeps a picture under the next number.
+pub fn keep(dir: str, bytes: [u8]) -> u64 needs { std.sys.Fs } fails { Unseen } {
+    let (good, kind) = fitted(bytes)?
+    let n: u64 = 1
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for e in all { n = std.num.max<u64>(n, number_in(e.name) + 1) }
+    // Another BloodBank in this project may take the same number at the same time.
+    for i in 0u64..20 {
+        let file = "$dir/picture-${n + i}.${if kind == "image/png" { "png" } else if kind == "image/webp" { "webp" } else { "jpg" }}"
+        try {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .CreateNew, 0o600)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, good)?
+            return n + i
+        } catch {
+            std.sys.IoError { kind: .Exists, .. } => continue
+            std.sys.IoError { kind: k, path } => fail Unseen { why: "the picture can't be kept: $path: $k" }
+        }
+    }
+    fail Unseen { why: "the picture can't be kept" }
+}
+
+/// The same for a file of the user.
+pub fn keep_file(dir: str, path: str) -> u64 needs { std.sys.Fs } fails { Unseen } {
+    let bytes = try {
+        let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        if !(s.kind is .File) { fail Unseen { why: "$path is no file" } }
+        if s.len > LARGEST { fail Unseen { why: "$path has ${s.len / 1000000} MB, and that is too much" } }
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail Unseen { why: "$path does not exist" }
+        std.sys.IoError { kind, .. } => fail Unseen { why: "$path can't be read: $kind" }
+        Unseen { why } => fail Unseen { why }
+    }
+    keep(dir, bytes)?
+}
+
+/// The numbers that a message names, each once, in their order.
+fn numbers(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let from: u64 = 0
+    loop {
+        let at = text[from..text.len()].find("[Picture ") ?? return out
+        from += at + 9
+        let end = text[from..text.len()].find("]") ?? return out
+        let n = std.num.parse_u64(text[from..from + end]) ?? 0
+        if n > 0 && mark(n) == "[Picture ${text[from..from + end]}]" && !out.contains(n) { out.push(n) }
+    }
+}
+
+/// The pictures that a message names and that are still there.
+pub fn named(dir: str, text: str) -> Vec<Picture> needs { std.sys.Fs } {
+    let all = numbers(text)
+    let out: Vec<Picture> = []
+    if all.len() == 0 { return out }
+    for n in all {
+        for (end, kind) in [("png", "image/png"), ("jpg", "image/jpeg"), ("webp", "image/webp")] {
+            let file = "$dir/picture-$n.$end"
+            let b: Vec<u8> = std.sys.Fs.read(file) ?? continue
+            let .Some(h) = image.probe(b, image.Caps.default()) else { continue }
+            out.push(Picture { n, file, kind: kind.clone(), w: h.w.to_u64(), h: h.h.to_u64() })
+            break
+        }
+    }
+    out
+}
+
+/// The picture itself, as the services want it.
+pub fn Picture.data(p: Picture) -> str needs { std.sys.Fs } {
+    let b: Vec<u8> = std.sys.Fs.read(p.file) ?? []
+    let out: Vec<u8> = std.Vec.filled(std.enc.base64_encoded_len(b.len(), .Standard), 0u8)
+    let _ = std.enc.base64_encode_into(b, .Standard, mut out)
+    std.text.from_utf8_lossy(out)
+}
+
+/// How long the word for a picture is that a text ends with. Zero if it ends with something else.
+pub fn mark_at_end(text: str) -> u64 {
+    if !text.ends_with("]") { return 0 }
+    let at = text.rfind("[Picture ") ?? return 0
+    let n = std.num.parse_u64(text[at + 9..text.len() - 1]) ?? 0
+    if n > 0 && mark(n) == text[at..text.len()] { text.len() - at } else { 0 }
+}
+
+priv const ENDS: [str; 9] = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".qoi"]
+
+fn looks_like_one(path: str) -> bool {
+    if !path.starts_with("/") && !path.starts_with("~/") { return false }
+    let low = path.lower()
+    for e in ENDS { if low.ends_with(e) { return true } }
+    false
+}
+
+/// A terminal pastes the path of a file that is dropped into it, each in its own way: as it is, in quotes, with
+/// backslashes, or as an address. Gives the paths if the text is nothing but paths of pictures.
+pub fn dropped(text: str) -> Vec<str> {
+    let t = text.trim()
+    if t.is_empty() || t.len() > 20000 { return [] }
+    let words = shell_words(t)
+    let out: Vec<str> = []
+    for x in words { let p = path_of(x); if looks_like_one(p) { out.push(p) } }
+    if out.len() == words.len() { return out }
+    // Some do nothing about spaces.
+    let whole = path_of(t)
+    if looks_like_one(whole) && !whole.contains("\n") { [whole] } else { [] }
+}
+
+/// Without the quotes and backslashes that keep a shell from taking a path apart.
+fn shell_words(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    let quote: u8 = 0
+    let open = false
+    let i: u64 = 0
+    let b = std.bytes.of_str(t)
+    // A path of Windows has backslashes of its own.
+    let windows = is_windows(t)
+    while i < b.len() {
+        let c = b[i]
+        let to = i + 1
+        while to < b.len() && b[to] >= 0x80 && b[to] < 0xC0 { to += 1 }
+        if quote == 0 && (c == ' ' || c == '\n' || c == '\t') { if open { out.push(now); now = ""; open = false } }
+        else if quote == 0 && (c == '\'' || c == '"') { quote = c; open = true }
+        else if quote != 0 && c == quote { quote = 0 }
+        else if c == '\\' && quote != '\'' && !windows && i + 1 < b.len() && b[i + 1] < 0x80 { now.push(t[i + 1..i + 2]); open = true; to = i + 2 }
+        else { now.push(t[i..to]); open = true }
+        i = to
+    }
+    if open { out.push(now) }
+    out
+}
+
+fn is_windows(t: str) -> bool {
+    let b = std.bytes.of_str(t)
+    let i: u64 = if b.len() > 0 && (b[0] == '"' || b[0] == '\'') { 1 } else { 0 }
+    b.len() > i + 3 && ((b[i] >= 'A' && b[i] <= 'Z') || (b[i] >= 'a' && b[i] <= 'z')) && b[i + 1] == ':' && b[i + 2] == '\\'
+}
+
+/// A path as this computer knows it.
+fn path_of(word: str) -> str {
+    if is_windows(word) { let end = word[3..word.len()].clone(); let rest = end.replace("\\", "/"); return "/mnt/${word[0..1].lower()}/$rest" }
+    if !word.starts_with("file://") { return word.clone() }
+    let rest = word[7..word.len()]
+    let from = rest.find("/") ?? return word.clone()
+    std.text.from_utf8_lossy(unescaped(rest[from..rest.len()]))
+}
+
+/// `%20` is a space.
+priv fn unescaped(t: str) -> Vec<u8> {
+    let b = std.bytes.of_str(t)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() && digit(b[i + 1]) < 16 && digit(b[i + 2]) < 16 { out.push(digit(b[i + 1]) * 16 + digit(b[i + 2])); i += 3; continue }
+        out.push(b[i])
+        i += 1
+    }
+    out
+}
+
+priv fn digit(c: u8) -> u8 { if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 99 } }

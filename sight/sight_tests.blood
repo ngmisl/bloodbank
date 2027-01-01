@@ -1,0 +1,48 @@
+namespace bloodbank.sight
+
+test "a path that was dropped into the terminal" {
+    assert dropped("/home/ada/shot.png") == ["/home/ada/shot.png"]
+    assert dropped(" '/home/ada/my shot.PNG' \n") == ["/home/ada/my shot.PNG"]
+    assert dropped("/home/ada/my\\ shot\\ \\(1\\).jpeg") == ["/home/ada/my shot (1).jpeg"]
+    assert dropped("\"/a b.webp\" /c.gif\n/d.bmp") == ["/a b.webp", "/c.gif", "/d.bmp"]
+    assert dropped("file:///home/ada/Gr%C3%BC%C3%9Fe%201.png") == ["/home/ada/Grüße 1.png"]
+    assert dropped("file://host/tmp/a.png") == ["/tmp/a.png"]
+    assert dropped("/home/ada/Screenshot 2027-01-01 at 10.png") == ["/home/ada/Screenshot 2027-01-01 at 10.png"]
+    assert dropped("~/a.png") == ["~/a.png"]
+    assert dropped("\"C:\\Users\\Ada\\My Pictures\\a.png\"") == ["/mnt/c/Users/Ada/My Pictures/a.png"]
+    assert dropped("/home/ada/Bild\u{2011}ü.png") == ["/home/ada/Bild\u{2011}ü.png"]
+}
+
+test "what is no path of a picture stays text" {
+    for t in ["", "  ", "shot.png", "/etc/passwd", "see /home/ada/shot.png", "/a.png and more", "https://x.example/a.png", "'", "\\", "/a.png\nand this", "%", "file://", "file:///a%2", "C:\\"] { assert dropped(t).len() == 0 }
+}
+
+test "the pictures that a message names" {
+    assert numbers("[Picture 2] and [Picture 1], again [Picture 2]") == [2, 1]
+    assert numbers("[Picture 0] [Picture x] [Picture 01] [Picture ] [Picture 3") == []
+    assert numbers("[Picture [Picture 4]") == [] || numbers("[Picture [Picture 4]") == [4]
+    assert number_in("picture-12.png") == 12 && number_in("12.txt") == 0 && number_in("picture-x.png") == 0
+    assert mark_at_end("a [Picture 7]") == 11 && mark_at_end("a [Picture 7] ") == 0 && mark_at_end("]") == 0
+}
+
+priv fn plain(w: u32, h: u32) -> image.Image { let p: Vec<u8> = []; for i in 0u32..w * h { p.push((i % 251).to_u8()); p.push((i % 241).to_u8()); p.push((i % 13).to_u8()); p.push(255) }; image.Image { w, h, pixels: p } }
+
+test "every picture becomes one that the services take" {
+    let small = try { image.png_encode(plain(40, 30))? } catch { _ => { assert false; return } }
+    let (same, kind) = try { fitted(small)? } catch { _ => { assert false; return } }
+    assert kind == "image/png" && same == small
+    let wide = try { image.png_encode(plain(3000, 500))? } catch { _ => { assert false; return } }
+    let (less, k) = try { fitted(wide)? } catch { _ => { assert false; return } }
+    let .Some(h) = image.probe(less, image.Caps.default()) else { assert false; return }
+    assert h.w == 2000 && h.h == 333 && k == h.format.mime()
+    for bad in ["", "no picture", "GIF89a", "\u{89}PNG"] { assert (try fitted(std.bytes.of_str(bad))) is .Err(_) }
+    // Cut off in the middle.
+    assert (try fitted(small[0..small.len() / 2])) is .Err(_)
+}
+
+test "the best of what a clipboard offers" {
+    assert best(["TARGETS", "text/html", "image/bmp", "image/png", "STRING"]).0 == "image/png"
+    assert best(["UTF8_STRING", "text/uri-list"]) == ("text/uri-list", "files")
+    assert best(["STRING", "text/plain"]) == ("text/plain", "text")
+    assert best(["TIMESTAMP"]).0 == ""
+}

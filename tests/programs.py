@@ -43,6 +43,15 @@ def t_tools(p):
     if len(names) - len(own) < 6: bad.append("tools are missing: %s" % names)
     if "You are BloodBank" not in j(c.service.seen[-1][1]): bad.append("it does not know who it is")
     return c, bad
+def t_picture(p):
+    c = Case("picture", p); f = c.dir + "/shot one.png"; open(f, "wb").write(A.png())
+    bad = c.run("run", "--picture", f, "peek please").expect(has=["image/png", str(len(A.png()))])
+    if A.sizes(c) != [(60, 40)]: bad.append("the service got %s" % A.sizes(c))
+    if "/out/picture-1.png" not in j(c.service.seen[-1][1]): bad.append("it does not know the file")
+    open(c.dir + "/two.png", "wb").write(A.png(30, 20))
+    bad += c.run("run", "-c", "--picture", c.dir + "/two.png", "hello please").expect(has=["Grüße"])
+    if A.sizes(c) != [(60, 40), (30, 20)]: bad.append("then the service got %s" % A.sizes(c))
+    return c, bad
 def t_patch(p):
     """Codex can always patch files in its scripts, but its own sandbox lets it write nowhere."""
     if p != "codex": return None

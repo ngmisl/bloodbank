@@ -11,6 +11,29 @@ pub struct Facts {
     known: bool = false
     /// How hard it can think, if the service was asked.
     levels: Option<Levels> = .None
+    /// Whether it takes pictures, if the service says so.
+    sees: Option<bool> = .None
+}
+
+/// Whether a model takes pictures. Nothing if its service does not say.
+fn sees_in(n: std.json.DocNode) -> Option<bool> {
+    for list in [["architecture", "input_modalities"], ["modalities", "input"]] { if n.get(list[0]) is .Some(x) { if x.get(list[1]) is .Some(l) { if l.is_array() { return .Some(names(l, "image")) } } } }
+    for list in ["input_modalities", "supported_input_modalities"] { if n.get(list) is .Some(l) { if l.is_array() { return .Some(names(l, "image")) } } }
+    if n.get("capabilities") is .Some(c) {
+        if c.is_array() { return .Some(names(c, "vision") || names(c, "multimodal") || names(c, "image")) }
+        for key in ["vision", "image_input"] {
+            if c.get(key) is .Some(x) { if x.as_bool() is .Some(b) { return .Some(b) }; if x.get("supported") is .Some(y) { if y.as_bool() is .Some(b) { return .Some(b) } } }
+        }
+    }
+    if n.get("supports_vision") is .Some(x) { if x.as_bool() is .Some(b) { return .Some(b) } }
+    if n.get("architecture") is .Some(x) { let m = text_of(x, "modality"); if m.contains("->") { return .Some(m[0..m.find("->") ?? 0].contains("image")) } }
+    .None
+}
+
+priv fn names(list: std.json.DocNode, what: str) -> bool {
+    let all = list.elems()
+    while all.next(list) is .Some(x) { if (x.as_str() ?? "") == what { return true } }
+    false
 }
 
 priv fn number_at(n: std.json.DocNode, path: [str]) -> u64 {
@@ -38,6 +61,7 @@ pub fn facts(p: Provider, model: str, given: u64) -> Facts needs { Face, std.sys
             if most > 0 { f.longest = std.num.min<u64>(most, 32000) }
             f.thinks = bool_at(n, ["capabilities", "thinking", "types", "adaptive", "supported"])
             f.levels = .Some(levels_in(n) ?? usual_levels(p.wire))
+            f.sees = sees_in(n)
             return f
         }
         // OpenAI tells nothing about its models, so there is no need to ask.
@@ -48,6 +72,7 @@ pub fn facts(p: Provider, model: str, given: u64) -> Facts needs { Face, std.sys
             if m.id != model { continue }
             if m.window > 0 { f.window = m.window; f.known = true }
             if m.levels is .Some(l) { f.levels = .Some(l.clone()) }
+            f.sees = m.sees
         }
     } catch { Trouble { .. } => (), std.json.Bad { .. } => () }
     f
@@ -57,7 +82,7 @@ fn bool_at(n: std.json.DocNode, path: [str]) -> bool {
     if n.get(path[0]) is .Some(x) { if path.len() == 1 { x.as_bool() ?? false } else { bool_at(x, path[1..path.len()]) } } else { false }
 }
 
-pub struct Model { id: str, window: u64, about: str, levels: Option<Levels> = .None }
+pub struct Model { id: str, window: u64, about: str, levels: Option<Levels> = .None, sees: Option<bool> = .None }
 
 /// The models of a service.
 pub fn models(p: Provider) -> Vec<Model> needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
@@ -74,7 +99,7 @@ pub fn models(p: Provider) -> Vec<Model> needs { Face, std.sys.Clock, std.sys.Pr
             let id = text_of(m, "id")
             // Google puts a folder in front, but does not want it back.
             if id.starts_with("models/") { id = id[7..id.len()].clone() }
-            if !id.is_empty() { out.push(Model { id, window: window_in(m), levels: levels_in(m), about: { let n = text_of(m, "display_name"); if n.is_empty() { text_of(m, "name") } else { n } } }) }
+            if !id.is_empty() { out.push(Model { id, window: window_in(m), levels: levels_in(m), sees: sees_in(m), about: { let n = text_of(m, "display_name"); if n.is_empty() { text_of(m, "name") } else { n } } }) }
         }
         out
     } catch { _ => fail Trouble { why: "${p.name} sent a list of models that BloodBank can't read" } }

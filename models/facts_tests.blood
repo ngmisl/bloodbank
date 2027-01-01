@@ -1,0 +1,13 @@
+namespace bloodbank.models
+
+priv fn sees(text: str) -> Option<bool> { try { let d = std.json.Doc.parse(text)?; sees_in(d.root()) } catch { _ => .None } }
+
+test "whether a model takes pictures, as the services say it" {
+    assert sees(r#"{"architecture":{"modality":"text+image->text","input_modalities":["text","image"]}}"#) == .Some(true)
+    assert sees(r#"{"architecture":{"input_modalities":["text"]}}"#) == .Some(false)
+    assert sees(r#"{"architecture":{"modality":"text->image"}}"#) == .Some(false)
+    assert sees(r#"{"capabilities":{"vision":true}}"#) == .Some(true)
+    assert sees(r#"{"capabilities":{"image_input":{"supported":false}}}"#) == .Some(false)
+    assert sees(r#"{"capabilities":["completion","vision"]}"#) == .Some(true)
+    assert sees(r#"{"id":"x","capabilities":{"reasoning":true}}"#) == .None
+}

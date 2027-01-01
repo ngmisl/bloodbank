@@ -405,7 +405,7 @@ priv fn help(mut v: tui.View<Msg>, l: Look, wide_: u64, high: u64) {
     for (k, what) in [
         ("enter", "send. While it works, it waits its turn"), ("alt-enter, ctrl-j", "a new line. Also: \\ before enter"), ("up, down", "what you wrote before")
         ("shift-tab", "think harder. After the top comes the lowest"), ("ctrl-t", "choose how hard it thinks"), ("ctrl-o", "open or close all details. A click opens one")
-        ("page up, page down", "scroll. The mouse wheel does too"), ("esc", "stops the agent"), ("ctrl-c", "stops, empties the line, or leaves"), ("shift and the mouse", "marks text to copy")
+        ("page up, page down", "scroll. The mouse wheel does too"), ("esc", "stops the agent"), ("ctrl-c", "stops, empties the line, or leaves"), ("ctrl-v", "paste a picture. Dropping its file here works too"), ("shift and the mouse", "marks text to copy")
     ] { all.push((k.clone(), what.clone())) }
     v.overlay("help", over(l, width)) { mut v =>
         edge(mut v, l, "Keys and commands", width, 0, true, .Faint)
