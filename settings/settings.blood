@@ -13,6 +13,8 @@ pub struct Service {
     headers: std.Map<str, str> = std.Map.new()
     /// How many tokens a conversation may have, if the service does not tell it.
     window: u64 = 0
+    /// This address leads to Anthropic itself, such as the gateway of a company. Then all that Anthropic can do is used.
+    anthropic: bool = false
     /// More fields for every request.
     extra: Option<std.json.Value> = .None
 }
@@ -49,6 +51,10 @@ pub struct Settings {
     model: str = ""
     /// How hard it thinks: low, medium, high and so on. Empty: as the model likes.
     effort: str = ""
+    think_git: str = ""
+    think_easy: str = ""
+    think_hard: str = ""
+    think_handover: str = ""
     // What these mean, and what they may be, stands in `items`.
     context: u64 = 45
     memory: bool = true

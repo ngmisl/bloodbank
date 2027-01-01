@@ -1,0 +1,79 @@
+namespace bloodbank.work
+
+// Not all work needs the same amount of thinking. The user can set a level for some kinds of it, such as a low one for
+// git. What a message asks for shows in its words or in what the decision model says. Then the level counts for this
+// message and all that follows from it, and after that the conversation is back at its own.
+
+@derive(Copy, Eq, std.Show)
+pub enum Work { Usual, Git, Easy, Hard, Handover }
+
+pub fn Work.name(w: Work) -> str { match w { .Usual => "usual", .Git => "git", .Easy => "easy", .Hard => "hard", .Handover => "handover" } }
+pub fn work_of(name: str) -> Work { match name { "git" => .Git, "easy" => .Easy, "hard" => .Hard, _ => .Usual } }
+
+/// The levels that the user set. Empty: nobody has said anything. `same`: as the rest of the conversation.
+pub struct Thinking { git: str = "same", easy: str = "same", hard: str = "same", handover: str = "same" }
+
+pub const GIT: str = "low"
+
+/// What the user wants for this work, while the conversation has the level `now`. Nothing: no change.
+pub fn Thinking.wish(h: Thinking, w: Work, now: str) -> Option<str> {
+    let set = match w { .Usual => "same", .Git => h.git.clone(), .Easy => h.easy.clone(), .Hard => h.hard.clone(), .Handover => h.handover.clone() }
+    if set == "same" || (set.is_empty() && w != .Git) { return .None }
+    // What nobody has set only ever saves something.
+    if set.is_empty() { let r = bloodbank.models.level_rank(now); return if r > 0 && r <= bloodbank.models.level_rank(GIT) { .None } else { .Some(GIT) } }
+    if set == now { .None } else { .Some(set) }
+}
+
+/// Whether it matters at all what kind of work a message is.
+pub fn Thinking.any(h: Thinking) -> bool { h.git != "same" || h.asks() }
+/// Whether only the decision model can tell it apart.
+pub fn Thinking.asks(h: Thinking) -> bool { for x in [h.easy.clone(), h.hard.clone()] { if x != "same" && !x.is_empty() { return true } }; h.git != "same" }
+
+priv const GIT_WORDS: str = " git commit commits committing push pushing pull merge merging rebase stash branch branches tag pr prs squash amend fetch checkout cherry revert gh gitignore "
+priv const SMALL_WORDS: str = " please pls thanks this that it its these those all everything the a an and then now to into onto with of from my our your me us you i we can could would should want need lets let s on in up out back as for by or if so ok okay yes great good nice done looks also just only again first last latest new old current local remote upstream origin main master develop changes changed file files staged unstaged message messages short request requests draft open create make write do delete switch sync force pick name called github description "
+
+/// What kind of work the words alone give away. Only what is beyond doubt: everything else is the usual.
+pub fn work_in(text: str) -> Work {
+    let low = text.trim().lower()
+    for x in ["ultrathink", "think hard", "think harder", "think carefully", "think deeply", "think step by step"] { if low.contains(x) { return .Hard } }
+    if low.len() > 200 { return .Usual }
+    let git = false
+    let word = ""
+    for raw in std.text.split_whitespace(low) {
+        // feature/login, v1.2 and "like this" are names.
+        let named = raw.contains("/") || raw.contains("-") || raw.contains("\"") || raw.contains("`") || raw.contains("_")
+        word = ""
+        for b in std.bytes.of_str(raw) { if (b >= 'a' && b <= 'z') || b >= 128 || (b >= '0' && b <= '9') { std.text.push_byte(mut word, b) } }
+        let digit = false
+        for b in std.bytes.of_str(word) { if b >= '0' && b <= '9' { digit = true } }
+        if !word.is_empty() && GIT_WORDS.contains(" $word ") { git = true } else if !named && !digit && !word.is_empty() && !SMALL_WORDS.contains(" $word ") { return .Usual }
+    }
+    if git { .Git } else { .Usual }
+}
+
+/// Why the level is another one, for the user.
+pub fn Work.why(w: Work) -> str {
+    match w { .Git => "this is git work. Change it: /set think_git", .Easy => "this is a small job. Change it: /set think_easy", .Hard => "this is a hard one. Change it: /set think_hard", .Handover => "this is a summary. Change it: /set think_handover", .Usual => "" }
+}
+
+/// The level that the model works with after all that was said, if somebody changed it on the way.
+fn level_so_far(t: Talk) -> Option<str> {
+    let now: Option<str> = .None
+    for l in t.lines { if l.who == "level" { now = .Some(l.text.clone()) } }
+    now
+}
+
+/// Lets the model work with this level from here on. Anthropic's newer models take the change as a part of the
+/// conversation, which leaves everything before it in the cache. The others take it for a whole request.
+fn settle(mut t: Talk, mut e: Engine, want: str) needs { std.sys.Fs } fails { Lost } {
+    let usual = bloodbank.models.turns_usual(e.provider, e.frame.model)
+    if usual.is_empty() { e.frame.effort = want.clone(); return }
+    e.frame.effort = t.start.clone()
+    if other_level(level_so_far(t) ?? t.start, want, usual) is .Some(next) { t.add(Line { who: "level", text: next.clone(), items: [bloodbank.models.level_item(next)] })? }
+}
+
+/// The level to change to, if it is not the same. Within a conversation, "as it does by itself" needs a name.
+fn other_level(now: str, want: str, usual: str) -> Option<str> {
+    let next = if want.is_empty() { usual } else { want }
+    if next == (if now.is_empty() { usual } else { now }) { .None } else { .Some(next.clone()) }
+}

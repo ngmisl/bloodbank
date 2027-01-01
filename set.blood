@@ -72,7 +72,11 @@ priv fn take_on(s: bloodbank.settings.Settings, o: Options, model: str, mut k: b
     g.rules = rules_of(o, s)
     if k.decides.want != s.decide { k.decides = deciding(s, !o.yes) }
     k.small = s.small.clone()
+    k.thinking = thinking(s)
 }
+
+/// The levels for some kinds of work.
+priv fn thinking(s: bloodbank.settings.Settings) -> bloodbank.work.Thinking { bloodbank.work.Thinking { git: s.think_git.clone(), easy: s.think_easy.clone(), hard: s.think_hard.clone(), handover: s.think_handover.clone() } }
 
 /// The small model that looks at everything first, as the user set it.
 priv fn deciding(s: bloodbank.settings.Settings, wary: bool) -> bloodbank.decide.Deciding needs { std.sys.Env, std.sys.Process } {
@@ -103,6 +107,7 @@ priv fn settings_told(s: bloodbank.settings.Settings, said: str) -> bloodbank.sc
             .Either { all: words } => { for (w, about) in words { choices.push(bloodbank.screen.Choice { name: w.clone(), about: about.clone() }) }; "model" }
             .Level => {
                 choices.push(bloodbank.screen.Choice { name: "default", about: i.usual.clone() })
+                if i.name != "think" && i.usual != "the same" { choices.push(bloodbank.screen.Choice { name: "same", about: "as in the rest of the conversation" }) }
                 for l in bloodbank.models.LEVELS { choices.push(bloodbank.screen.Choice { name: l.clone(), about: bloodbank.models.level_about(l) }) }
                 "level"
             }

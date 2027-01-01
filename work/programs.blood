@@ -218,8 +218,9 @@ struct Heard {
     usage: bloodbank.models.Usage = bloodbank.models.Usage {}
 }
 
-/// One message of the user, worked on by the maker's program until it has nothing more to do. `hint` goes along.
-pub fn program_turn(mut t: Talk, p: Program, dir: str, text: str, hint: str, mut show: bloodbank.screen.Screen) -> str
+/// One message of the user, worked on by the maker's program until it has nothing more to do. `hint` goes along, and
+/// `level` is how hard it thinks this time.
+pub fn program_turn(mut t: Talk, p: Program, dir: str, text: str, hint: str, level: str, mut show: bloodbank.screen.Screen) -> str
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.models.Trouble, Lost } {
     try {
         std.sys.Fs.make_dir_all(dir)?
@@ -236,7 +237,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
     else if t.session.is_empty() && t.lines.len() > 0 { words = "You take over this work from another agent. Its notes:\n\n${std.text.join(t.lines.map({ l => if l.who == "user" { meant(l.text) } else { l.text.clone() } }), "\n\n")}\n\n# What the user says now\n\n$words" }
     t.add(Line { who: "user", text: text.clone() })?
     let h = Heard {}
-    let r: Result<(), bloodbank.models.Trouble> = try { listen(mut t, p, dir, words, mut h, mut show)?; .Ok(()) } catch { e => .Err(e) }
+    let r: Result<(), bloodbank.models.Trouble> = try { listen(mut t, p, dir, words, level, mut h, mut show)?; .Ok(()) } catch { e => .Err(e) }
     show.rest()
     if !h.session.is_empty() && h.session != t.session {
         t.session = h.session.clone()
@@ -276,7 +277,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
     bloodbank.settings.private_file("$dir/system.md", system)?
     let t = Talk { file: "", head: Head { started: "", project: project.clone(), model: name.clone(), system: system.clone(), tools: [], window: 0, longest: 0, mark: "" }, lines: [], items: [] }
     let h = Heard {}
-    listen(mut t, p, dir, text, mut h, mut show)?
+    listen(mut t, p, dir, text, "", mut h, mut show)?
     if !h.trouble.is_empty() || !h.done { fail bloodbank.models.Trouble { why: "${p.name}: ${if h.trouble.is_empty() { "it ended without an answer" } else { h.trouble.clone() }}" } }
     (h.text, h.usage)
 }
@@ -284,11 +285,13 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
 /// The folder for questions goes away, which also tells the BloodBank below that this is over.
 priv fn clear(dir: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(dir) }
 
-priv fn listen(mut t: Talk, p: Program, dir: str, text: str, mut h: Heard, mut show: bloodbank.screen.Screen)
+priv fn listen(mut t: Talk, p: Program, dir: str, text: str, level: str, mut h: Heard, mut show: bloodbank.screen.Screen)
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.models.Trouble } {
     let pictures = bloodbank.sight.named(p.out, text)
     while pictures.len() > 20 { let _ = try pictures.remove(0) }
-    let cmd = std.sys.Command { program: p.path.clone(), args: arguments(p, t.head, t.session, dir, pictures), cwd: t.head.project.clone(), env: .Some(p.env.clone()), stdout: .Capture, stderr: .Capture, timeout_ns: 0 }
+    let head = t.head.clone()
+    head.effort = level.clone()
+    let cmd = std.sys.Command { program: p.path.clone(), args: arguments(p, head, t.session, dir, pictures), cwd: t.head.project.clone(), env: .Some(p.env.clone()), stdout: .Capture, stderr: .Capture, timeout_ns: 0 }
     let c = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })? } catch {
         std.sys.IoError { kind, .. } => fail bloodbank.models.Trouble { why: "${p.name} did not start: $kind" }
     }

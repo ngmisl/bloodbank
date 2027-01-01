@@ -1,0 +1,38 @@
+namespace bloodbank.work
+
+test "git work shows in the words, and only when nothing else is asked" {
+    for x in ["commit", "Commit this, please.", "ok, now commit everything and push", "git push --force", "merge main into feature/login", "open a pull request", "rebase onto origin/main and push it again", "can you write a short commit message and commit?", "create a new branch called `fix-42`", "looks good, merge the PR #17", "tag it v1.2.0 and push the tag"] { assert work_in(x) == .Git }
+    for x in ["fix the login and commit", "why does the merge fail?", "push the button to the left", "write a merge sort", "delete old files", "open the page", "what is in this branch of the tree", "add a test for the git parser", "merge the two invoices into one table", "", "42", "..."] { assert work_in(x) == .Usual }
+    assert work_in("commit ${"this ".repeat(60)}") == .Usual
+    for x in ["Think hard: how do we split the service?", "please think carefully about git here", "ultrathink"] { assert work_in(x) == .Hard }
+}
+
+test "what nobody has set only ever saves something" {
+    let h = Thinking { git: "", easy: "", hard: "", handover: "" }
+    for x in ["", "medium", "xhigh"] { assert h.wish(.Git, x) is .Some(l) && l == "low" }
+    for x in ["low", "minimal", "none"] { assert h.wish(.Git, x) is .None }
+    for w in [Work.Usual, .Easy, .Hard, .Handover] { assert h.wish(w, "high") is .None }
+    // What the user has set counts as it is.
+    let h = Thinking { git: "high", easy: "none", hard: "same", handover: "low" }
+    assert h.wish(.Git, "low") is .Some(a) && a == "high" && h.wish(.Git, "high") is .None
+    assert h.wish(.Easy, "") is .Some(b) && b == "none" && h.wish(.Hard, "low") is .None && h.wish(.Handover, "") is .Some(c) && c == "low"
+    assert !Thinking {}.asks() && h.asks()
+}
+
+test "another level within a conversation with Claude" {
+    let p = bloodbank.models.Provider { name: "anthropic", base: "https://api.anthropic.com/v1", wire: .Messages }
+    assert bloodbank.models.turns_usual(p, "claude-opus-5-6") == "medium" && bloodbank.models.turns_usual(p, "claude-fable-5-2") == "high"
+    // Older ones, other services and other interfaces take it for a whole request.
+    assert bloodbank.models.turns_usual(p, "claude-opus-4-8").is_empty()
+    assert bloodbank.models.turns_usual(bloodbank.models.Provider { name: "x", base: "https://x.example/v1", wire: .Messages }, "claude-opus-5-6").is_empty()
+    assert bloodbank.models.turns_usual(bloodbank.models.Provider { name: "x", base: "https://x.example/v1", wire: .Messages, anthropic: true }, "claude-opus-5-6") == "medium"
+    assert other_level("", "", "medium") is .None && other_level("", "medium", "medium") is .None && other_level("medium", "", "medium") is .None
+    assert other_level("low", "", "medium") is .Some(a) && a == "medium" && other_level("", "low", "medium") is .Some(b) && b == "low"
+    let said = bloodbank.models.said(.Messages, "hi")
+    let items: Vec<str> = [said.clone(), bloodbank.models.level_item("low"), said, bloodbank.models.level_item("xhigh")]
+    assert bloodbank.models.turns_in(items) == "xhigh" && bloodbank.models.turns_in(items[0..2]) == "low" && bloodbank.models.turns_in(items[0..1]).is_empty()
+    let f = bloodbank.models.Frame { model: "m", system: "s", tools: [] }
+    assert bloodbank.models.body(p, f, items).contains("{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"low\"}}")
+    p.no_turns = true
+    assert !bloodbank.models.body(p, f, items).contains("output_config")
+}

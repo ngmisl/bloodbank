@@ -226,6 +226,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     k.decides = deciding(s, !o.yes)
     // Who names a model for one task means that one.
     if !o.model.is_empty() { k.small = "off" }
+    if !o.typed { k.thinking = thinking(s) }
     let code: u8 = try {
         let old: Option<bloodbank.work.Talk> = .None
         if o.again { match last_talk(k.host.site.project) { .Ok(t) => old = .Some(move t), .Err(why) => fail bloodbank.settings.Wrong { why } } }
@@ -258,6 +259,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     let wire = if m.program is .Some(_) { bloodbank.models.Wire.Chat } else { m.engine.provider.wire }
     if !small.is_empty() && a.simple >= 0.85 && a.needs <= 0.3 { if small_answer(mut t, mut k, wire, small, words, mut show)? is .Some(said) { return said } }
     if !a.tool.is_empty() { show.note("Hint for the model: ${a.tool}") }
+    let level = level_of(mut m, k.thinking, t.head, if a.work == .Usual { bloodbank.work.work_in(words) } else { a.work }, mut show)
     match m.program {
         .Some(p) => {
             let dir = "${store(t.head.project)}/ask-${std.sys.Process.pid()}"
@@ -269,10 +271,22 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
                     bloodbank.settings.private_file("$dir/decider", k.decides.name(k.config, t.head.model, mut show)?)?
                 } catch { std.sys.IoError { kind, path } => fail bloodbank.work.Lost { why: "$path: $kind" }, _ => ? }
             }
-            bloodbank.work.program_turn(mut t, p, dir, words, a.hint(p.searches), mut show)?
+            bloodbank.work.program_turn(mut t, p, dir, words, a.hint(p.searches), level, mut show)?
         }
-        _ => bloodbank.work.turn(mut t, mut m.engine, mut k, words, a.hint(false), mut show)?
+        _ => bloodbank.work.turn(mut t, mut m.engine, mut k, words, a.hint(false), level, mut show)?
     }
+}
+
+/// How hard the model thinks for this message: as in the whole conversation, or as the user set it for this kind of work.
+priv fn level_of(mut m: Mind, h: bloodbank.work.Thinking, head: bloodbank.work.Head, w: bloodbank.work.Work, mut show: bloodbank.screen.Screen) -> str
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    // The summary comes in the middle of the work. Then there should be no need to ask.
+    if h.wish(.Handover, head.effort) is .Some(_) { let _ = levels_now(mut m, head.model) }
+    let .Some(wish) = h.wish(w, head.effort) else { return head.effort.clone() }
+    let next = levels_now(mut m, head.model).nearest(wish)
+    if next.is_empty() || next == head.effort { return head.effort.clone() }
+    show.note("It thinks with $next, because ${w.why()}")
+    next
 }
 
 /// The program of a maker, ready to run.
@@ -359,10 +373,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
             if c.provider is .Some(p) { mind.engine = bloodbank.work.engine(t, p) }
             let same = t.clone()
             if o.effort is .Some(e) {
-                if e != t.head.effort {
-                    same.think(level_for(mut mind, name, e, o.typed, mut show)?)?
-                    mind.engine.frame.effort = same.head.effort.clone()
-                }
+                if e != t.head.effort { same.think(level_for(mut mind, name, e, o.typed, mut show)?)? }
             }
             return (move same, move mind)
         }

@@ -19,6 +19,8 @@ pub linear struct Kit {
     decides: bloodbank.decide.Deciding = bloodbank.decide.Deciding {}
     /// The model for simple messages: auto, off, or service/model.
     small: str = "off"
+    /// How hard the model thinks for some kinds of work.
+    thinking: Thinking = Thinking {}
 }
 
 pub fn Kit.new(move host: bloodbank.hands.Host, clojure: bool, move config: str, move searches: Vec<bloodbank.settings.Search>, move others: Vec<bloodbank.others.Server>) -> Kit {

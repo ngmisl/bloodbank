@@ -11,6 +11,8 @@ pub struct Ahead {
     needs: f64 = 1.0
     /// How likely it is that a small model could give the answer.
     simple: f64 = 0.0
+    /// What kind of work it is, if that is clear.
+    work: Work = .Usual
     /// Whether anybody has looked at all.
     known: bool = false
 }
@@ -52,9 +54,17 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
         bloodbank.decide.Question { name: "needs_tool", ask: "Does the assistant need one of its tools for this message, rather than answering with words alone?", kind: .YesNo { yes: "It has to look at files, run something, or find something out", no: "It can answer from what it knows and from what was said" } }
     ]
     if small { questions.push(bloodbank.decide.Question { name: "simple", ask: "Could a small, cheap language model answer this message well, all by itself?", kind: .YesNo { yes: "It is small talk, general knowledge, a short translation, a rewording or the like, and the message alone is enough to answer it", no: "It is about the project, its files or its code, it builds on what was said before, or it needs tools, new facts or careful thinking" } }) }
+    let asks = k.thinking.asks() && work_in(text) == .Usual
+    if asks { questions.push(bloodbank.decide.Question { name: "work", ask: "What kind of work does the user ask for with this message?", kind: .Choice { all: [
+        ("git", "Only version control: a commit, its message, a push, merge, rebase, branch, tag or pull request, and no change to what the files say")
+        ("easy", "A small job that needs hardly any thought: a quick question, a rename, a typo, formatting, moving a file, one clear small change")
+        ("hard", "Something to think hard about: a plan, a design, a decision with much at stake, a bug that is hard to find, an algorithm, a proof")
+        ("usual", "Everything else, such as writing, changing, testing or explaining code")
+    ] } }) }
     let a = k.decides.ask(state, questions, mut show)?
-    if a.len() < 2 { return Ahead {} }
-    let out = Ahead { known: true, needs: a[1].yes() ?? 1.0, simple: if a.len() > 2 { a[2].yes() ?? 0.0 } else { 0.0 } }
+    if a.len() < questions.len() { return Ahead {} }
+    let out = Ahead { known: true, needs: a[1].yes() ?? 1.0, simple: if small { a[2].yes() ?? 0.0 } else { 0.0 } }
+    if asks { if a[a.len() - 1] is .Choice { name, p } { if p >= 0.6 { out.work = work_of(name) } } }
     // Only if both answers say the same.
     if a[0] is .Choice { name, p } { if p >= 0.6 && out.needs >= 0.7 && name != NONE && name != HERE { out.tool = name.clone() } }
     out

@@ -109,8 +109,29 @@ Ctrl-S for good. Without the screen:
 
 The levels are those that the service names for the model. If it names none, the usual ones are offered, and one that
 is refused is replaced by the nearest that works. Of Codex's list, `ultra` and `persistent` are left out: they are ways
-to work with helpers or for hours, no levels. In a long conversation with Claude, a change can cost once more the full
-price of all that was said before, because the service then reads it anew.
+to work with helpers or for hours, no levels.
+
+Not all work needs the same amount of it. A commit is no reason to think hard, so some kinds of work can have a level of
+their own. It counts for that one message and all that follows from it, and then the conversation is back at its usual one:
+
+| | For | Usually |
+|---|---|---|
+| `think_git` | git work and nothing else: commits, branches, merges, pull requests | `low`, or less if you already have less |
+| `think_easy` | a small job: a quick question, a rename, a typo, formatting | the same |
+| `think_hard` | plans, designs, bugs that are hard to find, or when you write "think hard" | the same |
+| `think_handover` | the summary of a long conversation | the same |
+| `cells_think` | the blood cells | the same |
+
+    bloodbank set think_hard xhigh
+    bloodbank set think_git same       git work gets no level of its own
+
+Git work is recognised by its words, such as "commit this and push". For everything else, and for other languages, the
+decision model below says what kind of work it is; without one, the first line and "think hard" still work. You are told
+whenever another level is used. `--think` on the command line wins over all of this.
+
+With a key for Anthropic and a model from Claude Opus 5 on, a change of the level becomes a part of the conversation, so
+that what was said before stays in the service's cache. With other models that are talked to in Anthropic's way, a change
+in a long conversation can cost the full price of all that was said before once more.
 
 ## A small model decides first
 
@@ -245,6 +266,7 @@ once. Most count from the next message on; where something has to start anew fir
 | | |
 |---|---|
 | `model`, `think` | the model, and how hard it thinks |
+| `think_git`, `think_easy`, `think_hard`, `think_handover` | how hard it thinks for some kinds of work: see above |
 | `context` | how full a conversation may get before it is cleaned, in percent. Usually 45, or `off` |
 | `output` | how many tokens of a command's output the model gets to read. Usually 6000 |
 | `decide`, `small` | the decision model, and the model for simple messages |
@@ -269,7 +291,8 @@ it. All parts are optional.
     }
 
 `api` is `chat`, `responses` or `messages`. MCP servers run outside the sandbox, because they are your programs;
-you are asked before one of their tools is used. What `env` names, commands can see, and so can the model.
+you are asked before one of their tools is used. A service with `"anthropic": true` is a gateway that leads to Anthropic
+itself, such as that of a company. What `env` names, commands can see, and so can the model.
 
 ## Long conversations
 
@@ -307,7 +330,7 @@ Short output stays as it is. When something was left out, the agent is told, and
   Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers.
   None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little.
   This is a test, not a proof.
-- **Agent:** 124 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+- **Agent:** 128 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
   connections, permissions, search, pages, MCP, long conversations and cleaning them, settings, thinking levels, decision models, `init` and `install`.
 - **The screen:** 17 tests at a terminal: talking, questions, stopping, menus, settings, mouse, pasting, pictures, five sizes from 12 to
   200 columns, text that tries to steer the terminal, and each side being killed. 11 more line by line, and 7 of the part

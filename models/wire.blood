@@ -30,6 +30,10 @@ pub struct Provider {
     /// What this service turned out not to know. Learned from its complaints.
     no_usage: bool = false
     no_secret: bool = false
+    /// It takes no change of the thinking level within a conversation.
+    no_turns: bool = false
+    /// It is Anthropic itself, behind another address.
+    anthropic: bool = false
 }
 
 /// What stays the same for the whole conversation.
@@ -175,7 +179,8 @@ pub fn without_thoughts(item: str) -> Option<str> {
 pub fn path_of(w: Wire) -> str { match w { .Chat => "/chat/completions", .Responses => "/responses", .Messages => "/messages" } }
 
 /// The request for the next answer.
-pub fn body(p: Provider, f: Frame, items: [str]) -> str {
+pub fn body(p: Provider, f: Frame, every: [str]) -> str {
+    let items: Vec<str> = if p.no_turns { every.to_vec().filter({ i => !i.starts_with(TURN) }) } else { every.to_vec() }
     let b = "{\"model\":${q(f.model)},\"stream\":true"
     let tools = ""
     for t in f.tools {
@@ -207,14 +212,14 @@ pub fn body(p: Provider, f: Frame, items: [str]) -> str {
             if !f.effort.is_empty() { b.push(",\"reasoning\":{\"effort\":${q(f.effort)}}") }
             if !f.mark.is_empty() { b.push(",\"prompt_cache_key\":${q(f.mark)}") }
             if !tools.is_empty() { b.push(",\"tools\":[$tools]") }
-            b.push(",\"input\":[${std.text.join(items.to_vec(), ",")}]")
+            b.push(",\"input\":[${std.text.join(items, ",")}]")
         }
         .Messages => {
             b.push(",\"max_tokens\":${f.longest},\"cache_control\":{\"type\":\"ephemeral\"},\"system\":${q(f.system)}")
             if f.thinks { b.push(r#","thinking":{"type":"adaptive","display":"summarized"}"#) }
             if !f.effort.is_empty() { b.push(",\"output_config\":{\"effort\":${q(f.effort)}}") }
             if !tools.is_empty() { b.push(",\"tools\":[$tools]") }
-            b.push(",\"messages\":[${std.text.join(items.to_vec(), ",")}]")
+            b.push(",\"messages\":[${std.text.join(items, ",")}]")
         }
     }
     if !p.extra.is_empty() { b.push(","); b.push(p.extra) }
@@ -222,7 +227,26 @@ pub fn body(p: Provider, f: Frame, items: [str]) -> str {
     b
 }
 
-pub fn is_anthropic(p: Provider) -> bool { p.base.starts_with("https://api.anthropic.com") }
+pub fn is_anthropic(p: Provider) -> bool { p.anthropic || p.base.starts_with("https://api.anthropic.com") }
+
+/// Claude models that take another level in the middle of a conversation without reading all of it anew, and the level
+/// that each has by itself. An empty word for all others.
+pub fn turns_usual(p: Provider, model: str) -> str {
+    if p.wire != .Messages || !is_anthropic(p) || p.no_turns { return "" }
+    for (m, l) in [("claude-opus-5-6", "medium"), ("claude-opus-5-5", "medium"), ("claude-sonnet-5-6", "medium"), ("claude-haiku-5-5", "medium"), ("claude-sonnet-5-5", "high"), ("claude-opus-5", "high"), ("claude-fable-5-2", "high"), ("claude-fable-5-1", "high"), ("claude-mythos-5-2", "high"), ("claude-mythos-5-1", "high")] { if model == m { return l.clone() } }
+    ""
+}
+
+priv const TURN: str = "{\"role\":\"system\",\"content\":[],\"output_config\":"
+
+/// The change as a part of the conversation. It counts from the message of the user before it, until the next one.
+pub fn level_item(level: str) -> str { "$TURN{\"effort\":${q(level)}}}" }
+/// The level that counts at the end of the conversation, if it changed within.
+pub fn turns_in(items: [str]) -> str {
+    let out = ""
+    for i in items { if i.starts_with(TURN) { out = i[TURN.len() + "{\"effort\":\"".len()..i.len() - 3].clone() } }
+    out
+}
 
 pub fn headers_of(p: Provider) -> Vec<str> {
     let out: Vec<str> = ["Content-Type: application/json"]

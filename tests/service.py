@@ -12,7 +12,7 @@ import base64, http.server, json, threading, time, traceback
 # How hard each model can think. `mute` has some levels and tells nobody.
 # What they can see: `small` says that it takes only text, `mute` refuses pictures without having said so.
 SEES = {"big": True, "small": False}
-LEVELS = {"big": ["low", "medium", "high"], "small": [], "mute": ["minimal", "low", "high"]}
+LEVELS = {"big": ["low", "medium", "high"], "small": [], "mute": ["minimal", "low", "high"], **{m: ["low", "medium", "high", "xhigh", "max"] for m in ("claude-opus-5-6", "claude-sonnet-5-6")}}
 
 
 class Service:
@@ -139,7 +139,8 @@ class Service:
 
     def level(self, b):
         """How hard the model should think."""
-        return b.get("reasoning_effort") or (b.get("reasoning") or {}).get("effort") or (b.get("output_config") or {}).get("effort") or ""
+        within = [x["output_config"]["effort"] for x in b.get("messages", []) if x["role"] == "system" and "output_config" in x]
+        return within[-1] if within else b.get("reasoning_effort") or (b.get("reasoning") or {}).get("effort") or (b.get("output_config") or {}).get("effort") or ""
 
     def loosely(self, b):
         """For the makers' own programs, which know themselves what their service wants."""
@@ -211,8 +212,15 @@ class Service:
         if h.headers.get("anthropic-version") != "2026-10-21": return "", 0, "version"
         for k in ("temperature", "top_p", "top_k", "stream_options"):
             if k in b: return "", 0, k + ": not permitted"
-        said, n, waiting = "", 0, []
+        said, n, waiting, before = "", 0, [], ""
         for x in b["messages"]:
+            if x["role"] == "system":
+                # Another level from here on, which newer models take after the words of the user.
+                if "mid-conversation-output-config-2026-07-01" not in h.headers.get("anthropic-beta", ""): return said, n, "messages.1.output_config: Extra inputs are not permitted"
+                if b["model"] != "claude-opus-5-6": return said, n, "output_config.effort requires a model that supports per-turn effort; this model does not"
+                if x["content"] != [] or list(x["output_config"]) != ["effort"] or x["output_config"]["effort"] not in LEVELS[b["model"]] or before != "user": return said, n, "a level in the wrong place"
+                before = "system"; continue
+            before = "results" if type(x["content"]) is list and any(y["type"] == "tool_result" for y in x["content"]) else x["role"]
             c = x["content"] if type(x["content"]) is list else [{"type": "text", "text": x["content"]}]
             if x["role"] == "user":
                 got = [y["tool_use_id"] for y in c if y["type"] == "tool_result"]

@@ -40,6 +40,10 @@ pub fn items() -> Vec<Item> {
     [
         Item { name: "model", key: "model", kind: .Model, usual: "none", about: "who answers: service/model, claude or codex", when: .NextTalk }
         Item { name: "think", key: "effort", kind: .Level, usual: "default", about: "how hard it thinks. default: as the model likes", when: .NextTalk }
+        Item { name: "think_git", key: "think_git", kind: .Level, usual: "low", about: "how hard it thinks when you only ask for git work: commits, branches, merges, pull requests. same: as in the rest of the conversation" }
+        Item { name: "think_easy", key: "think_easy", kind: .Level, usual: "the same", about: "how hard it thinks for a small job: a quick question, a rename, a typo, formatting. The decision model says which these are" }
+        Item { name: "think_hard", key: "think_hard", kind: .Level, usual: "the same", about: "how hard it thinks for plans, designs and bugs that are hard to find, or when you write: think hard" }
+        Item { name: "think_handover", key: "think_handover", kind: .Level, usual: "the same", about: "how hard it thinks when it writes the summary of a long conversation" }
         Item { name: "context", key: "context", kind: .Number { from: 20, to: 80, unit: "%", some: [30, 40, 45, 50, 60, 70], off: true }, usual: "45", about: "how full a conversation gets before it is cleaned: old tool output goes first, then the work goes on from a summary with the open todos. off: only when it is nearly full" }
         Item { name: "memory", key: "memory", kind: .Switch, usual: "on", about: "the agent keeps what matters about a project for later conversations", when: .NextTalk }
         Item { name: "cells", key: "cells", kind: .Words { all: [("auto", "the agent decides when to split work"), ("ask", "it asks you each time"), ("off", "one agent does everything")] }, usual: "auto", about: "blood cells: several agents that work at the same time", when: .NextTalk }
@@ -69,6 +73,7 @@ priv fn number(n: u64) -> str { if n == 0 { "off" } else { "$n" } }
 pub fn value_of(s: Settings, name: str) -> str {
     match name {
         "model" => s.model.clone(), "think" => s.effort.clone(), "context" => number(s.context), "memory" => if s.memory { "on" } else { "off" }
+        "think_git" => s.think_git.clone(), "think_easy" => s.think_easy.clone(), "think_hard" => s.think_hard.clone(), "think_handover" => s.think_handover.clone()
         "cells" => s.cells.clone(), "cells_at_once" => number(s.cells_at_once), "cells_model" => s.cells_model.clone(), "cells_think" => s.cells_think.clone()
         "cells_minutes" => number(s.cells_minutes), "output" => number(s.output), "net" => s.net.clone(), "look" => s.look.clone()
         "decide" => s.decide.clone(), "small" => s.small.clone(), _ => ""
@@ -90,7 +95,7 @@ pub fn Item.choices(i: Item) -> str {
         .Number { from, to, unit, off, .. } => "$from to $to${if unit.is_empty() { "" } else { " $unit" }}${if off { ", or off" } else { "" }}"
         .Model => "service/model, claude or codex, or default"
         .Either { all } => "${std.text.join(all.map({ a => a.0.clone() }), ", ")} or service/model"
-        .Level => "low, medium, high and so on, or default"
+        .Level => "low, medium, high and so on, ${if i.name == "think" { "" } else { "same " }}or default"
     }
 }
 
@@ -114,7 +119,7 @@ pub fn Item.read(i: Item, word: str) -> Option<str> {
         }
         .Model => .Some(std.json.encode(w))
         .Either { all } => if all.any({ a => a.0 == l }) { .Some(std.json.encode(l)) } else if w.contains("/") && !w.contains(" ") { .Some(std.json.encode(w)) } else { .None }
-        .Level => if bloodbank.models.level_rank(l) > 0 { .Some(std.json.encode(l)) } else { .None }
+        .Level => if l == "same" && i.name != "think" { .Some(if i.usual == "the same" { "" } else { "\"same\"" }) } else if bloodbank.models.level_rank(l) > 0 { .Some(std.json.encode(l)) } else { .None }
     }
 }
 

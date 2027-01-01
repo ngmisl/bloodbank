@@ -46,7 +46,7 @@ pub fn engine(t: Talk, p: bloodbank.models.Provider) -> Engine {
     let model = h.model[(h.model.find("/") ?? 0) + 1..h.model.len()].clone()
     Engine {
         provider: p.clone()
-        frame: bloodbank.models.Frame { model, system: h.system.clone(), tools: h.tools.clone(), effort: h.effort.clone(), longest: h.longest, thinks: h.thinks, mark: h.mark.clone() }
+        frame: bloodbank.models.Frame { model, system: h.system.clone(), tools: h.tools.clone(), effort: if bloodbank.models.turns_usual(p, model).is_empty() { h.effort.clone() } else { t.start.clone() }, longest: h.longest, thinks: h.thinks, mark: h.mark.clone() }
     }
 }
 
@@ -59,8 +59,8 @@ pub fn new_mark() -> str needs { std.sys.Clock, std.sys.Random } {
 }
 
 /// Everything until the model has nothing more to do. Gives its last words. `hint` goes to the model with the words of
-/// the user.
-pub fn turn(mut t: Talk, mut e: Engine, mut k: Kit, text: str, hint: str, mut show: bloodbank.screen.Screen) -> str
+/// the user. `level` is how hard it thinks this time.
+pub fn turn(mut t: Talk, mut e: Engine, mut k: Kit, text: str, hint: str, level: str, mut show: bloodbank.screen.Screen) -> str
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.models.Trouble, Lost } {
     let w = e.provider.wire
     let file = "${t.file}.ask"
@@ -69,23 +69,25 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     if t.head.blind && bloodbank.sight.named(k.host.out, meant(text)).len() > 0 { show.note("This model takes no pictures. It gets the text in them.") }
     t.add(Line { who: "user", text: text.clone(), items: [item] })?
     t.fresh += size
+    let level = level.clone()
     // The same call with the same answer, again and again, is a model that is stuck.
     let last = ""
     let same: u64 = 0
     let short: u64 = 0
     loop {
         if t.lines.len() > 2 && due(t, k.context) != .Nothing { make_room(mut t, mut e, k, file, mut show)? }
+        settle(mut t, mut e, level)?
         let r = try { bloodbank.models.ask(mut e.provider, e.frame, t.items, file, mut show)? } catch {
             bloodbank.models.Trouble { why, stopped, code } => {
                 show.rest()
                 if !stopped && (code == 400 || code == 422) {
-                    if bloodbank.models.levels_refused(why, e.frame.effort) is .Some(l) {
-                        let had = e.frame.effort.clone()
+                    if bloodbank.models.levels_refused(why, level) is .Some(l) {
+                        let had = level.clone()
                         let next = l.nearest(had)
                         show.note("This model has no thinking level $had. It goes on with ${if next.is_empty() { "what it does by itself" } else { next.clone() }}.")
-                        e.frame.effort = next.clone()
+                        level = next.clone()
                         e.levels = .Some(l)
-                        t.think(next)?
+                        if t.head.effort == had { t.think(next)? }
                         continue
                     }
                 }

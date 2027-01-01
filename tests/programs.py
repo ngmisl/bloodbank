@@ -94,6 +94,12 @@ def t_think(p):
     bad += c.run("run", "-c", "again please").expect(has=["second answer"])
     if last() != "high": bad.append("high was forgotten: %r" % last())
     bad += c.run("run", "--think", "ultra", "hello please").expect(code=2, err=["has no thinking level ultra"])
+    # Git work thinks less by itself, and only that.
+    c.service.scripts["commit"] = [{"text": "committed"}]
+    bad += c.run("run", "-c", "commit it").expect(has=["committed"], err=["It thinks with low, because this is git work"])
+    if last() != "low": bad.append("git work with %r" % last())
+    bad += c.run("run", "-c", "again please").expect(has=["second answer"])
+    if last() != "high": bad.append("after git work %r" % last())
     return c, bad
 def t_room(p):
     """The program is told when to clean, and `/handover` starts a new conversation from its notes."""

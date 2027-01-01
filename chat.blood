@@ -33,6 +33,7 @@ priv fn chat_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.
         let g = gate_for(o, s, project, true)
         let k = try { kit(s, o.net, mut show)? } catch { std.sys.IoError { kind, path } => { if kind != .Denied { tell("$path: $kind") }; return 2 } }
         k.decides = deciding(s, !o.yes)
+        k.thinking = thinking(s)
         let e = chat(o, s, g, mut k, mut show)
         k.stop()
         match e { .Left => 0, .Stopped => 143, .Failed => 1 }
@@ -160,7 +161,6 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
                     let want = level_word(words[1])
                     if !want.is_empty() && !l.has(want) { show.note("${t.head.model} has no thinking level ${bloodbank.screen.plain(want)}. It has ${l.line()}"); continue }
                     try { t.think(want)? } catch { bloodbank.work.Lost { why } => { tell(why); return .Failed } }
-                    m.engine.frame.effort = want.clone()
                     o.effort = .Some(want.clone())
                     show.note(if want.is_empty() { "The model decides itself how hard it thinks." } else { "It thinks with the level $want now." })
                     continue

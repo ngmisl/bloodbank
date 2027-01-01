@@ -145,7 +145,15 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
     items.push(bloodbank.models.said(w, handover_words(words)))
     let quiet = bloodbank.screen.Screen.silent()
     let notes = try {
-        let r = bloodbank.models.ask(mut e.provider, e.frame, items, file, mut quiet)?
+        let f = e.frame.clone()
+        let wish = k.thinking.wish(.Handover, t.head.effort) ?? t.head.effort.clone()
+        let want = match e.levels { .Some(l) => l.nearest(wish), _ => wish }
+        let usual = bloodbank.models.turns_usual(e.provider, f.model)
+        if !usual.is_empty() {
+            if other_level(level_so_far(t) ?? t.start, want, usual) is .Some(next) { items.push(bloodbank.models.level_item(next)) }
+        } else if w != .Messages { f.effort = want }
+        // The others that speak like Anthropic may read all of it anew for another level, which costs more than it saves.
+        let r = bloodbank.models.ask(mut e.provider, f, items, file, mut quiet)?
         t.input += r.usage.input
         t.cached += r.usage.cached
         t.output += r.usage.output
@@ -161,7 +169,8 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
     show.cleaned("Handover", 0, 0, "")
     let quiet = bloodbank.screen.Screen.silent()
     let wish = last_wish(t)
-    let notes = program_turn(mut t, p, dir, handover_words(words), "", mut quiet)?
+    let level = k.thinking.wish(.Handover, t.head.effort) ?? t.head.effort.clone()
+    let notes = program_turn(mut t, p, dir, handover_words(words), "", level, mut quiet)?
     t.lines.push(Line { who: "user", text: wish })
     handed(mut t, .Chat, k, notes, 0, mut show)?
 }

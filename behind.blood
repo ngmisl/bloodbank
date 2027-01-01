@@ -27,7 +27,7 @@ priv fn opened(t: bloodbank.work.Talk, o: Options, g: bloodbank.gate.Gate, on: b
     if from > 0 { to_window(.Note { text: "$from earlier entries are not shown." }) }
     for i in from..t.lines.len() {
         let l = t.lines[i]
-        if l.who != "session" && !l.text.trim().is_empty() { to_window(.Past { who: l.who.clone(), text: l.text.clone() }) }
+        if l.who != "session" && l.who != "level" && !l.text.trim().is_empty() { to_window(.Past { who: l.who.clone(), text: l.text.clone() }) }
     }
 }
 
@@ -104,6 +104,7 @@ priv fn behind_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, st
         if !o.yes { g.way = .Window }
         let k = kit(s, o.net, mut show)?
         k.decides = deciding(s, !o.yes)
+        k.thinking = thinking(s)
         let r = serve_window(mut o, mut s, mut g, mut k, mut show, watch)
         k.stop()
         r
@@ -189,7 +190,6 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
             .Think { level, keep } => {
                 if t.file.is_empty() { continue }
                 try { t.think(level)? } catch { bloodbank.work.Lost { why } => { to_window(.Failed { why }); return 1 } }
-                m.engine.frame.effort = level.clone()
                 o.effort = .Some(level.clone())
                 if keep { try { bloodbank.settings.set_one(config_dir(), "effort", level)?; s = bloodbank.settings.load(config_dir())? } catch { bloodbank.settings.Wrong { why } => show.note("It could not be kept for next time: $why"), std.sys.IoError { kind, path } => show.note("It could not be kept for next time: $path: $kind") } }
                 continue

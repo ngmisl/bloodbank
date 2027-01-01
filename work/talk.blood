@@ -39,6 +39,8 @@ pub struct Talk {
     /// How long the conversation is: what the service counted last, and an estimate of what came after.
     used: u64 = 0
     fresh: u64 = 0
+    /// How hard the model was to think when the conversation began. Every request says so again.
+    start: str = ""
     /// How long it was at the first answer: the instructions, the tools, and what it began with.
     base: u64 = 0
     /// It went on in another file, because it was cleaned.
@@ -59,7 +61,7 @@ pub fn Talk.new(dir: str, move head: Head) -> Talk needs { std.sys.Fs } fails { 
         std.sys.Fs.make_dir_all(dir)?
         bloodbank.settings.private_file(file, "${std.json.encode(head)}\n")?
     } catch { std.sys.IoError { kind, path } => fail Lost { why: "the conversation can't be kept: $path: $kind" } }
-    Talk { file, head: move head, lines: [], items: [] }
+    Talk { file, start: head.effort.clone(), head: move head, lines: [], items: [] }
 }
 
 pub fn Talk.load(file: str) -> Talk needs { std.sys.Fs } fails { Lost } {
@@ -67,7 +69,7 @@ pub fn Talk.load(file: str) -> Talk needs { std.sys.Fs } fails { Lost } {
     let rows: Vec<str> = text.lines()
     if rows.len() == 0 { fail Lost { why: "$file is empty" } }
     let head = try { std.json.decode<Head>(rows[0])? } catch { _ => fail Lost { why: "$file is no conversation" } }
-    let t = Talk { file: file.clone(), head, lines: [], items: [] }
+    let t = Talk { file: file.clone(), start: head.effort.clone(), head, lines: [], items: [] }
     for i in 1..rows.len() {
         // The last line may be half written.
         let l = try { std.json.decode<Line>(rows[i])? } catch { _ => break }
@@ -133,7 +135,7 @@ pub fn tale(t: Talk, table: bloodbank.tokens.Table, max: u64) -> str {
     while i > 0 {
         i -= 1
         let l = t.lines[i]
-        if l.who == "session" || l.who == "shaken" || l.text.trim().is_empty() { continue }
+        if l.who == "session" || l.who == "shaken" || l.who == "level" || l.text.trim().is_empty() { continue }
         let row = "${l.who}: ${bloodbank.models.first_chars(l.text, if l.who == "tools" { 600 } else { 3000 })}"
         let n = bloodbank.tokens.count(table, row) + 1
         if n > left { break }

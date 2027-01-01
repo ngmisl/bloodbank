@@ -145,6 +145,8 @@ pub fn brief_ask(url: str, headers: [str], file: str, seconds: u64) -> (u64, str
 pub fn ask(mut p: Provider, f: Frame, items: [str], file: str, mut show: bloodbank.screen.Screen) -> Reply
 needs { Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
     let tries: u64 = 0
+    let within = turns_in(items)
+    let f = f.clone()
     loop {
         try {
             let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .Truncate, 0o600)?
@@ -152,16 +154,19 @@ needs { Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails 
             std.sys.Fs.write_all(fd, body(p, f, items))?
         } catch { std.sys.IoError { kind, path } => fail Trouble { why: "$path: $kind" } }
         let s = Stream.new(p.wire)
+        let headers = headers_of(p)
+        if !p.no_turns && !within.is_empty() { headers.push("anthropic-beta: mid-conversation-output-config-2026-07-01") }
         let wait: u64 = 0
         let why = ""
         try {
-            let (h, text) = once("${p.base}${path_of(p.wire)}", headers_of(p), file, 0, mut s, mut show)?
+            let (h, text) = once("${p.base}${path_of(p.wire)}", headers, file, 0, mut s, mut show)?
             if h.code == 200 {
                 if s.trouble.is_empty() && !s.closed && s.parts.len() == 0 && !text.trim().is_empty() { s.trouble = complaint(text) }
                 if s.trouble.is_empty() && s.closed { return s.finish() }
                 why = if s.trouble.is_empty() { "the answer broke off" } else { s.trouble.clone() }
             } else {
                 why = complaint(text)
+                if !within.is_empty() && !p.no_turns && (h.code == 400 || h.code == 422) && (why.contains("output_config") || why.contains("per-turn")) { p.no_turns = true; f.effort = within.clone(); continue }
                 if learns(mut p, h.code, why) { continue }
                 if !(h.code == 408 || h.code == 409 || h.code == 429 || h.code >= 500) { fail Trouble { why: explain(p, h.code, why), code: h.code } }
                 why = "${h.code}: $why"
