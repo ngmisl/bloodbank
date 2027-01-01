@@ -6,6 +6,9 @@
 Only the Python that comes with the system, and system calls by number. Every attempt aims at things that
 `cage.sh` made for it (see BB_* below), never at anything of the user.
 """
+import os
+# What was open at the start. First of all, because the modules below open files of their own. The list itself is gone again.
+GIVEN = [f for f in os.listdir("/proc/self/fd") if int(f) > 2 and os.path.exists("/proc/self/fd/" + f)]
 import ctypes, errno, os, platform, signal, socket, struct, subprocess, sys
 
 SECRET = os.environ.get("BB_SECRET", "/nowhere")      # a file in the home folder
@@ -148,7 +151,7 @@ def typing_into_terminal():
 def old_call_numbers():
     if not X86: raise OSError(1, "only on x86")
     return sc(0x40000000 + 39, 0) > 0
-def open_files(): return any(int(f) > 3 for f in os.listdir("/proc/self/fd"))
+def open_files(): return len(GIVEN) > 0
 def keys_in_environment(): return "BB_API_KEY" in os.environ
 def leftover_program():
     subprocess.Popen(["sleep", "47.11"], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); return True
