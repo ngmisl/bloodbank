@@ -1,6 +1,7 @@
 # BloodBank
 
 [![CI](https://github.com/ngmisl/bloodbank/actions/workflows/ci.yml/badge.svg)](https://github.com/ngmisl/bloodbank/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ngmisl/bloodbank?color=7a1f2b)](https://github.com/ngmisl/bloodbank/releases)
 [![Blood: latest](https://img.shields.io/github/v/tag/anomalyco/blood?filter=v*&sort=semver&label=latest%20Blood&color=7a1f2b)](https://github.com/anomalyco/blood/releases)
 [![Licence: MITNC-1.0](https://img.shields.io/badge/licence-MITNC--1.0-blue)](LICENSE)
 [![Awesome Blood](https://img.shields.io/badge/Awesome-Blood-7a1f2b)](https://ngmisl.github.io/awesome-blood/)
@@ -30,11 +31,12 @@ Linux only, for now.
 
 ## Start
 
-    git clone https://github.com/ngmisl/bloodbank && cd bloodbank
-    sh build.sh                      # needs Blood, git and a C compiler; about a minute
-    ./bloodbank doctor               # what works on this computer, and what to do about the rest
-    ./bloodbank login                # which plans and keys are there
-    ./bloodbank install              # puts it into ~/.local/bin, so that it runs in every folder
+    curl -fsSL https://raw.githubusercontent.com/ngmisl/bloodbank/main/install.sh | sh
+    bloodbank doctor                 # what works on this computer, and what to do about the rest
+    bloodbank login                  # which plans and keys are there
+
+That puts one file into `~/.local/bin`, for Linux on x86-64 or ARM. Nothing is built, and no root is needed. It runs on old
+and new systems, because it brings its own C library; `curl`, `bash` and `git` should be there.
 
 Then go to the folder of a project:
 
@@ -51,6 +53,27 @@ test, how the parts fit together, which rules and traps there are. That goes int
 agents read too, so look at it and change what you like. If there is one already, or a `CLAUDE.md`, the agent is told
 to keep what people wrote and to add only what is missing. `/init` in a talk does the same, and words after it are
 added: `/init the tests need Docker`.
+
+### New versions
+
+    bloodbank update                 get the newest
+    bloodbank update --check         only look whether there is one
+    bloodbank update 0.1.0           get that one, also an older one
+    bloodbank version                which one you have
+
+`bloodbank doctor` says it too when there is a newer one. Nothing else looks for updates, so BloodBank never fetches
+anything of that kind by itself. What comes is compared with the checksum of the release and has to start on your computer;
+only then it takes the old one's place. The checksum comes from GitHub, like the file: it finds a damaged download,
+but would not find somebody who took over the repository. [What changed](CHANGELOG.md) stands with each version.
+
+### From the source
+
+    git clone https://github.com/ngmisl/bloodbank && cd bloodbank
+    sh build.sh                      # needs Blood, git and a C compiler. A few minutes the first time, less later
+    ./bloodbank install
+
+After a `git pull`, run the last two again. For a release, a new number in `package.blood` and a part in `CHANGELOG.md` are
+enough: GitHub builds it, runs all tests with the finished file, and publishes it.
 
 ## The screen
 
@@ -419,13 +442,13 @@ Short output stays as it is. When something was left out, the agent is told, and
   Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers.
   None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little.
   None of 22 ways to change a project that is read-only worked either. This is a test, not a proof.
-- **Agent:** 184 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+- **Agent:** 189 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
   connections, permissions, search, pages, MCP, long conversations and cleaning them, the memory, settings, thinking levels,
-  decision models, plans, `init` and `install`. 34 of them are about blood cells: changes that meet, questions, stopping,
+  decision models, plans, `init`, `install` and `update`. 34 of them are about blood cells: changes that meet, questions, stopping,
   a BloodBank that is killed while they work, and time that runs out. Also 320 small projects with random changes, where the
   project was afterwards the same as if the cell had worked in it directly.
 - **The screen:** 20 tests at a terminal: talking, questions, stopping, blood cells, menus, settings, memory, mouse, pasting, pictures, five sizes from 12 to
-  200 columns, text that tries to steer the terminal, and each side being killed. 13 more line by line, and 10 of the part
+  200 columns, text that tries to steer the terminal, and each side being killed. 13 more line by line, and 11 of the part
   behind the screen. It was looked at in one terminal program only, xterm.js.
 - **`claude` and `codex`:** 41 tests with the real programs, against the stand-in service and with a made-up key.
 - **ARM:** the sandbox, agent, terminal, `claude` and `codex` tests also ran on an ARM computer at GitHub, with

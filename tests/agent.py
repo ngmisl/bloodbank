@@ -177,7 +177,7 @@ class Case:
         s.update(settings)
         json.dump(s, open(self.home + "/.config/bloodbank/settings.json", "w"))
         open(self.project + "/.env", "w").write("PASSWORD=topsecret\n")
-        self.env = {"PATH": os.environ["PATH"], "HOME": self.home, "STAND_KEY": "good-key", "XDG_DATA_HOME": base + "/share", **env}
+        self.env = {"PATH": os.environ["PATH"], "HOME": self.home, "STAND_KEY": "good-key", "XDG_DATA_HOME": base + "/share", "BLOODBANK_RELEASES": url + "/releases", **env}
 
     def run(self, *args, **k):
         r = subprocess.run([bank, *args], cwd=self.project, env={**self.env, **k.get("env", {})}, input=k.get("input", ""), capture_output=True, text=True, timeout=k.get("timeout", 25))
@@ -939,6 +939,93 @@ def t_install(w):
     left = [f for d in (own, c.home + "/links", c.home + "/other") for f in os.listdir(d)]
     if left != ["bloodbank"] * 3: bad.append("left behind: %s" % left)
     return c, bad
+class Releases:
+    """A stand-in for the releases at GitHub: what stands under which address."""
+    def __init__(self):
+        import http.server
+        self.pages = pages = {}; self.asked = asked = []
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path); b = pages.get(self.path)
+                self.send_response(200 if b is not None else 404); self.send_header("Content-Length", str(len(b or b""))); self.end_headers(); self.wfile.write(b or b"")
+            def log_message(self, *a): pass
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); self.url = "http://127.0.0.1:%d" % self.http.server_port
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+    def add(self, version, program, latest=True, sum=None):
+        import hashlib, io, platform, tarfile
+        f = io.BytesIO(); t = tarfile.open(fileobj=f, mode="w:gz"); i = tarfile.TarInfo("bloodbank"); i.size = len(program); i.mode = 0o755; t.addfile(i, io.BytesIO(program)); t.close()
+        cpu = "x86_64" if platform.machine() == "x86_64" else "arm64"; name = "bloodbank-%s-linux-%s.tar.gz" % (version, cpu)
+        list_ = "".join("%s  bloodbank-%s-linux-%s.tar.gz\n" % (sum or hashlib.sha256(f.getvalue()).hexdigest(), version, x) for x in ("arm64", "x86_64")).encode()
+        self.pages.update({"/download/v%s/%s" % (version, name): f.getvalue(), "/download/v%s/SHA256SUMS" % version: list_})
+        if latest: self.pages["/latest/download/SHA256SUMS"] = list_
+def made(c, version, release=True, to=None):
+    """This program as another version, without its tools."""
+    d = tempfile.mkdtemp(dir=c.dir); to = to or d + "/out"; os.makedirs(d + "/pack"); os.makedirs(os.path.dirname(to), exist_ok=True)
+    json.dump({"version": version, "commit": "abc1234", "blood": "0.0.1", "release": release}, open(d + "/pack/version", "w"))
+    subprocess.run([bank, "pack", d + "/pack", to], check=True, capture_output=True); return to
+def t_update(w):
+    """From one version to another and back. Whatever is wrong with what comes, the old one stays."""
+    if w != "chat": return None
+    c = Case("update", w); R = Releases(); c.env["BLOODBANK_RELEASES"] = R.url; me = made(c, "0.1.0", to=c.home + "/.local/bin/bloodbank"); bad = []
+    def go(*a, **k):
+        f = k.pop("me", me); env = {**c.env, **k.pop("env", {})}; r = subprocess.run([f, *a], cwd=c.project, env=env, capture_output=True, text=True, timeout=25)
+        c.out, c.err, c.code = r.stdout, r.stderr, r.returncode; return c
+    def is_(v, f=me):
+        o = subprocess.run([f, "version"], env=c.env, capture_output=True, text=True).stdout
+        return [] if o.startswith("bloodbank %s (abc1234, with Blood 0.0.1" % v) and os.access(f, os.X_OK) else ["it is %r, not %s" % (o, v)]
+    bad += go("update").expect(code=1, err=["nothing has been released yet"]) + is_("0.1.0")
+    R.add("0.1.0", open(me, "rb").read()); bad += go("update").expect(has=["0.1.0 is what you have, and it is the newest"]); bad += go("doctor").expect(has=["version 0.1.0 (abc1234, with Blood 0.0.1), the newest"])
+    R.add("0.10.2", open(made(c, "0.10.2"), "rb").read())
+    bad += go("doctor").expect(has=["There is 0.10.2: bloodbank update"]); R.asked.clear()
+    bad += go("update", "--check").expect(has=["There is 0.10.2. You have 0.1.0", "/releases/tag/v0.10.2"]) + is_("0.1.0")
+    if any("tar" in x for x in R.asked): bad.append("fetched too much: %s" % R.asked)
+    bad += go("update").expect(has=[me + " is 0.10.2 now. It was 0.1.0"]) + is_("0.10.2"); bad += go("update", "v0.1.0").expect(has=["is 0.1.0 now. It was 0.10.2"]) + is_("0.1.0")
+    bad += go("update", "9.9.9").expect(code=1, err=["there is no release 9.9.9"]); bad += go("update", "newest").expect(code=2, err=["no version"]); bad += go("update", "--hard").expect(code=2, err=["update to what?"])
+    # Damaged on the way, a program that does not start, one that is another version, and no network.
+    R.add("0.11.0", b"x" * 1000, sum="0" * 64); bad += go("update").expect(code=1, err=["not what was released. Nothing was changed"]) + is_("0.1.0")
+    for p in (b"\x7fELF" + b"x" * 1000, b"#!/bin/sh\nexit 1\n", b"#!/bin/sh\necho bloodbank 0.10.9\n"): R.add("0.11.0", p); bad += go("update").expect(code=1, err=["Nothing was changed"]) + is_("0.1.0")
+    R.pages["/latest/download/SHA256SUMS"] = b"<html>\n"; bad += go("update").expect(code=1, err=["has nothing for Linux"])
+    bad += go("update", env={"BLOODBANK_RELEASES": "http://127.0.0.1:1"}).expect(code=1, err=["could not be fetched"]); bad += go("update", env={"BLOODBANK_RELEASES": "http://example.com"}).expect(code=1, err=["http"]) + is_("0.1.0")
+    # Built by the user: in its own folder, and installed.
+    R.add("0.10.2", open(made(c, "0.10.2"), "rb").read()); src = made(c, "0.1.0", False, c.dir + "/source/bloodbank")
+    for n in ("build.sh", "package.blood"): open(c.dir + "/source/" + n, "w").close()
+    bad += go("update", me=src).expect(code=1, err=["git pull && sh build.sh", "install.sh | sh"]) + is_("0.1.0", src)
+    own = made(c, "0.10.2", False, c.dir + "/own/bloodbank"); bad += go("update", me=own).expect(has=["built here", "To take that one: bloodbank update 0.10.2"]); bad += go("update", "0.10.2", me=own).expect(has=["is 0.10.2 now"])
+    bad += go("update", me=made(c, "0.12.0", False)).expect(has=["which is older"])
+    if os.getuid():
+        os.chmod(os.path.dirname(me), 0o555); R.asked.clear(); bad += go("update").expect(code=1, err=["nothing can be written in"]) + is_("0.1.0"); os.chmod(os.path.dirname(me), 0o755)
+        if any("tar" in x for x in R.asked): bad.append("fetched it for nothing")
+    left = os.listdir(os.path.dirname(me)) + [x for x in os.listdir(c.home + "/.local/state/bloodbank") if "update" in x or "version" in x]
+    if left != ["bloodbank"]: bad.append("left behind: %s" % left)
+    R.http.shutdown(); return c, bad
+def t_update_open(w):
+    """An update in the middle of a conversation: what runs stops, and says why."""
+    c = Case("update-open", w); me = made(c, "0.1.0", to=c.home + "/.local/bin/bloodbank"); new = made(c, "0.2.0")
+    def swap(b, wire): shutil.copy2(new, me + ".new"); os.rename(me + ".new", me); return {"calls": [("shell", j({"command": "echo never > never"}))]}
+    c.service.scripts.update({"swap": [swap, lambda b, wire: {"text": "GOT " + last_result(b, wire)[0]}]})
+    r = subprocess.run([me, "run", "swap please"], input="", cwd=c.project, env=c.env, capture_output=True, text=True, timeout=25); c.out, c.err, c.code = r.stdout, r.stderr, r.returncode
+    bad = c.expect(has=["GOT BloodBank was updated while this conversation was open", "bloodbank -c"])
+    if os.path.exists(c.project + "/never"): bad.append("it ran in the new one")
+    return c, bad
+def t_installer(w):
+    """install.sh, as people run it: over a pipe."""
+    if w != "chat": return None
+    c = Case("installer", w); R = Releases(); text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "install.sh")).read(); own = c.home + "/.local/bin/bloodbank"; bad = []
+    def go(*a, text=text, env={}):
+        r = subprocess.run(["sh", "-s", *a], input=text, cwd=c.project, env={**c.env, "BLOODBANK_RELEASES": R.url, "TMPDIR": c.dir + "/tmp", **env}, capture_output=True, text=True, timeout=25); c.out, c.err, c.code = r.stdout, r.stderr, r.returncode
+        if os.listdir(c.dir + "/tmp"): bad.append("left behind: %s" % os.listdir(c.dir + "/tmp"))
+        return c
+    os.makedirs(c.dir + "/tmp"); bad += go().expect(code=1, err=["the newest release could not be fetched"])
+    R.add("0.3.0", b"x", sum="0" * 64); bad += go().expect(code=1, err=["not what was released. Nothing was installed"])
+    for part in range(1, len(text) - 12, 97): go(text=text[:part])
+    if os.path.exists(c.home + "/.local"): bad.append("something was installed")
+    R.add("0.3.0", open(made(c, "0.3.0"), "rb").read()); bad += go().expect(has=["fetching BloodBank 0.3.0", own + " is there", "bloodbank init"]); bad += go(c.home + "/else").expect(has=[c.home + "/else/bloodbank is there"])
+    for f in (own, c.home + "/else/bloodbank"):
+        if not subprocess.run([f, "version"], env=c.env, capture_output=True, text=True).stdout.startswith("bloodbank 0.3.0"): bad.append("what is there: " + f)
+    fake = c.dir + "/fake"; os.makedirs(fake)
+    for kind, cpu, why in (("Darwin", "arm64", "Linux only"), ("Linux", "riscv64", "no release for riscv64")):
+        open(fake + "/uname", "w").write("#!/bin/sh\n[ $1 = -s ] && echo %s || echo %s\n" % (kind, cpu)); os.chmod(fake + "/uname", 0o755); bad += go(env={"PATH": fake + ":" + c.env["PATH"]}).expect(code=1, err=[why])
+    R.http.shutdown(); return c, bad
 def t_connect(w):
     c = Case("connect", w)
     bad = c.run("run", "connectkey please", env={"SEARCH_KEY": "search-key"}).expect(has=["the user did not allow this"], hasnt=["search-key"])

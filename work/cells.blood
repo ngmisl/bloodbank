@@ -126,6 +126,7 @@ linear struct Running {
 
 /// Gives each task to a cell, and waits for all of them.
 fn Kit.cells(mut k: Kit, args: str, mut show: bloodbank.screen.Screen) -> bloodbank.hands.Answer needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    if k.host.replaced() { return bad(bloodbank.hands.REPLACED.clone()) }
     let a = try { std.json.decode<CellsArgs>(args)? } catch { _ => return bad("the arguments do not fit cells. It takes: ${cells_tool().schema}") }
     if a.cells.len() == 0 || a.cells.len() > MOST_TASKS { return bad("cells takes 1 to $MOST_TASKS tasks at a time") }
     let names: Vec<str> = []

@@ -73,6 +73,9 @@ SOFTWARE.
   blood-ocr contains trained models and methods from Tesseract and Leptonica, see its own THIRD_PARTY.md.
 - The playbook of [Awesome Blood](https://github.com/ngmisl/awesome-blood), MITNC-1.0.
 
+The released files also hold the C library [musl](https://musl.libc.org) (MIT licence). Its notice is `musl-copyright` in the
+same folder.
+
 ## Not included
 
 - [Babashka](https://github.com/babashka/babashka), which runs Clojure scripts (Eclipse Public License 1.0), is

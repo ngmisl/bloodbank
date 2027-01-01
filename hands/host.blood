@@ -10,7 +10,18 @@ pub struct Host {
     table: bloodbank.tokens.Table
     /// The most tokens of one answer.
     max: u64 = 6000
+    /// Which file `me` was at the start.
+    was: str = ""
 }
+
+/// Somebody put another version in the place of this one. The two may not understand each other.
+pub const REPLACED: str = "BloodBank was updated while this conversation was open, so this part stops here. Leave it, and go on with the new one: bloodbank -c"
+
+pub fn Host.of(move me: str, move site: bloodbank.cage.Site, move out: str, move table: bloodbank.tokens.Table) -> Host needs { std.sys.Fs } { Host { was: which(me), me, site, out, table } }
+
+priv fn which(file: str) -> str needs { std.sys.Fs } { try { let s = std.sys.Fs.lstat(file)?; "${s.dev} ${s.inode} ${s.modified.ns}" } catch { _ => "" } }
+
+pub fn Host.replaced(h: Host) -> bool needs { std.sys.Fs } { which(h.me) != h.was }
 
 pub struct Answer {
     text: str
@@ -88,6 +99,7 @@ pub fn asks(h: Host, name: str, args: str) -> Option<Ask> {
 
 /// Runs a tool of the cage.
 pub fn call(h: Host, name: str, args: str) -> Answer needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if h.replaced() { return Answer { text: REPLACED, bad: true } }
     try {
         match name {
             "shell" => {

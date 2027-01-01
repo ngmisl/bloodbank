@@ -1,59 +1,142 @@
 name: Release
 
-# git tag v0.1.0 && git push origin v0.1.0
-# Started by hand it builds the programs, but publishes nothing.
+# A new number in package.blood, pushed to main, becomes a release: built, tested, and published with what CHANGELOG.md says
+# about it. If that number is released already, nothing happens.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [package.blood, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency: release
+
 jobs:
-  build:
-    strategy:
-      matrix:
-        include:
-          - { os: ubuntu-24.04, name: linux-x86_64 }
-          - { os: ubuntu-24.04-arm, name: linux-arm64 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    env:
-      # Without this, Blood builds for the processor of the build machine, and others may not run it.
-      BLOOD_CPU: generic
+  number:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      number: ${{ steps.look.outputs.number }}
+      new: ${{ steps.look.outputs.new }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number=$(sed -n 's/^ *version: "\([0-9.]*\)".*/\1/p' package.blood | head -1)
+          echo "$number" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+'
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          if gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | grep -qxF "v$number"; then new=false; else new=true; fi
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "$number, new: $new"
+          # What is new has to be written down first.
+          awk -v n="## $number" '$0 == n { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md | grep -q '[a-z]'
+
+  build:
+    needs: number
+    if: needs.number.outputs.new == 'true'
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-26.04, cpu: x86_64 }
+          - { os: ubuntu-24.04-arm, cpu: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      NUMBER: ${{ needs.number.outputs.number }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y clang lld musl-dev xvfb xclip
       - name: Install Blood
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/install.sh" https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh
           sh "$RUNNER_TEMP/install.sh"
           "$HOME/.blood/bin/blood" --version
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: blood pkg update && blood test
-      - run: sh build.sh
-      - run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0 && sh tests/both.sh ./bloodbank && python3 -I tests/agent.py ./bloodbank
-      - run: tar -czf "bloodbank-${{ matrix.name }}.tar.gz" bloodbank LICENSE THIRD_PARTY.md README.md
+      - run: sh build.sh --release
+      - name: It is what it says, and needs no C library
+        run: |
+          ./bloodbank version
+          ./bloodbank version | grep -qE "^bloodbank $NUMBER \($(git rev-parse --short=7 HEAD), with Blood [0-9.]+\)$"
+          for f in bloodbank .build/pack/bin/*; do file "$f" | grep -q "statically linked" || { echo "$f"; exit 1; }; done
+      - name: It starts on other systems, old ones too
+        run: |
+          for system in ubuntu:20.04 debian:11 fedora:latest alpine:latest; do
+            echo "== $system"
+            docker run --rm -v "$PWD/bloodbank:/bloodbank:ro" "$system" /bloodbank version
+            test "$(echo 'hello world' | docker run --rm -i -v "$PWD/bloodbank:/bloodbank:ro" "$system" /bloodbank tokens | head -1)" = "$(echo 'hello world' | ./bloodbank tokens | head -1)"
+          done
+      # The same tests as for every change, with the very file that is released.
+      - name: Follow the doctor
+        run: |
+          ./bloodbank doctor > "$RUNNER_TEMP/said" || true
+          grep 'sudo tee /etc/apparmor.d/bloodbank' "$RUNNER_TEMP/said" | sh
+          ./bloodbank doctor | tee "$RUNNER_TEMP/said" || true
+          grep '✓ sandbox' "$RUNNER_TEMP/said"
+      - run: ./bloodbank add clojure
+      - run: sh tests/both.sh ./bloodbank
+      - run: python3 -I tests/agent.py ./bloodbank
+      - run: python3 -W ignore -I tests/talk.py ./bloodbank
+      - run: python3 -I tests/behind.py ./bloodbank
+      - run: python3 -W ignore -I tests/window.py ./bloodbank
+      - run: npm install --prefix "$RUNNER_TEMP/programs" @anthropic-ai/claude-code @openai/codex
+      - run: python3 -W ignore -I tests/programs.py ./bloodbank
+        env:
+          BB_PROGRAMS: ${{ runner.temp }}/programs/node_modules/.bin
+      - run: tar -czf "bloodbank-$NUMBER-linux-${{ matrix.cpu }}.tar.gz" bloodbank LICENSE THIRD_PARTY.md
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.name }}
+          name: ${{ matrix.cpu }}
           path: bloodbank-*.tar.gz
           if-no-files-found: error
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: build
-    runs-on: ubuntu-24.04
+    needs: [number, build]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      NUMBER: ${{ needs.number.outputs.number }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
+          path: files
           merge-multiple: true
-      - run: sha256sum bloodbank-*.tar.gz | tee SHA256SUMS.txt
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes bloodbank-*.tar.gz SHA256SUMS.txt
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v n="## $NUMBER" '$0 == n { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          printf '\nInstall: `curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | sh`. Update: `bloodbank update`.\n' "$GITHUB_REPOSITORY" >> notes.md
+          cd files
+          test "$(ls bloodbank-*.tar.gz | wc -l)" = 2
+          sha256sum bloodbank-*.tar.gz | tee SHA256SUMS
+          gh release create "v$NUMBER" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "BloodBank $NUMBER" --notes-file ../notes.md bloodbank-*.tar.gz SHA256SUMS
+
+  # As people get it.
+  after:
+    needs: [number, publish]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - env:
+          NUMBER: ${{ needs.number.outputs.number }}
+        run: |
+          sh install.sh
+          ~/.local/bin/bloodbank version | grep -F "bloodbank $NUMBER "
+          ~/.local/bin/bloodbank update | grep -F "$NUMBER is what you have, and it is the newest"

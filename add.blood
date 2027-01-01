@@ -6,8 +6,12 @@ namespace bloodbank
 priv fn more_dir() -> str needs { std.sys.Env } { "${data_dir()}/more" }
 
 /// Fetches an address into a file, or fails with what curl says.
-priv fn fetch_to(url: str, file: str) needs { std.sys.Process } fails { bloodbank.settings.Wrong } {
-    let o = try { std.sys.run_bytes(std.sys.Command { program: "curl", args: ["-q", "-fsSL", "--proto", "=https", "--retry", "2", "--connect-timeout", "20", "--max-time", "900", "-o", file.clone(), url.clone()], cwd: "", stdout: .Null, stderr: .Capture, timeout_ns: 920000000000 }, 100000)? } catch {
+priv fn fetch_to(url: str, file: str) needs { std.sys.Process } fails { bloodbank.settings.Wrong } { fetch_in(url, file, 900)? }
+
+priv fn fetch_in(url: str, file: str, seconds: u64) needs { std.sys.Process } fails { bloodbank.settings.Wrong } {
+    // Without encryption only from this computer or the network around it.
+    let how = if url.starts_with("http://") && bloodbank.models.is_near(url) { "=http" } else { "=https" }
+    let o = try { std.sys.run_bytes(std.sys.Command { program: "curl", args: ["-q", "-fsSL", "--proto", how, "--retry", "2", "--connect-timeout", "${std.num.min<u64>(seconds, 20)}", "--max-time", "$seconds", "-o", file.clone(), url.clone()], cwd: "", stdout: .Null, stderr: .Capture, timeout_ns: (seconds + 20) * 1000000000 }, 100000)? } catch {
         std.sys.IoError { kind, .. } => fail bloodbank.settings.Wrong { why: "curl did not start: $kind" }
     }
     if !(o.status is .Code { code: 0 }) { fail bloodbank.settings.Wrong { why: "$url could not be fetched: ${std.text.from_utf8_lossy(o.stderr).trim()}" } }
@@ -88,6 +92,7 @@ priv fn doctor_command() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, s
         .Ok(_) => out.push("✓ sandbox: commands see only the project, and write only there")
         .Err(said) => { bad = true; out.push("✗ sandbox: it does not work here, so BloodBank runs no commands.\n  ${why_no_cage(said).trim().replace("\n", "\n  ")}") }
     }
+    out.push(version_line(dir))
     if program("curl").is_empty() { bad = true; out.push("✗ curl: missing. BloodBank talks to models with it") } else { out.push("✓ curl") }
     let tools = bank()
     out.push(if tools.is_empty() { "- its own tools: this build carries none. Build it with: sh build.sh" } else { "✓ its own tools: ${std.text.join((std.sys.Fs.list("$tools/bin") ?? []).map({ e => e.name.clone() }), ", ")}" })

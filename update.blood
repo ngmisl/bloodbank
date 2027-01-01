@@ -1,0 +1,177 @@
+namespace bloodbank
+
+// Versions: which one this is, and getting another one from GitHub.
+
+/// What `build.sh` packs about a build.
+@derive(std.Json, Eq, Show)
+struct Version {
+    version: str = ""
+    commit: str = ""
+    blood: str = ""
+    /// Built for others, not by the user.
+    release: bool = false
+}
+
+priv const HOME_PAGE: str = "https://github.com/ngmisl/bloodbank"
+
+/// Where the releases are. A copy of them in a network of one's own can be named, and the tests do so.
+priv fn releases() -> str needs { std.sys.Env } { std.sys.Env.var("BLOODBANK_RELEASES") ?? "$HOME_PAGE/releases" }
+
+priv fn version_of(file: str) -> Version needs { std.sys.Fs } {
+    try { std.json.decode<Version>(bloodbank.bank.text(file, "version") ?? "")? } catch { _ => Version {} }
+}
+
+priv fn this_version() -> Version needs { std.sys.Fs, std.sys.Process } { version_of(std.sys.Process.self_path() ?? "") }
+
+fn Version.says(v: Version) -> str {
+    if v.version.is_empty() { return "built without a version" }
+    let more: Vec<str> = []
+    if !v.commit.is_empty() { more.push(v.commit.clone()) }
+    if !v.blood.is_empty() { more.push("with Blood ${v.blood}") }
+    if !v.release { more.push("built here") }
+    if more.len() == 0 { v.version.clone() } else { "${v.version} (${std.text.join(more, ", ")})" }
+}
+
+/// The three numbers of a version. Nothing else is one.
+priv fn numbers(v: str) -> Option<[u64; 3]> {
+    let all = v.split(".")
+    if all.len() != 3 { return .None }
+    let out: [u64; 3] = [0, 0, 0]
+    for i in 0u64..3 {
+        if all[i].is_empty() || all[i].len() > 9 { return .None }
+        for b in std.bytes.of_str(all[i]) { if b < 48 || b > 57 { return .None } }
+        out[i] = std.num.parse_u64(all[i]) ?? return .None
+    }
+    .Some(out)
+}
+
+/// Whether `a` comes after `b`. What has no version comes before all that have one.
+fn newer(a: str, b: str) -> bool {
+    let .Some(x) = numbers(a) else { return false }
+    let .Some(y) = numbers(b) else { return true }
+    for i in 0u64..3 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+@derive(Eq, Show)
+priv struct Release { version: str, file: str, sum: str }
+
+/// The file for this kind of computer, from the list that each release has: a checksum and a name per line. The version
+/// is in the name.
+priv fn release_in(list: str, machine: str) -> Option<Release> {
+    for l in list.lines() {
+        let words = std.text.split_whitespace(l)
+        if words.len() != 2 || words[0].len() != 64 { continue }
+        let name = if words[1].starts_with("*") { words[1][1..words[1].len()].clone() } else { words[1].clone() }
+        let (head, tail) = ("bloodbank-", "-linux-$machine.tar.gz")
+        if !name.starts_with(head) || !name.ends_with(tail) || name.len() <= head.len() + tail.len() { continue }
+        let version = name[head.len()..name.len() - tail.len()].clone()
+        if numbers(version) is .None { continue }
+        return .Some(Release { version, file: name, sum: words[0].lower() })
+    }
+    .None
+}
+
+priv fn machine() -> str { if std.os.host_cpu() is .X86_64 { "x86_64" } else { "arm64" } }
+
+/// The newest release, or that one.
+priv fn release(version: str, seconds: u64, dir: str) -> Release needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { bloodbank.settings.Wrong } {
+    try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { kind, path } => fail bloodbank.settings.Wrong { why: "$path: $kind" } }
+    let from = if version.is_empty() { "${releases()}/latest/download" } else { "${releases()}/download/v$version" }
+    try { fetch_in("$from/SHA256SUMS", "$dir/sums", seconds)? } catch {
+        bloodbank.settings.Wrong { why } => {
+            if !why.contains(" 404") { fail bloodbank.settings.Wrong { why } }
+            fail bloodbank.settings.Wrong { why: if version.is_empty() { "nothing has been released yet" } else { "there is no release $version. All of them: $HOME_PAGE/releases" } }
+        }
+    }
+    let list = std.sys.Fs.read_text("$dir/sums") ?? ""
+    let .Some(r) = release_in(list, machine()) else { fail bloodbank.settings.Wrong { why: "the release has nothing for Linux on ${machine()}" } }
+    if !version.is_empty() && r.version != version { fail bloodbank.settings.Wrong { why: "what stands under $version is ${r.version}" } }
+    r
+}
+
+/// `bloodbank version`
+priv fn version_command() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out("bloodbank ${this_version().says()}\n")
+    0
+}
+
+/// The line of the doctor. Without an answer within a few seconds, it only says which version this is.
+priv fn version_line(dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let mine = this_version()
+    let latest = try { release("", 5, dir)?.version } catch { _ => "" }
+    let _ = try std.sys.Fs.remove_tree(dir)
+    if newer(latest, mine.version) { "- version ${mine.says()}. There is $latest: bloodbank update" } else { "✓ version ${mine.says()}${if mine.release && latest == mine.version { ", the newest" } else { "" }}" }
+}
+
+/// `bloodbank update [VERSION] [--check]`: puts the newest release in the place of this program, or the one that is named.
+priv fn update_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let check = false
+    let words: Vec<str> = []
+    for a in args { if a == "--check" { check = true } else { words.push(a.clone()) } }
+    if words.len() > 1 || words.any({ w => w.starts_with("-") }) { tell("update to what? Like this: bloodbank update, or bloodbank update VERSION. With --check it only looks"); return 2 }
+    let want = if words.len() == 0 { "" } else if words[0].starts_with("v") { words[0][1..words[0].len()].clone() } else { words[0].clone() }
+    if words.len() > 0 && numbers(want) is .None { tell("${words[0]} is no version. They look like this: 0.1.0"); return 2 }
+    let dir = "${state_dir()}/update-${std.sys.Process.pid()}"
+    let r: Result<str, str> = try { .Ok(update_to(want, check, dir)?) } catch {
+        bloodbank.settings.Wrong { why } => .Err(why)
+        std.sys.IoError { kind, path } => .Err("$path: $kind")
+    }
+    let _ = try std.sys.Fs.remove_tree(dir)
+    match r {
+        .Ok(said) => { let _ = try std.sys.Stdio.write_out("$said\n"); 0 }
+        .Err(why) => { tell(why); 1 }
+    }
+}
+
+priv fn update_to(want: str, check: bool, dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.settings.Wrong, std.sys.IoError } {
+    let me = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
+    let mine = version_of(me)
+    let r = release(want, 60, dir)?
+    if r.version == mine.version && mine.release { return "${r.version} is what you have${if want.is_empty() { ", and it is the newest" } else { "" }}." }
+    if want.is_empty() && !newer(r.version, mine.version) {
+        return if r.version == mine.version { "You have ${mine.says()}. The newest release is ${r.version} too. To take that one: bloodbank update ${r.version}" } else { "You have ${mine.says()}, and the newest release is ${r.version}, which is older." }
+    }
+    let news = "What is new: $HOME_PAGE/releases/tag/v${r.version}"
+    if check { return "There is ${r.version}. You have ${mine.says()}.\n$news\nTo get it: bloodbank update${if want.is_empty() { "" } else { " $want" }}" }
+    let here = std.path.parent(me) ?? "/"
+    if (std.sys.Fs.exists("$here/build.sh") ?? false) && (std.sys.Fs.exists("$here/package.blood") ?? false) {
+        fail bloodbank.settings.Wrong { why: "this one was built from the source in $here. For newer source: git pull && sh build.sh\nFor the release, without building: curl -fsSL https://raw.githubusercontent.com/ngmisl/bloodbank/main/install.sh | sh" }
+    }
+    // Better to know that it can't be replaced before so much is fetched.
+    let next = "$here/.bloodbank-${std.sys.Process.pid()}"
+    try { std.sys.Fs.write(next, [])? } catch { std.sys.IoError { kind, .. } => fail bloodbank.settings.Wrong { why: "nothing can be written in $here, so it stays as it is: $kind" } }
+    errdefer { let _ = try std.sys.Fs.remove(next) }
+    std.sys.Stdio.eprintln("fetching ${r.version}")
+    fetch_in("${releases()}/download/v${r.version}/${r.file}", "$dir/new.tar.gz", 900)?
+    if std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("$dir/new.tar.gz")?)) != r.sum { fail bloodbank.settings.Wrong { why: "what came is not what was released. Nothing was changed" } }
+    let o = std.sys.run_bytes(std.sys.Command { program: "tar", args: ["-xzf", "$dir/new.tar.gz", "-C", dir.clone(), "bloodbank"], cwd: "", stdout: .Null, stderr: .Capture, timeout_ns: 120000000000 }, 100000)?
+    if !(o.status is .Code { code: 0 }) { fail bloodbank.settings.Wrong { why: "tar could not unpack it: ${std.text.from_utf8_lossy(o.stderr).trim()}" } }
+    // It has to start here and be what it should be, before it takes this one's place.
+    let t = try { std.sys.run_bytes(std.sys.Command { program: "$dir/bloodbank", args: ["version"], cwd: dir.clone(), stdout: .Capture, stderr: .Null, timeout_ns: 30000000000 }, 1000)? } catch {
+        std.sys.IoError { kind, .. } => fail bloodbank.settings.Wrong { why: "${r.version} does not start on this computer: $kind. Nothing was changed" }
+    }
+    if !(t.status is .Code { code: 0 }) || !std.text.from_utf8_lossy(t.stdout).starts_with("bloodbank ${r.version}") { fail bloodbank.settings.Wrong { why: "${r.version} does not work on this computer. Nothing was changed" } }
+    let _ = std.sys.Fs.copy_file("$dir/bloodbank", next)?
+    std.sys.Fs.rename(next, me)?
+    "$me is ${r.version} now${if mine.version.is_empty() { "" } else { ". It was ${mine.version}" }}.\n$news\nA conversation that is open goes on with the new one after a restart: bloodbank -c"
+}
+
+test "which version is newer" {
+    for (a, b) in [("0.1.1", "0.1.0"), ("0.2.0", "0.1.9"), ("0.10.0", "0.9.9"), ("1.0.0", "0.99.99"), ("0.1.0", ""), ("0.1.0", "strange")] { assert newer(a, b) && !newer(b, a) }
+    assert !newer("0.1.0", "0.1.0") && !newer("", "")
+    for x in ["1", "1.2", "1.2.3.4", "v1.2.3", "1.2.x", "1..3", "1.2.3-rc1", "1.2.9999999999", " 1.2.3", "-1.2.3", "+1.2.3"] { assert numbers(x) is .None }
+}
+
+test "the right file of a release" {
+    let sum = "AB".repeat(32)
+    let list = "$sum  bloodbank-0.3.0-linux-arm64.tar.gz\n$sum *bloodbank-0.3.0-linux-x86_64.tar.gz\n"
+    assert release_in(list, "x86_64") == .Some(Release { version: "0.3.0", file: "bloodbank-0.3.0-linux-x86_64.tar.gz", sum: sum.lower() })
+    assert release_in(list, "riscv64") is .None && release_in("", "arm64") is .None
+    for bad in ["$sum  bloodbank-../../x-linux-arm64.tar.gz", "$sum  bloodbank--linux-arm64.tar.gz", "12  bloodbank-0.3.0-linux-arm64.tar.gz", "$sum  other-0.3.0-linux-arm64.tar.gz", "$sum  bloodbank-linux-arm64.tar.gz", "<html>"] { assert release_in(bad, "arm64") is .None }
+}
+
+test "how a version is shown" {
+    assert Version {}.says() == "built without a version" && Version { version: "0.1.0", release: true }.says() == "0.1.0"
+    assert Version { version: "0.1.0", commit: "abc1234", blood: "0.0.30" }.says() == "0.1.0 (abc1234, with Blood 0.0.30, built here)"
+}

@@ -26,6 +26,8 @@ pub const HELP: str = """
 
     bloodbank add clojure            let the agent write Clojure scripts: fetches Babashka
     bloodbank doctor                 what works on this computer, and what to do about the rest
+    bloodbank update [VERSION]       get the newest version, or that one. With --check it only looks
+    bloodbank version                which one this is
 
     bloodbank mcp [--net]            the agent's tools for any other agent, over MCP
     bloodbank cage [--net] COMMAND   run a command as the agent's commands run. With --still it changes nothing here, with
@@ -263,6 +265,7 @@ struct Mind { engine: bloodbank.work.Engine, program: Option<bloodbank.work.Prog
 /// One message of the user and everything that follows from it.
 priv fn speak(mut t: bloodbank.work.Talk, mut m: Mind, mut k: bloodbank.work.Kit, words: str, mut show: bloodbank.screen.Screen) -> str
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.models.Trouble, bloodbank.work.Lost } {
+    if k.host.replaced() { fail bloodbank.models.Trouble { why: bloodbank.hands.REPLACED } }
     let text = bloodbank.work.meant(words)
     k.web = t.web
     let notes = k.reminds(t, text)

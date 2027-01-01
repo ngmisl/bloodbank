@@ -39,6 +39,36 @@ test "a changed pack is refused" {
     }
 }
 
+priv fn with(v: str) -> Vec<u8> { pack(std.bytes.of_str("a program"), [File { name: "version", runs: false, bytes: std.bytes.of_str(v) }, File { name: "bin/a", runs: true, bytes: [1, 2] }]) }
+
+test "the version is read alone, and changes nothing else" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/x")?
+        std.sys.Fs.write("/x/one", with("1"))?
+        std.sys.Fs.write("/x/two", with("a longer one"))?
+        assert text("/x/one", "version") == .Some("1") && text("/x/two", "version") == .Some("a longer one") && text("/x/one", "other") is .None && text("/x/none", "version") is .None
+        let to = unpack("/x/one", "/x/base", "1")?
+        assert unpack("/x/two", "/x/base", "1")? == to && !std.sys.Fs.exists("${to ?? ""}/version")?
+    }
+}
+
+test "what older versions left goes when nobody used it for long" {
+    let day = 86400000000000i64
+    provide { std.sys.MemFs } {
+        for (name, days) in [("pack-0123456789abcdef", 40i64), ("pack-1123456789abcdef", 5), ("pack-mine", 90), ("more", 90), ("pack-new0000000000ab", 90)] {
+            std.sys.Fs.make_dir_all("/b/$name")?
+            std.sys.Fs.write("/b/$name/complete", [])?
+            std.sys.Fs.set_times("/b/$name/complete", .Omit, .At { value: std.time.Timestamp { ns: (100 - days) * day } })?
+        }
+        std.sys.Fs.make_dir_all("/b/pack-aaaaaaaaaaaaaaaa")?
+        std.sys.Fs.write("/b/pack-aaaaaaaaaaaaaaaa/complete", [])?
+        std.sys.Fs.set_times("/b/pack-aaaaaaaaaaaaaaaa/complete", .Omit, .At { value: std.time.Timestamp { ns: 100 * day } })?
+        tidy("/b", "/b/pack-aaaaaaaaaaaaaaaa")
+        let left = std.sys.Fs.list("/b")?.map({ e => e.name.clone() })
+        assert left.len() == 5 && !left.contains("pack-0123456789abcdef")
+    }
+}
+
 test "names that would leave the folder" {
     for n in ["../a", "/a", "a/../../b", "", "a//b", "./a", "a\\b"] { assert !is_plain(n) }
     for n in ["bin/a", "a..b", "skills/blood/references/language.md"] { assert is_plain(n) }

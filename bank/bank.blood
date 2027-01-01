@@ -76,14 +76,46 @@ pub fn index(me: str) -> Option<Index> needs { std.sys.Fs } {
     } catch { _ => .None }
 }
 
+/// One packed text, if it is there. Without unpacking the rest.
+pub fn text(me: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(i) = index(me) else { return .None }
+    for f in i.files {
+        if f.name != name { continue }
+        return try {
+            let fd = std.sys.Fs.open(me, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let b = std.compress.zstd.decompress(std.sys.Fs.read_exact_at(fd, f.at, f.packed)?, f.size)?
+            if hash_of(b) == f.hash { .Some(std.text.from_utf8_lossy(b)) } else { .None }
+        } catch { _ => .None }
+    }
+    .None
+}
+
+/// What is unpacked, by what it is and not by where it stood: a new version often carries the same.
+priv fn id_of(i: Index) -> str { hash_of(std.bytes.of_str(std.text.join(i.files.map({ f => if f.name == "version" { "" } else { "${f.hash} ${f.runs} ${f.name}" } }), "\n")))[0..16].clone() }
+
+/// For how long an unpacked folder that nobody uses stays.
+priv const UNUSED: i64 = 30 * 86400 * 1000000000
+
+/// What older versions left behind. Each start marks the folder that it uses.
+priv fn tidy(base: str, now: str) needs { std.sys.Fs } {
+    let .Ok(new) = try std.sys.Fs.lstat("$now/complete") else { return }
+    for e in (std.sys.Fs.list(base) ?? []) {
+        let at = "$base/${e.name}"
+        if at == now || !(e.kind is .Dir) || e.name.len() != 21 || !e.name.starts_with("pack-") { continue }
+        if !std.bytes.of_str(e.name[5..21]).all({ b => (b >= 48 && b <= 57) || (b >= 97 && b <= 102) }) { continue }
+        let .Ok(old) = try std.sys.Fs.lstat("$at/complete") else { continue }
+        if new.modified.ns - old.modified.ns > UNUSED { let _ = try std.sys.Fs.remove_tree(at) }
+    }
+}
+
 /// Unpacks into a folder of its own below `base`, once, and says where. Every file is checked by its hash.
 /// `tag` keeps two that start at once apart.
 pub fn unpack(me: str, base: str, tag: str) -> Option<str> needs { std.sys.Fs } fails { Damaged, std.sys.IoError } {
     let .Some(i) = index(me) else { return .None }
-    let id = hash_of(std.bytes.of_str(std.json.encode(i)))
-    let to = "$base/pack-${id[0..16]}"
+    let to = "$base/pack-${id_of(i)}"
     // The name appears only when all is in place.
-    if std.sys.Fs.exists("$to/complete")? { return .Some(to) }
+    if std.sys.Fs.exists("$to/complete")? { let _ = try std.sys.Fs.set_times("$to/complete", .Omit, .Now); return .Some(to) }
     let draft = "$base/.pack-$tag"
     if std.sys.Fs.exists(draft)? { std.sys.Fs.remove_tree(draft)? }
     std.sys.Fs.make_dir_all(draft)?
@@ -91,6 +123,7 @@ pub fn unpack(me: str, base: str, tag: str) -> Option<str> needs { std.sys.Fs } 
     let fd = std.sys.Fs.open(me, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     for f in i.files {
+        if f.name == "version" { continue }
         if !is_plain(f.name) { fail Damaged { why: "${f.name} is no name for a file" } }
         let packed = std.sys.Fs.read_exact_at(fd, f.at, f.packed)?
         let bytes = try { std.compress.zstd.decompress(packed, f.size)? } catch { _ => fail Damaged { why: "${f.name} can't be unpacked" } }
@@ -112,6 +145,7 @@ pub fn unpack(me: str, base: str, tag: str) -> Option<str> needs { std.sys.Fs } 
             std.sys.Fs.remove_tree(draft)?
         }
     }
+    tidy(base, to)
     .Some(to)
 }
 

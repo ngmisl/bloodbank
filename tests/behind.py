@@ -10,9 +10,9 @@ word = sys.argv[2] if len(sys.argv) > 2 else ""
 
 
 class Behind:
-    def __init__(self, case, *args, env={}):
+    def __init__(self, case, *args, env={}, program=None):
         self.case, self.all, self.rest = case, [], b""
-        self.p = subprocess.Popen([A.bank, "behind", *args], cwd=case.project, env={**case.env, **env}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.p = subprocess.Popen([program or A.bank, "behind", *args], cwd=case.project, env={**case.env, **env}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def say(self, wish, /, **more):
         self.p.stdin.write((json.dumps({wish: more} if more else wish) + "\n").encode()); self.p.stdin.flush()
@@ -117,6 +117,13 @@ def t_cells():
     assert A.files(c, "one.txt", "two.txt") == ["1\n", "2\n"], got
     rows = of(got, "Cells"); assert rows and [x["state"] for x in rows[-1]["all"]] == ["done", "done"] and any(x["state"] == "works" for r in rows for x in r["all"]), rows
     assert sum(len(of(got, k)) for k in ("Call", "Result")) == 2, got
+    assert b.end() == 0
+
+def t_update():
+    """Another version came while the talk was open: it says so, and sends nothing."""
+    c = A.Case("bupdate", "chat"); me = A.made(c, "0.1.0", to=c.home + "/bloodbank"); b = Behind(c, program=me); b.until("Ready"); b.say("Say", text="hello please"); b.until("Ready"); n = len(c.service.seen)
+    os.replace(A.made(c, "0.2.0"), me); b.say("Say", text="again please"); got = b.until("Ready")
+    assert "BloodBank was updated while this conversation was open" in json.dumps(got) and len(c.service.seen) == n, got
     assert b.end() == 0
 
 def t_ask():

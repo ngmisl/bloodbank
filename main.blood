@@ -30,6 +30,8 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
             "logout" => logout_command(args[1..args.len()])
             "add" => add_command(args[1..args.len()])
             "doctor" => doctor_command()
+            "update" | "upgrade" => update_command(args[1..args.len()])
+            "version" | "--version" | "-V" => version_command()
             "cell" => cell_command(args[1..args.len()])
             "help" | "--help" | "-h" => { let _ = try std.sys.Stdio.write_out(HELP); 0 }
             _ => if what.is_empty() || what.starts_with("-") { chat_command(args) } else { std.sys.Stdio.eprintln("bloodbank: there is no command $what\n\n$HELP"); 2 }
@@ -215,7 +217,7 @@ priv fn host(net: bool) -> bloodbank.hands.Host needs { std.sys.Env, std.sys.Fs,
     let s = site(project, bank(), net)?
     let out = "${store(project)}/out"
     std.sys.Fs.make_dir_all(out)?
-    bloodbank.hands.Host { me: std.sys.Process.self_path()?, site: s, out, table: bloodbank.tokens.Table.load() }
+    bloodbank.hands.Host.of(std.sys.Process.self_path()?, move s, move out, bloodbank.tokens.Table.load())
 }
 
 /// `bloodbank tool [--net] NAME ARGUMENTS`: one tool, as a model would call it, with its arguments as JSON.
