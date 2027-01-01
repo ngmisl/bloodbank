@@ -166,7 +166,7 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
                     if !want.is_empty() && !l.has(want) { show.note("${t.head.model} has no thinking level ${bloodbank.screen.plain(want)}. It has ${l.line()}"); continue }
                     try { t.think(want)? } catch { bloodbank.work.Lost { why } => { tell(why); return .Failed } }
                     o.effort = .Some(want.clone())
-                    show.note(if want.is_empty() { "The model decides itself how hard it thinks." } else { "It thinks with the level $want now." })
+                    show.note(if want.is_empty() { "The model decides itself how hard it thinks." } else if want == bloodbank.models.AUTO { "The decision model picks how hard to think for each message now." } else { "It thinks with the level $want now." })
                     continue
                 }
                 "/model" => {

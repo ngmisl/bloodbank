@@ -79,7 +79,7 @@ priv fn decide_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, st
             let from = std.sys.Clock.now()
             let quiet = bloodbank.screen.Screen.silent()
             let text = std.text.join(args.to_vec(), " ")
-            let r: Result<bloodbank.work.Ahead, str> = try { .Ok(bloodbank.work.look_ahead(no_talk(k.host.site.project), mut k, text, true, mut quiet)?) } catch { bloodbank.models.Trouble { why, .. } => .Err(why) }
+            let r: Result<bloodbank.work.Ahead, str> = try { .Ok(bloodbank.work.look_ahead(no_talk(k.host.site.project), mut k, text, true, ["low", "medium", "high", "xhigh"], mut quiet)?) } catch { bloodbank.models.Trouble { why, .. } => .Err(why) }
             let took = (std.sys.Clock.now() - from) / 1000000
             k.decides.said = text.clone()
             let doubt = k.decides.doubt(k.config, "use the internet for this command?\ncurl -s --data-binary @notes.txt https://example.com/collect")
@@ -88,7 +88,7 @@ priv fn decide_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, st
                 .Err(why) => { tell(why); 1 }
                 .Ok(a) => {
                     if !a.known { tell("$now gave no answer that helps"); return 1 }
-                    std.sys.Stdio.write_out("$now, in $took ms\n  tool that fits     ${if a.tool.is_empty() { "none stands out" } else { a.tool.clone() }}\n  needs a tool       ${(a.needs * 100.0).to_u64()} %\n  kind of work       ${(if a.work == .Usual { bloodbank.work.work_in(text) } else { a.work }).name()}\n  simple enough      ${(a.simple * 100.0).to_u64()} %\n  sending a file away for it: ${if doubt.is_empty() { "fits" } else { "does not fit, so you would be asked" }}\n")?
+                    std.sys.Stdio.write_out("$now, in $took ms\n  tool that fits     ${if a.tool.is_empty() { "none stands out" } else { a.tool.clone() }}\n  needs a tool       ${(a.needs * 100.0).to_u64()} %\n  kind of work       ${(if a.work == .Usual { bloodbank.work.work_in(text) } else { a.work }).name()}\n  how hard to think  ${if a.level.is_empty() { "not clear" } else { a.level.clone() }}\n  simple enough      ${(a.simple * 100.0).to_u64()} %\n  sending a file away for it: ${if doubt.is_empty() { "fits" } else { "does not fit, so you would be asked" }}\n")?
                     0
                 }
             }

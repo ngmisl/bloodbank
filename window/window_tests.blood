@@ -68,12 +68,23 @@ test "the menu for thinking" {
     says(mut w, "/think")
     let _ = w.press(terminal.KEY_END, 0)
     let _ = w.press(terminal.KEY_UP, 0)
+    let _ = w.press(terminal.KEY_UP, 0)
     let _ = w.press('s', terminal.MOD_CTRL)
     assert sent(mut w) == "{\"Think\":{\"level\":\"low\",\"keep\":true}}" && see(mut w, 100, 30).contains("Thinking: low, from now on")
     let _ = w.told(.Ready)
     // By name.
     says(mut w, "/think high")
     assert sent(mut w) == "{\"Think\":{\"level\":\"high\",\"keep\":false}}"
+    let _ = w.told(.Ready)
+    // The decision model may pick.
+    says(mut w, "/think auto")
+    assert sent(mut w) == "{\"Think\":{\"level\":\"auto\",\"keep\":false}}" && see(mut w, 100, 30).contains(" auto ")
+    let _ = w.told(.Ready)
+    let _ = w.told(.Picked { level: "high" })
+    assert see(mut w, 100, 30).contains("auto: high") && w.level() == "high"
+    let _ = w.press(terminal.KEY_TAB, terminal.MOD_SHIFT)
+    assert w.effort == "low"
+    let _ = sent(mut w)
     let _ = w.told(.Ready)
     says(mut w, "/think default always")
     assert sent(mut w) == "{\"Think\":{\"level\":\"\",\"keep\":true}}"

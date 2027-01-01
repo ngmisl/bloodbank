@@ -19,6 +19,17 @@ test "what nobody has set only ever saves something" {
     assert !Thinking {}.asks() && h.asks()
 }
 
+test "what the decision model may pick from" {
+    let l = bloodbank.models.Levels { names: ["none", "low", "high", "max"] }
+    assert std.text.join(l.to_pick(), " ") == "low high" && l.has("auto") && l.line() == "none, low, high, max, auto or default"
+    let one = bloodbank.models.Levels { names: ["none", "high"] }
+    assert !one.has("auto") && one.nearest("auto").is_empty() && one.line() == "none, high, or default"
+    for x in ["minimal", "low", "medium", "high", "xhigh"] { assert !level_for(x).is_empty() }
+    assert fixed("auto").is_empty() && fixed("low") == "low"
+    // Git work does not wait for a pick.
+    assert Thinking { git: "" }.wish(.Git, "auto") is .Some(w) && w == "low"
+}
+
 test "another level within a conversation with Claude" {
     let p = bloodbank.models.Provider { name: "anthropic", base: "https://api.anthropic.com/v1", wire: .Messages }
     assert bloodbank.models.turns_usual(p, "claude-opus-5-6") == "medium" && bloodbank.models.turns_usual(p, "claude-fable-5-2") == "high"

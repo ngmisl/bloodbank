@@ -39,7 +39,7 @@ pub const MOST_CELLS: u64 = 16
 pub fn items() -> Vec<Item> {
     [
         Item { name: "model", key: "model", kind: .Model, usual: "none", about: "who answers: service/model, claude or codex", when: .NextTalk }
-        Item { name: "think", key: "effort", kind: .Level, usual: "default", about: "how hard it thinks. default: as the model likes", when: .NextTalk }
+        Item { name: "think", key: "effort", kind: .Level, usual: "default", about: "how hard it thinks. default: as the model likes. auto: the decision model picks a level for each message", when: .NextTalk }
         Item { name: "think_git", key: "think_git", kind: .Level, usual: "low", about: "how hard it thinks when you only ask for git work: commits, branches, merges, pull requests. same: as in the rest of the conversation" }
         Item { name: "think_easy", key: "think_easy", kind: .Level, usual: "the same", about: "how hard it thinks for a small job: a quick question, a rename, a typo, formatting. The decision model says which these are" }
         Item { name: "think_hard", key: "think_hard", kind: .Level, usual: "the same", about: "how hard it thinks for plans, designs and bugs that are hard to find, or when you write: think hard" }
@@ -95,7 +95,7 @@ pub fn Item.choices(i: Item) -> str {
         .Number { from, to, unit, off, .. } => "$from to $to${if unit.is_empty() { "" } else { " $unit" }}${if off { ", or off" } else { "" }}"
         .Model => "service/model, claude or codex, or default"
         .Either { all } => "${std.text.join(all.map({ a => a.0.clone() }), ", ")} or service/model"
-        .Level => "low, medium, high and so on, ${if i.name == "think" { "" } else { "same " }}or default"
+        .Level => "low, medium, high and so on, ${if i.name == "think" { "auto " } else { "same " }}or default"
     }
 }
 
@@ -119,7 +119,7 @@ pub fn Item.read(i: Item, word: str) -> Option<str> {
         }
         .Model => .Some(std.json.encode(w))
         .Either { all } => if all.any({ a => a.0 == l }) { .Some(std.json.encode(l)) } else if w.contains("/") && !w.contains(" ") { .Some(std.json.encode(w)) } else { .None }
-        .Level => if l == "same" && i.name != "think" { .Some(if i.usual == "the same" { "" } else { "\"same\"" }) } else if bloodbank.models.level_rank(l) > 0 { .Some(std.json.encode(l)) } else { .None }
+        .Level => if l == "same" && i.name != "think" { .Some(if i.usual == "the same" { "" } else { "\"same\"" }) } else if bloodbank.models.level_rank(l) > 0 || (l == bloodbank.models.AUTO && i.name == "think") { .Some(std.json.encode(l)) } else { .None }
     }
 }
 

@@ -108,7 +108,7 @@ Ctrl-S for good. Without the screen:
     bloodbank think                  which levels the model has
 
 The levels are those that the service names for the model. If it names none, the usual ones are offered, and one that
-is refused is replaced by the nearest that works. Of Codex's list, `ultra` and `persistent` are left out: they are ways
+is refused is replaced by the nearest that works. `auto` is none of them: see below. Of Codex's list, `ultra` and `persistent` are left out: they are ways
 to work with helpers or for hours, no levels.
 
 Not all work needs the same amount of it. A commit is no reason to think hard, so some kinds of work can have a level of
@@ -129,9 +129,22 @@ Git work is recognised by its words, such as "commit this and push". For everyth
 decision model below says what kind of work it is; without one, the first line and "think hard" still work. You are told
 whenever another level is used. `--think` on the command line wins over all of this.
 
+### Let the decision model pick
+
+    bloodbank think auto             or "auto" in the menu, or /think auto
+
+Then the small decision model below looks at each message and picks the level, from those that your model has. The screen
+shows which one it is. It never picks `none` or `max`: those are for you to say. Levels that you have set for a kind of
+work still count, git work stays at `low`, and "think hard" in your message means at least `high`. When the decision model
+is unsure or does not answer, the model thinks as it likes; if there is none, you are told. It is one question more in a
+request that is made anyway. `bloodbank decide "your message"` shows what it would pick.
+
+### What a change costs
+
 With a key for Anthropic and a model from Claude Opus 5 on, a change of the level becomes a part of the conversation, so
 that what was said before stays in the service's cache. With other models that are talked to in Anthropic's way, a change
-in a long conversation can cost the full price of all that was said before once more.
+in a long conversation can cost the full price of all that was said before once more. There, `auto` only ever goes up
+within a conversation.
 
 ## A small model decides first
 
@@ -362,9 +375,9 @@ Short output stays as it is. When something was left out, the agent is told, and
   Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers.
   None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little.
   This is a test, not a proof.
-- **Agent:** 143 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+- **Agent:** 147 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
   connections, permissions, search, pages, MCP, long conversations and cleaning them, the memory, settings, thinking levels, decision models, `init` and `install`.
-- **The screen:** 18 tests at a terminal: talking, questions, stopping, menus, settings, memory, mouse, pasting, pictures, five sizes from 12 to
+- **The screen:** 19 tests at a terminal: talking, questions, stopping, menus, settings, memory, mouse, pasting, pictures, five sizes from 12 to
   200 columns, text that tries to steer the terminal, and each side being killed. 12 more line by line, and 8 of the part
   behind the screen. It was looked at in one terminal program only, xterm.js.
 - **`claude` and `codex`:** 35 tests with the real programs, against the stand-in service and with a made-up key.

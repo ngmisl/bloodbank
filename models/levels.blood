@@ -6,6 +6,9 @@ namespace bloodbank.models
 /// From little to much. No level at all stands for what the model does by itself.
 pub const LEVELS: [str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
+/// No level of any model: the decision model picks one for each message.
+pub const AUTO: str = "auto"
+
 @derive(std.Eq, std.Show)
 pub struct Levels {
     /// From little to much. Empty: this model has none.
@@ -26,6 +29,7 @@ pub fn level_about(name: str) -> str {
         "high" => "for hard problems"
         "xhigh" => "for very hard problems"
         "max" => "all it can: slow, costs the most"
+        "auto" => "the decision model picks one for each message"
         _ => ""
     }
 }
@@ -50,11 +54,15 @@ pub fn usual_levels(w: Wire) -> Levels {
 
 /// Whether the user may ask for it. If nobody knows the levels, every word may be one.
 pub fn Levels.has(l: Levels, name: str) -> bool {
+    if name == AUTO { return l.to_pick().len() > 1 }
     if l.names.contains(name) { return true }
     if l.known || name.is_empty() { return false }
     for b in std.bytes.of_str(name) { if !(b >= 'a' && b <= 'z') { return false } }
     true
 }
+
+/// Those that the decision model chooses from. Not thinking at all and everything it can are for the user to say.
+pub fn Levels.to_pick(l: Levels) -> Vec<str> { l.names.filter({ n => n != "none" && n != "max" && level_rank(n) > 0 }) }
 
 /// The closest level that this model has, rather less than more. Empty if there is none.
 pub fn Levels.nearest(l: Levels, name: str) -> str {
@@ -71,7 +79,7 @@ pub fn Levels.nearest(l: Levels, name: str) -> str {
 
 /// All of them in one line, for the user.
 pub fn Levels.line(l: Levels) -> str {
-    if l.names.len() == 0 { "none to choose from" } else { "${std.text.join(l.names, ", ")}${if l.known { "" } else { ", as far as BloodBank can tell" }}, or default" }
+    if l.names.len() == 0 { "none to choose from" } else { "${std.text.join(l.names, ", ")}${if l.known { "" } else { ", as far as BloodBank can tell" }}, ${if l.has(AUTO) { "auto or default" } else { "or default" }}" }
 }
 
 /// What a service says about the levels of one of its models.

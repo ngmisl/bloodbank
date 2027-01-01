@@ -190,6 +190,21 @@ def t_talk():
     p.say("/open"); p.wait("Earlier conversations", "tools please"); p.type("\r"); p.wait("▌ hello please"); p.ready()
     p.say("/quit"); assert p.end() == 0; p.tidy()
 
+def t_think_auto():
+    """The decision model picks the level, and the screen shows which."""
+    c = A.decides(A.Case("wauto", "chat"), think=("high", 0.9)); p = Person(c); p.wait("default"); p.ready()
+    p.type(CTRL_T); p.wait("How hard", "auto", "the decision model picks"); p.type(DOWN); p.type("\r"); p.wait("Thinking: auto", gone="How hard")
+    p.say("hello please"); p.wait("auto: high", "Grüße"); p.ready(); assert level(c) == "high", level(c)
+    A.decides(c, think=("low", 0.9)); p.say("hello again"); p.wait("auto: low"); p.ready(); assert level(c) == "low", level(c)
+    # From there, one harder by hand.
+    p.type(SHIFT_TAB); p.wait("Thinking: medium", gone="auto:"); p.ask("hello please"); assert level(c) == "medium", level(c)
+    p.say("/think auto"); p.wait("Thinking: auto"); p.ready(); p.type(CTRL_D); assert p.end() == 0
+    # Where a change makes the service read everything anew, it only goes up.
+    c = A.decides(A.Case("wauto2", "messages", {"effort": "auto"}), think=("medium", 0.9)); p = Person(c); p.wait("auto"); p.ready()
+    for picked, now in (("medium", "medium"), ("low", "medium"), ("high", "high"), ("low", "high")):
+        A.decides(c, think=(picked, 0.9)); p.ask("hello please"); assert level(c) == now, (picked, level(c))
+    p.type(CTRL_D); assert p.end() == 0
+
 def t_think():
     c = A.Case("wthink", "chat"); p = Person(c); p.wait("default"); p.ready()
     p.type(CTRL_T); s = p.wait("How hard should it think?", "medium", "the usual"); assert s.index("high") < s.index("medium") < s.index("low "), s

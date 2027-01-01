@@ -146,7 +146,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
     let quiet = bloodbank.screen.Screen.silent()
     let notes = try {
         let f = e.frame.clone()
-        let wish = k.thinking.wish(.Handover, t.head.effort) ?? t.head.effort.clone()
+        let wish = k.thinking.wish(.Handover, t.level()) ?? t.level()
         let want = match e.levels { .Some(l) => l.nearest(wish), _ => wish }
         let usual = bloodbank.models.turns_usual(e.provider, f.model)
         if !usual.is_empty() {
@@ -169,7 +169,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
     show.cleaned("Handover", 0, 0, "")
     let quiet = bloodbank.screen.Screen.silent()
     let wish = last_wish(t)
-    let level = k.thinking.wish(.Handover, t.head.effort) ?? t.head.effort.clone()
+    let level = k.thinking.wish(.Handover, t.level()) ?? t.level()
     let notes = program_turn(mut t, p, dir, handover_words(words), "", level, mut quiet)?
     t.lines.push(Line { who: "user", text: wish })
     handed(mut t, .Chat, k, notes, 0, mut show)?

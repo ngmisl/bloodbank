@@ -78,7 +78,7 @@ priv fn options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
 }
 
 /// The user's word for a level. `default` is no level: the model does what it likes.
-priv fn level_word(w: str) -> str { let l = w.trim().lower(); if l == "default" || l == "auto" { "" } else { l } }
+priv fn level_word(w: str) -> str { let l = w.trim().lower(); if l == "default" { "" } else { l } }
 
 /// How hard the model of this conversation can think. It takes a moment to find out, so only when it matters.
 priv fn levels_now(mut m: Mind, name: str) -> bloodbank.models.Levels needs { bloodbank.models.Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
@@ -262,11 +262,18 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     k.decides.said = "${bloodbank.work.user_words(t)}\n\n$text"
     // A picture or a long text is no small thing, and what is a task of its own needs no hint.
     let small = if text != words || words.len() > 2000 || bloodbank.sight.named(k.host.out, words).len() > 0 || !notes.is_empty() { "" } else { small_name(k.small, t.head.model) }
-    let a = if text != words { bloodbank.work.Ahead {} } else { bloodbank.work.look_ahead(t, mut k, words, !small.is_empty(), mut show)? }
+    let auto = t.head.effort == bloodbank.models.AUTO
+    let levels = if auto && text == words { levels_now(mut m, t.head.model).to_pick() } else { [] }
+    let a = if text != words { bloodbank.work.Ahead {} } else { bloodbank.work.look_ahead(t, mut k, words, !small.is_empty(), levels, mut show)? }
     let wire = if m.program is .Some(_) { bloodbank.models.Wire.Chat } else { m.engine.provider.wire }
     if !small.is_empty() && a.simple >= 0.85 && a.needs <= 0.3 { if small_answer(mut t, mut k, wire, small, words, mut show)? is .Some(said) { return said } }
     if !a.tool.is_empty() { show.note("Hint for the model: ${a.tool}") }
-    let level = level_of(mut m, k.thinking, t.head, if a.work == .Usual { bloodbank.work.work_in(words) } else { a.work }, mut show)
+    if auto && text == words && !k.decides.there() && !k.decides.said_none {
+        k.decides.said_none = true
+        show.note("Nobody can pick how hard to think, because there is no decision model. So the model thinks as it likes. See: /set decide")
+    }
+    let level = level_of(mut m, k.thinking, t, if a.work == .Usual { bloodbank.work.work_in(words) } else { a.work }, a.level, mut show)
+    if auto { show.level(level, t.chosen); t.chosen = level.clone() }
     match m.program {
         .Some(p) => {
             let dir = "${store(t.head.project)}/ask-${std.sys.Process.pid()}"
@@ -284,14 +291,25 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     }
 }
 
-/// How hard the model thinks for this message: as in the whole conversation, or as the user set it for this kind of work.
-priv fn level_of(mut m: Mind, h: bloodbank.work.Thinking, head: bloodbank.work.Head, w: bloodbank.work.Work, mut show: bloodbank.screen.Screen) -> str
+/// How hard the model thinks for this message: as in the whole conversation, or as the user set it for this kind of
+/// work, or as the decision model `picked`.
+priv fn level_of(mut m: Mind, h: bloodbank.work.Thinking, t: bloodbank.work.Talk, w: bloodbank.work.Work, picked: str, mut show: bloodbank.screen.Screen) -> str
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     // The summary comes in the middle of the work. Then there should be no need to ask.
-    if h.wish(.Handover, head.effort) is .Some(_) { let _ = levels_now(mut m, head.model) }
-    let .Some(wish) = h.wish(w, head.effort) else { return head.effort.clone() }
-    let next = levels_now(mut m, head.model).nearest(wish)
-    if next.is_empty() || next == head.effort { return head.effort.clone() }
+    if h.wish(.Handover, t.head.effort) is .Some(_) { let _ = levels_now(mut m, t.head.model) }
+    let auto = t.head.effort == bloodbank.models.AUTO
+    let usual = if auto { picked.clone() } else { t.head.effort.clone() }
+    if auto {
+        let l = levels_now(mut m, t.head.model)
+        // The user's own word for it counts more than what somebody guesses.
+        if w == .Hard && bloodbank.models.level_rank(usual) < bloodbank.models.level_rank("high") { usual = l.nearest("high") }
+        // Where another level makes the service read everything anew, it is not worth it to save a few thoughts.
+        let p = m.engine.provider
+        if m.program is .None && p.wire == .Messages && bloodbank.models.turns_usual(p, m.engine.frame.model).is_empty() && bloodbank.models.level_rank(usual) < bloodbank.models.level_rank(t.chosen) { usual = t.chosen.clone() }
+    }
+    let .Some(wish) = h.wish(w, t.head.effort) else { return usual }
+    let next = levels_now(mut m, t.head.model).nearest(wish)
+    if next.is_empty() || next == usual { return usual }
     show.note("It thinks with $next, because ${w.why()}")
     next
 }
@@ -477,7 +495,7 @@ priv fn think_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std
         let want = level_word(args[0])
         if !want.is_empty() && !l.has(want) { fail bloodbank.settings.Wrong { why: "$name has no thinking level $want. It has ${l.line()}" } }
         bloodbank.settings.set_one(config_dir(), "effort", want)?
-        std.sys.Stdio.write_out(if want.is_empty() { "From now on, the model decides itself how hard it thinks.\n" } else { "BloodBank thinks with the level $want from now on.\n" })?
+        std.sys.Stdio.write_out(if want.is_empty() { "From now on, the model decides itself how hard it thinks.\n" } else { "${if want == bloodbank.models.AUTO { "From now on, the decision model picks how hard to think for each message. Which one that is: bloodbank decide" } else { "BloodBank thinks with the level $want from now on." }}\n" })?
         0
     } catch {
         bloodbank.settings.Wrong { why } => { tell(why); 2 }
@@ -489,7 +507,8 @@ priv fn think_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std
 priv fn levels_shown(name: str, l: bloodbank.models.Levels, now: str) -> str {
     if l.names.len() == 0 { return "$name has no thinking levels." }
     let rows: Vec<str> = ["How hard $name thinks:", "${if now.is_empty() { "✓" } else { " " }} default   ${if l.usual.is_empty() { "as the model likes" } else { "as the model likes: ${l.usual}" }}"]
-    let there = now.is_empty()
+    let there = now.is_empty() || now == bloodbank.models.AUTO
+    if l.has(bloodbank.models.AUTO) { rows.push("${if now == bloodbank.models.AUTO { "✓" } else { " " }} auto      ${bloodbank.models.level_about(bloodbank.models.AUTO)}") }
     for n in l.names {
         if n == now { there = true }
         let wide = n.clone()

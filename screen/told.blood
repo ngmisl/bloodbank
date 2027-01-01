@@ -35,6 +35,8 @@ pub enum Told {
     Ask { rule: str, what: str, doubt: str = "" }
     /// How hard the model can think. `known`: the service says so itself.
     Levels { model: str, now: str, all: Vec<Choice>, usual: str = "", known: bool = false }
+    /// What the decision model picked for this message.
+    Picked { level: str }
     /// The models of a service, or the services if it has no name. `why`: there are none, and this is the reason.
     Models { service: str, all: Vec<Choice>, why: str = "" }
     Talks { all: Vec<Choice> }

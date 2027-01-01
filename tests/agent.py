@@ -127,7 +127,8 @@ class Clipboard:
         if not (shutil.which("Xvfb") and shutil.which("xclip")): return
         r, w = os.pipe()
         self.p = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "64x64x24", "-nolisten", "tcp", "-noreset"], pass_fds=[w], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); os.close(w)
-        self.env = {"DISPLAY": ":" + os.read(r, 20).decode().strip()}; os.close(r)
+        # The whole line: it ends when nobody reads the rest of it.
+        with os.fdopen(r) as f: self.env = {"DISPLAY": ":" + f.readline().strip()}
     def copy(self, data, kind=None):
         """Another program copies this. `xclip` stays and hands it out."""
         subprocess.run(["xclip", "-selection", "clipboard", "-i"] + (["-t", kind] if kind else []), input=data, env={**os.environ, **self.env}, stdout=subprocess.DEVNULL, check=True, timeout=10)
@@ -448,7 +449,7 @@ def t_think(w):
     if last(): bad.append("still thinks with " + last())
     # A wrong one, typed just now, is a mistake. Nothing is asked, nothing is paid.
     n = len(c.service.seen)
-    bad += c.run("run", "--think", "xhigh", "hello please").expect(code=2, err=["stand/big has no thinking level xhigh. It has low, medium, high, or default"])
+    bad += c.run("run", "--think", "xhigh", "hello please").expect(code=2, err=["stand/big has no thinking level xhigh. It has low, medium, high, auto or default"])
     bad += c.run("run", "-m", "stand/small", "--think", "low", "hello please").expect(code=2, err=["none to choose from"])
     if len(c.service.seen) != n: bad.append("it asked the model all the same")
     # For good.
@@ -472,10 +473,10 @@ def t_think(w):
     bad += c.run("think").expect(); json.dump(dict(s, model="stand/mute"), open(c.home + "/.config/bloodbank/settings.json", "w"))
     bad += c.run("think").expect(has=["xhigh", "does not say which of them"])
     return c, bad
-def decides(c, tool="no_tool", sure=0.9, needs=0.1, simple=0.1, fits=0.9, work="usual", models=("jev-1", "eu-jev/eu-jeff-latest"), at="systemone"):
+def decides(c, tool="no_tool", sure=0.9, needs=0.1, simple=0.1, fits=0.9, work="usual", think=("medium", 0.9), models=("jev-1", "eu-jev/eu-jeff-latest"), at="systemone"):
     """Lets the stand-in have decision models that answer like this."""
     s = c.service; s.deciders, s.at = list(models), at
-    s.answer = lambda state, name: {"tool": (tool, sure), "needs_tool": needs, "simple": simple, "fits": fits, "work": (work, 0.9)}[name]
+    s.answer = lambda state, name: {"tool": (tool, sure), "needs_tool": needs, "simple": simple, "fits": fits, "work": (work, 0.9), "think": think}[name]
     return c
 def t_think_kinds(w):
     """Git work gets a low level by itself, and the user can set one for other kinds of work."""
@@ -509,6 +510,52 @@ def t_think_kinds(w):
     c.set(window=40000, context=50); bad += c.run("run", "chatter please").expect(has=["going on with the notes"])
     notes = [c.service.level(b) for _, b in c.service.seen if "Write a handover now" in j(b)]
     if notes != ([""] if w == "messages" else ["low"]): bad.append("the summary: %s" % notes)
+    return c, bad
+def t_think_auto(w):
+    """The decision model picks a level for each message, from those that the model has."""
+    c = Case("think-auto", w); c.service.scripts["commit"] = [{"calls": [("shell", j({"command": "echo committed"}))]}, echo]
+    def last(): return c.service.level(c.service.seen[-1][1])
+    bad = []
+    def says(*args, level, err=(), hasnt=()):
+        bad.extend(c.run("run", *args).expect(err=list(err), hasnt=list(hasnt)))
+        if last() != level: bad.append("%s: not %r but %r" % (args, level, last()))
+    # Without a decision model it goes on, and says why.
+    bad += c.run("think", "auto").expect(has=["the decision model picks"]) + c.run("set", "think").expect(has=["auto"])
+    says("hello please", level="", err=["Nobody can pick how hard to think"])
+    decides(c, think=("high", 0.9)); bad += c.run("decide").expect()
+    says("hello please", level="high", err=["It thinks with high for this message"], hasnt=["Nobody can pick"])
+    q = c.service.asked[-1]["questions"]["think"]
+    if list(q["criteria"]) != ["low", "medium", "high"] or not all(q["criteria"].values()): bad.append("the levels to choose from: %s" % q)
+    decides(c, think=("low", 0.5)); says("-c", "again please", level="low", err=["It thinks with low"])
+    # An unsure answer leaves it to the model. Git work and the user's own word for it need no guess.
+    decides(c, think=("high", 0.3)); says("-c", "again please", level="", hasnt=["It thinks with"])
+    decides(c, think=("high", 0.9)); says("-c", "commit it", level="low", err=["because this is git work"])
+    decides(c, think=("low", 0.9)); says("-c", "hello think hard please", level="high")
+    bad += c.run("set", "think_easy", "medium").expect(); decides(c, think=("low", 0.9), work="easy"); says("-c", "again please", level="medium", err=["this is a small job"])
+    bad += c.run("set", "think_easy", "default").expect(); decides(c, think=("low", 0.9))
+    bad += c.run("decide", "find it").expect(has=["how hard to think  low"]) + c.run("think").expect(has=["✓ auto"], hasnt=["✓ default"])
+    # For this time only, and back.
+    says("-c", "--think", "high", "again please", level="high")
+    n = len(c.service.asked); says("-c", "again please", level="high")
+    if any("think" in x["questions"] for x in c.service.asked[n:]): bad.append("asked for a level although there is one")
+    says("-c", "--think", "auto", "again please", level="low")
+    # A model without levels.
+    bad += c.run("run", "-m", "stand/small", "hello please").expect(has=["Grüße"], err=["has no thinking level auto"])
+    if last() or "think" in c.service.asked[-1]["questions"]: bad.append("a level for a model without")
+    bad += c.run("run", "-m", "stand/small", "--think", "auto", "hello please").expect(code=2, err=["none to choose from"])
+    # When it does not answer, nothing is lost.
+    c.service.answer = lambda state, name: {"status": 500}; says("hello please", level="")
+    return c, bad
+def t_think_auto_within(w):
+    """With Anthropic's newer models it is a part of the conversation, so what was said before stays in the cache."""
+    if w != "messages": return None
+    c = Case("think-auto-within", w, {"model": "stand/claude-opus-5-6", "effort": "auto"}); bad = []
+    f = c.home + "/.config/bloodbank/settings.json"; s = json.load(open(f)); s["services"]["stand"]["anthropic"] = True; json.dump(s, open(f, "w"))
+    for level, want in (("high", ["high"]), ("xhigh", ["high", "xhigh"]), ("low", ["high", "xhigh", "low"])):
+        decides(c, think=(level, 0.9)); bad += c.run("run", *(["-c"] if len(want) > 1 else []), "hello please").expect(has=["Grüße"])
+        b = c.service.seen[-1][1]; got = [x["output_config"]["effort"] for x in b["messages"] if x["role"] == "system"]
+        if got != want or (b.get("output_config") or {}).get("effort"): bad.append("%s, not %s" % (got, want))
+    if set(c.service.asked[-1]["questions"]["think"]["criteria"]) != {"low", "medium", "high", "xhigh"}: bad.append("max is for the user to say")
     return c, bad
 def t_think_within(w):
     """Anthropic's newer models take another level as a part of the conversation, so nothing of it is read anew."""

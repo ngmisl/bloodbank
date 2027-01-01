@@ -13,6 +13,8 @@ pub struct Ahead {
     simple: f64 = 0.0
     /// What kind of work it is, if that is clear.
     work: Work = .Usual
+    /// How hard the large model should think, if that was asked and is clear.
+    level: str = ""
     /// Whether anybody has looked at all.
     known: bool = false
 }
@@ -39,8 +41,21 @@ fn to_choose(tools: [bloodbank.hands.Tool], text: str, most: u64) -> Vec<(str, s
     out
 }
 
-/// Lets the small model look at a message. `small`: whether a small model could answer at all.
-pub fn look_ahead(t: Talk, mut k: Kit, text: str, small: bool, mut show: bloodbank.screen.Screen) -> Ahead
+/// What a level is for, so that somebody else can choose.
+fn level_for(name: str) -> str {
+    match name {
+        "minimal" => "Nothing to think about: a greeting, a yes, one plain command"
+        "low" => "A quick question, a rename, a typo, formatting, version control, one small and clear change"
+        "medium" => "Everyday work: an ordinary change, a test, an explanation, where the way is clear"
+        "high" => "Several steps that depend on each other, a bug with an unknown cause, code that much else relies on"
+        "xhigh" => "A plan, a design, an algorithm, a proof, a question of safety, or a bug that stayed after others looked for it"
+        _ => ""
+    }
+}
+
+/// Lets the small model look at a message. `small`: whether a small model could answer at all. `levels`: how hard the
+/// large one can think, if that is to be chosen too.
+pub fn look_ahead(t: Talk, mut k: Kit, text: str, small: bool, levels: [str], mut show: bloodbank.screen.Screen) -> Ahead
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.models.Trouble } {
     if k.decides.name(k.config, t.head.model, mut show)?.is_empty() { return Ahead {} }
     let before = ""
@@ -61,10 +76,14 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
         ("hard", "Something to think hard about: a plan, a design, a decision with much at stake, a bug that is hard to find, an algorithm, a proof")
         ("usual", "Everything else, such as writing, changing, testing or explaining code")
     ] } }) }
+    let at_level = questions.len()
+    if levels.len() > 1 { questions.push(bloodbank.decide.Question { name: "think", ask: "How much should the assistant think about this message, before and while it works on it? Thinking takes time and money, so choose the least that is enough. If the message only says to go on, what was said before tells how hard the work is.", kind: .Choice { all: levels.to_vec().map({ l => (l.clone(), level_for(l)) }) } }) }
     let a = k.decides.ask(state, questions, mut show)?
     if a.len() < questions.len() { return Ahead {} }
     let out = Ahead { known: true, needs: a[1].yes() ?? 1.0, simple: if small { a[2].yes() ?? 0.0 } else { 0.0 } }
-    if asks { if a[a.len() - 1] is .Choice { name, p } { if p >= 0.6 { out.work = work_of(name) } } }
+    if asks { if a[at_level - 1] is .Choice { name, p } { if p >= 0.6 { out.work = work_of(name) } } }
+    // The levels lie close together, so a clear favourite is enough.
+    if levels.len() > 1 { if a[at_level] is .Choice { name, p } { if p >= 0.4 && levels.to_vec().contains(name) { out.level = name.clone() } } }
     // Only if both answers say the same.
     if a[0] is .Choice { name, p } { if p >= 0.6 && out.needs >= 0.7 && name != NONE && name != HERE { out.tool = name.clone() } }
     out

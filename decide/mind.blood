@@ -19,7 +19,12 @@ pub struct Deciding {
     who: Option<Decider> = .None
     looked: bool = false
     failed: u64 = 0
+    /// The user knows that nobody can pick a level.
+    said_none: bool = false
 }
+
+/// Whether there is one that can be asked.
+pub fn Deciding.there(x: Deciding) -> bool { x.who is .Some(_) }
 
 /// The name of the one that decides, if there is one. `main` is the model that the user talks with.
 pub fn Deciding.name(mut x: Deciding, config: str, main: str, mut show: bloodbank.screen.Screen) -> str

@@ -81,6 +81,12 @@ pub fn Screen.note(mut s: Screen, text: str) needs { std.sys.Stdio } {
     side(s, "${grey(s, plain(text))}\n")
 }
 
+/// How hard it thinks for this message, and for the one before, when the decision model picks that.
+pub fn Screen.level(mut s: Screen, now: str, before: str) needs { std.sys.Stdio } {
+    if s.way == .Window { told(.Picked { level: now.clone() }); return }
+    if now != before { s.note(if now.is_empty() { "It thinks as it likes for this message" } else { "It thinks with $now for this message" }) }
+}
+
 /// The conversation is cleaned to make room. `way` is Shake or Handover, the numbers say how full it was and is, in
 /// percent. Without a text, this only begins.
 pub fn Screen.cleaned(mut s: Screen, way: str, before: u64, after: u64, text: str) needs { std.sys.Stdio } {

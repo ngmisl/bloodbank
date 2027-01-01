@@ -52,6 +52,8 @@ pub struct Window {
     // The conversation.
     pub model: str = ""
     pub effort: str = ""
+    /// What the decision model picked last.
+    pub picked: str = ""
     pub project: str = ""
     pub branch: str = ""
     pub window: u64 = 0
@@ -167,7 +169,7 @@ pub fn Window.told(mut w: Window, move t: bloodbank.screen.Told) -> Do {
     match t {
         .Open { model, effort, project, branch, window, used, net, yes, on, tools, notes } => {
             w.notes = notes
-            w.model = model; w.effort = effort; w.project = project; w.branch = branch
+            w.model = model; w.effort = effort; w.picked = ""; w.project = project; w.branch = branch
             w.window = window; w.used = used; w.net = net; w.yes = yes; w.tools = tools
             w.cards = []
             w.fresh = true
@@ -228,6 +230,7 @@ pub fn Window.told(mut w: Window, move t: bloodbank.screen.Told) -> Do {
             }
         }
         .Ask { rule, what, doubt } => { w.ask = .Some(Asked { rule: rule.clone(), what: what.clone(), since: w.now, doubt: doubt.clone() }); w.menu = .None }
+        .Picked { level } => w.picked = level.clone()
         .Levels { model, now, all, usual, known } => {
             w.effort = now.clone()
             w.model = model.clone()
@@ -299,7 +302,11 @@ pub fn Window.tick(mut w: Window) -> Do {
     if w.working || !w.ready { .Draw } else { .Nothing }
 }
 /// The level that counts: the chosen one, or what the service takes by itself, if that is known.
-pub fn Window.level(w: Window) -> str { if !w.effort.is_empty() { w.effort.clone() } else if w.levels is .Some((m, _, usual, _)) && m == w.model { usual.clone() } else { "" } }
+pub fn Window.level(w: Window) -> str { if w.auto() && !w.picked.is_empty() { w.picked.clone() } else if !w.effort.is_empty() && !w.auto() { w.effort.clone() } else if w.levels is .Some((m, _, usual, _)) && m == w.model { usual.clone() } else { "" } }
+
+priv fn Window.auto(w: Window) -> bool { w.effort == bloodbank.models.AUTO }
+/// What the user chose, and what came of it.
+pub fn Window.level_said(w: Window) -> str { if w.effort.is_empty() { "default" } else if w.auto() && !w.picked.is_empty() { "auto: ${w.picked}" } else { w.effort.clone() } }
 
 pub fn Window.busy(w: Window) -> bool { w.working || !w.ready || !w.hint.0.is_empty() }
 
@@ -320,6 +327,8 @@ priv fn Window.show_levels(mut w: Window) {
         }
         if w.effort.is_empty() { at = all.len() }
         if names.len() > 0 { all.push(bloodbank.screen.Choice { name: "default", about: "as the service sets it" }) }
+        if w.auto() { at = all.len() }
+        if names.len() > 1 { all.push(bloodbank.screen.Choice { name: bloodbank.models.AUTO, about: bloodbank.models.level_about(bloodbank.models.AUTO) }) }
         note = if names.len() == 0 { "This model has no levels to choose from." } else if !known { "The service does not say which levels this model has. These are the usual ones. If it refuses one, the nearest that it has is taken." } else { "" }
     }
     w.list = List { all, at, note }
@@ -328,7 +337,8 @@ priv fn Window.show_levels(mut w: Window) {
 pub fn Window.set_level(mut w: Window, name: str, keep: bool) {
     let level = if name == "default" { "" } else { name }
     w.effort = level.clone()
-    w.say("Thinking: ${if level.is_empty() { "default" } else { level }}${if keep { ", from now on" } else { "" }}${if w.working { ", from the next message" } else { "" }}")
+    w.picked = ""
+    w.say("Thinking: ${if level.is_empty() { "default" } else if level == bloodbank.models.AUTO { "auto, as the decision model picks" } else { level }}${if keep { ", from now on" } else { "" }}${if w.working { ", from the next message" } else { "" }}")
     // Only the last one counts.
     w.queue = w.queue.filter({ x => !(x is .Think { keep: false, .. }) })
     w.wish(.Think { level: level.clone(), keep })
@@ -340,10 +350,8 @@ priv fn Window.next_level(mut w: Window, steps: u64) {
     let known = w.levels is .Some((m, _, _, _)) && m == w.model
     if !known { w.steps += steps; if w.steps == 1 { w.say("Looking up the levels of this model"); w.wish(.Levels) }; return }
     if names.len() == 0 { w.say("This model has no levels to choose from"); return }
-    let at: Option<u64> = .None
-    for i in 0u64..names.len() { if names[i] == w.effort { at = .Some(i) } }
-    let usual = if w.levels is .Some((_, _, u, _)) { u.clone() } else { "" }
-    let from: u64 = match at { .Some(i) => i, _ => { let k: u64 = 0; for i in 0u64..names.len() { if names[i] == usual { k = i } }; k } }
+    let from: u64 = 0
+    for i in 0u64..names.len() { if names[i] == w.level() { from = i } }
     w.set_level(names[(from + steps) % names.len()], false)
 }
 

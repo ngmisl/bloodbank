@@ -129,7 +129,7 @@ pub fn draw(mut w: Window, mut v: tui.View<Msg>) {
 
 priv fn head(w: Window, mut v: tui.View<Msg>, l: Look, width: u64) {
     let model = if w.model.is_empty() { if w.met { "no model yet" } else { "" } } else { cut(w.model, std.num.max<u64>(width / 3, 12)) }
-    let level = if w.model.is_empty() { "" } else if w.effort.is_empty() { "default" } else { w.effort }
+    let level = if w.model.is_empty() { "" } else { w.level_said() }
     let right = wide(model) + (if level.is_empty() { 1 } else { 10 + wide(level) })
     let left = less(width, right)
     v.row(tui.Box { width: cells_of(width), height: .Fixed(1) }) { mut v =>
@@ -207,7 +207,7 @@ priv fn welcome(w: Window, mut v: tui.View<Msg>, l: Look, width: u64, room: u64)
         facts.push(row([bit("model     ", .Faint), bit(if w.model.is_empty() { "none yet" } else { w.model }, .Text), bit("   /model", .Faint)]))
         let think: Vec<Bit> = [bit("thinking  ", .Faint)]
         for b in bars(w.level()) { think.push(b.clone()) }
-        think.push(bit(" ${if w.effort.is_empty() { "default" } else { w.effort }}", .Text))
+        think.push(bit(" ${w.level_said()}", .Text))
         think.push(bit("   shift-tab", .Faint))
         facts.push(row(move think))
         facts.push(row([bit("project   ", .Faint), bit(tail(w.project, less(text, 12)), .Text)]))

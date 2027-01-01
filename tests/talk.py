@@ -158,6 +158,7 @@ def t_think():
     def last(): return c.service.level(c.service.seen[-1][1])
     t.say("/think"); t.wait("✓ default"); t.wait("  high"); t.wait("/think LEVEL"); t.ready()
     t.say("/think xhigh"); t.wait("no thinking level xhigh"); t.ready()
+    t.say("/think auto"); t.wait("picks how hard to think"); t.ready(); t.say("hello please"); t.wait("Nobody can pick"); t.wait("Grüße"); t.ready(); assert last() == "", last()
     t.say("/think high"); t.wait("the level high now"); t.ready()
     t.say("hello please"); t.wait("Grüße"); t.ready(); assert last() == "high", last()
     t.say("/new"); t.wait("A new conversation"); t.ready(); t.say("hello please"); t.wait("Grüße"); t.ready(); assert last() == "high", last()

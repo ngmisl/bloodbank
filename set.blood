@@ -107,6 +107,7 @@ priv fn settings_told(s: bloodbank.settings.Settings, said: str) -> bloodbank.sc
             .Either { all: words } => { for (w, about) in words { choices.push(bloodbank.screen.Choice { name: w.clone(), about: about.clone() }) }; "model" }
             .Level => {
                 choices.push(bloodbank.screen.Choice { name: "default", about: i.usual.clone() })
+                if i.name == "think" { choices.push(bloodbank.screen.Choice { name: bloodbank.models.AUTO, about: bloodbank.models.level_about(bloodbank.models.AUTO) }) }
                 if i.name != "think" && i.usual != "the same" { choices.push(bloodbank.screen.Choice { name: "same", about: "as in the rest of the conversation" }) }
                 for l in bloodbank.models.LEVELS { choices.push(bloodbank.screen.Choice { name: l.clone(), about: bloodbank.models.level_about(l) }) }
                 "level"

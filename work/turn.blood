@@ -20,6 +20,7 @@ pub fn Talk.moved_to(mut t: Talk, move next: Talk) needs { std.sys.Fs } fails { 
     next.output = t.output
     next.before = t.before
     next.after = t.after
+    next.chosen = t.chosen.clone()
     if t.web { next.has_read()? }
     t.keep(Line { who: "moved", text: next.head.mark.clone() })?
     t = move next
@@ -48,7 +49,7 @@ pub fn engine(t: Talk, p: bloodbank.models.Provider) -> Engine {
     let model = h.model[(h.model.find("/") ?? 0) + 1..h.model.len()].clone()
     Engine {
         provider: p.clone()
-        frame: bloodbank.models.Frame { model, system: h.system.clone(), tools: h.tools.clone(), effort: if bloodbank.models.turns_usual(p, model).is_empty() { h.effort.clone() } else { t.start.clone() }, longest: h.longest, thinks: h.thinks, mark: h.mark.clone() }
+        frame: bloodbank.models.Frame { model, system: h.system.clone(), tools: h.tools.clone(), effort: if bloodbank.models.turns_usual(p, model).is_empty() { t.level() } else { t.start.clone() }, longest: h.longest, thinks: h.thinks, mark: h.mark.clone() }
     }
 }
 
