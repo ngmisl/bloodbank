@@ -1,0 +1,288 @@
+namespace bloodbank.hands
+
+// What a blood cell did in its private layer comes home into the project: first a look at what is different, then the
+// changes themselves. Both run in the cage, as everything does that touches the project.
+
+/// Something that is different in a layer. Paths start at the project.
+@derive(std.Json, Eq, std.Show)
+pub struct Change { path: str, what: What }
+
+@derive(std.Json, Eq, Copy, std.Show)
+pub enum What { File, Link, Folder, Gone }
+
+/// All of it, but not what Git ignores: that can be made again, and it can be huge.
+@derive(std.Json)
+pub struct Changes {
+    all: Vec<Change> = []
+    /// How many changed files Git ignores, and the first folders or files of them.
+    ignored: u64 = 0
+    such: Vec<str> = []
+    /// There is more than anyone could look at.
+    more: bool = false
+}
+
+priv const MOST_CHANGES: u64 = 20000
+
+/// Where the project as it was, the layer, the cells and the versions that did not fit are seen in the cage.
+pub const BASE: str = "/base"
+pub const UP: str = "/up"
+pub const CELLS: str = "/cells"
+pub const BACK: str = "/back"
+
+priv fn kind(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } { try std.sys.Fs.lstat(path) }
+
+priv fn is_kind(path: str, k: std.sys.FileKind) -> bool needs { std.sys.Fs } { match kind(path) { .Some(s) => s.kind == k, _ => false } }
+
+/// Whether both are the same file, also in what may be done with it.
+priv fn same(a: str, b: str) -> bool needs { std.sys.Fs } {
+    let (.Some(x), .Some(y)) = (kind(a), kind(b)) else { return false }
+    if x.kind != y.kind { return false }
+    if x.kind is .Symlink { return (std.sys.Fs.read_link(a) ?? "") == (std.sys.Fs.read_link(b) ?? "") }
+    if x.len != y.len || x.mode != y.mode { return false }
+    let p: Vec<u8> = std.sys.Fs.read(a) ?? return false
+    let q: Vec<u8> = std.sys.Fs.read(b) ?? return false
+    std.bytes.eq(p, q)
+}
+
+/// What a layer changed. The project stands at `BASE` as it was, and here with the layer over it. `UP` is the layer
+/// alone: only what is there can be different.
+fn changes_in(here: str) -> Changes needs { std.sys.Fs, std.sys.Process } {
+    let out = Changes {}
+    let found: Vec<(Change, bool)> = []
+    let left: Vec<str> = [""]
+    while left.len() > 0 {
+        let at = left.pop() ?? ""
+        let dir = if at.is_empty() { "" } else { "$at/" }
+        let now: Vec<std.sys.DirEntry> = std.sys.Fs.list("$here/$at") ?? []
+        let was: Vec<std.sys.DirEntry> = if is_kind("$BASE/$at", .Dir) { std.sys.Fs.list("$BASE/$at") ?? [] } else { [] }
+        let names = std.Set.new<str>()
+        for e in now { let _ = names.insert(e.name.clone()) }
+        for e in was { if e.name != ".git" && !names.contains(e.name) { found.push((Change { path: "$dir${e.name}", what: .Gone }, e.kind is .Dir)) } }
+        for e in (std.sys.Fs.list("$UP/$at") ?? []) {
+            if e.name == ".git" || !names.contains(e.name) { continue }
+            let path = "$dir${e.name}"
+            match e.kind {
+                .Dir => {
+                    // An empty new folder is a change too, and so is one in the place of something else. Any other shows in
+                    // what it holds.
+                    let new = match kind("$BASE/$path") { .Some(s) => !(s.kind is .Dir), _ => (std.sys.Fs.list("$here/$path") ?? []).len() == 0 }
+                    if new { found.push((Change { path: path.clone(), what: .Folder }, true)) }
+                    left.push(path)
+                }
+                .File => if !same("$here/$path", "$BASE/$path") { found.push((Change { path, what: .File }, false)) }
+                .Symlink => if !same("$here/$path", "$BASE/$path") { found.push((Change { path, what: .Link }, false)) }
+                _ => ()
+            }
+            if found.len() >= MOST_CHANGES { out.more = true; break }
+        }
+        if out.more { break }
+    }
+    found.sort_by({ a, b => a.0.path.cmp(b.0.path) })
+    let out_of = ignored(here, found.map({ f => if f.1 { "${f.0.path}/" } else { f.0.path.clone() } }))
+    for (c, folder) in found {
+        if !out_of.contains(if folder { "${c.path}/" } else { c.path.clone() }) { out.all.push(c.clone()); continue }
+        out.ignored += 1
+        let top = c.path[0..c.path.find("/") ?? c.path.len()].clone()
+        if out.such.len() < 5 && !out.such.contains(top) { out.such.push(top) }
+    }
+    out
+}
+
+/// Which of the paths Git ignores here. None, if this is no repository or there is no Git.
+priv fn ignored(here: str, paths: [str]) -> std.Set<str> needs { std.sys.Fs, std.sys.Process } {
+    let out = std.Set.new<str>()
+    if paths.len() == 0 { return out }
+    // Over a file, so that the two never wait for each other.
+    let list = "/tmp/.bloodbank-${std.sys.Process.pid()}"
+    try { std.sys.write_text(list, "${std.text.join(paths.to_vec(), "\0")}\0")? } catch { _ => return out }
+    let words: Vec<str> = ["-c", "exec git -C \"$$1\" check-ignore -z --stdin < \"$$2\"", "sh", here.clone(), list.clone()]
+    let said = (try { std.sys.run_bytes(std.sys.Command { program: "sh", args: words, cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 60000000000 }, 100000000)?.stdout } catch { _ => return out })
+    let _ = try std.sys.Fs.remove(list)
+    for p in std.text.from_utf8_lossy(said).split("\0") { if !p.is_empty() { let _ = out.insert(p.clone()) } }
+    out
+}
+
+/// The cells whose changes come home, in the order in which they do. `since` is when they began.
+@derive(std.Json)
+pub struct Homing { cells: Vec<Homer>, since: i64 }
+
+@derive(std.Json)
+pub struct Homer { name: str, all: Vec<Change> }
+
+/// How it went. What another cell or the user changed in the meantime stays as it is.
+@derive(std.Json)
+pub struct Home {
+    /// Files that two cells changed, and that hold both now.
+    merged: Vec<str> = []
+    left: Vec<Left> = []
+}
+
+/// A change that did not come home: whose, where, and why. `kept`: the file with their version, if there is one.
+@derive(std.Json)
+pub struct Left { cell: str, path: str, why: str, kept: str = "" }
+
+/// Larger files are never merged, only replaced.
+priv const MERGED: u64 = 20000000
+
+/// Whether one is the other, or lies in it.
+priv fn within(path: str, folder: str) -> bool { path == folder || path.starts_with("$folder/") }
+
+/// Whether somebody else changed something here since then, or put it here. In a folder, in any of its files.
+priv fn touched(path: str, since: i64) -> bool needs { std.sys.Fs } {
+    let .Some(s) = kind(path) else { return false }
+    if !(s.kind is .Dir) { return s.modified.ns > since || s.changed.ns > since }
+    for e in (std.sys.Fs.list(path) ?? []) { if touched("$path/${e.name}", since) { return true } }
+    false
+}
+
+/// Brings the changes of all cells into the project, one cell after the other.
+fn bring_home(here: str, h: Homing) -> Home needs { std.sys.Fs, std.sys.Process } {
+    let out = Home {}
+    let times: std.Map<str, u64> = std.Map.new()
+    for c in h.cells { for x in c.all { times.insert(x.path.clone(), (times.get_cloned_str(x.path) ?? 0) + 1) } }
+    // How the files were that several cells changed: once the first is here, nobody knows any more.
+    let old = "/tmp/.bloodbank-${std.sys.Process.pid()}"
+    let n: u64 = 0
+    let first: std.Map<str, str> = std.Map.new()
+    for p in times.keys() {
+        if (times.get_cloned_str(p) ?? 0) < 2 { continue }
+        let .Some(s) = kind("$here/$p") else { continue }
+        if !(s.kind is .File) || s.len > MERGED { continue }
+        n += 1
+        if (try { std.sys.Fs.make_dir_all(old)?; let _ = std.sys.Fs.copy_file_with("$here/$p", "$old/$n", std.sys.CopyOptions {})?; true } catch { _ => false }) { first.insert(p.clone(), "$old/$n") }
+    }
+    // What is here already, and whose it is.
+    let here_now: Vec<(Change, str)> = []
+    for i in 0u64..h.cells.len() {
+        let c = h.cells[i]
+        // What is gone goes first: something else may come in its place.
+        for gone in [true, false] {
+            for x in c.all {
+                if (x.what is .Gone) != gone { continue }
+                let r: Result<bool, str> = one(here, "$CELLS/$i", x, h.since, here_now, first.get_cloned_str(x.path) ?? "")
+                match r {
+                    .Ok(merged) => { here_now.push((x.clone(), c.name.clone())); if merged { out.merged.push(x.path.clone()) } }
+                    .Err(why) => {
+                        let kept = ""
+                        if !gone {
+                            let to = "$BACK/${c.name}/${x.path}"
+                            if (try { std.sys.Fs.make_dir_all(std.path.parent(to) ?? BACK)?; take_over("$CELLS/$i/${x.path}", to)?; true } catch { _ => false }) { kept = to[BACK.len()..to.len()].clone() }
+                        }
+                        out.left.push(Left { cell: c.name.clone(), path: x.path.clone(), why, kept })
+                    }
+                }
+            }
+        }
+    }
+    let _ = try std.sys.Fs.remove_tree(old)
+    out
+}
+
+/// Puts a file or a link where another one is to be.
+priv fn take_over(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let link = std.sys.Fs.lstat(from)?.kind is .Symlink
+    if kind(to) is .Some(s) { if link || !(s.kind is .File) { std.sys.Fs.remove_tree(to)? } }
+    if link { std.sys.Fs.symlink(std.sys.Fs.read_link(from)?, to)? } else { let _ = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {})? }
+}
+
+/// Brings one change home. Gives whether it was merged, or why it stays out.
+priv fn one(here: str, cell: str, x: Change, since: i64, before: [(Change, str)], old: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Process } {
+    let at = "$here/${x.path}"
+    let from = "$cell/${x.path}"
+    let twin = false
+    for (y, who) in before {
+        if x.what is .Gone { if !(y.what is .Gone) && within(y.path, x.path) { return .Err("it is gone here, but $who changed ${if y.path == x.path { "it" } else { y.path.clone() }}") } }
+        else if y.what is .Gone { if within(x.path, y.path) && !(std.sys.Fs.exists(at) ?? false) { return .Err("$who removed ${if y.path == x.path { "it" } else { y.path.clone() }}") } }
+        else if y.path == x.path { twin = true }
+        // One made a file where the other made a folder.
+        else if within(x.path, y.path) && !(y.what is .Folder) { return .Err("$who made ${y.path} something else") }
+        else if within(y.path, x.path) && !(x.what is .Folder) { return .Err("$who has a folder there") }
+    }
+    try {
+        match x.what {
+            .Gone => {
+                if kind(at) is .None { return .Ok(false) }
+                if touched(at, since) { return .Err("somebody else changed it in the meantime, so it was not removed") }
+                std.sys.Fs.remove_tree(at)?
+            }
+            .Folder => {
+                if kind(at) is .Some(s) && !(s.kind is .Dir) {
+                    if touched(at, since) { return .Err("somebody else changed it in the meantime, and here it is a folder") }
+                    std.sys.Fs.remove(at)?
+                }
+                std.sys.Fs.make_dir_all(at)?
+            }
+            .File | .Link => {
+                if twin {
+                    if same(at, from) { return .Ok(false) }
+                    return if x.what is .File && merge(at, old, from)? { .Ok(true) } else { .Err("another cell changed the same place") }
+                }
+                if touched(at, since) { return if same(at, from) { .Ok(false) } else { .Err("somebody else changed it in the meantime") } }
+                let dir = std.path.parent(at) ?? here.clone()
+                std.sys.Fs.make_dir_all(dir)?
+                if std.sys.Fs.resolve(dir)? != dir { return .Err("its folder is a link now that leads elsewhere") }
+                take_over(from, at)?
+            }
+        }
+        .Ok(false)
+    } catch { std.sys.IoError { kind, path } => .Err(plain(kind, if path.starts_with("$here/") { path[here.len() + 1..path.len()].clone() } else { path })) }
+}
+
+/// Merges line by line what two cells made of the same file. False, if they changed the same lines or it is no text.
+priv fn merge(at: str, old: str, other: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    for f in [at.clone(), other.clone()] { if !is_kind(f, .File) || std.sys.Fs.lstat(f)?.len > MERGED { return false } }
+    let base = if old.is_empty() { "/dev/null" } else { old.clone() }
+    // Its own merge, and no program that somebody may have set.
+    let o = try { std.sys.run_bytes(std.sys.Command { program: "git", args: ["merge-file", "-p", "-q", at.clone(), base, other.clone()], cwd: "/", stdout: .Capture, stderr: .Null, timeout_ns: 60000000000 }, MERGED * 3)? } catch { _ => return false }
+    if !(o.status is .Code { code: 0 }) { return false }
+    std.sys.Fs.write(at, o.stdout)?
+    true
+}
+
+/// Tries whether changes to this project can go into a layer. Gives why not, or nothing. They can't if the project has
+/// files of somebody else, which the kernel would not copy.
+fn try_layer(here: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let file = "$here/.bloodbank-${std.sys.Process.pid()}"
+    try { std.sys.write_text(file, "")?; std.sys.Fs.remove(file)? } catch { _ => return "nothing can be written here" }
+    // In here, files of strangers seem to be those of the user 65534. If that is who is asking, nobody can tell.
+    let words: Vec<str> = ["-c", "u=$$(id -u) g=$$(id -g); [ $$u != 65534 ] && [ $$g != 65534 ] || { printf %s \"$$1/?\"; exit; }; find \"$$1\" -name .git -prune -o \\( ! -user $$u -o ! -group $$g \\) -print -quit", "sh", here.clone()]
+    let o = try { std.sys.run_bytes(std.sys.Command { program: "sh", args: words, cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 20000000000 }, 100000)? } catch { _ => return "the files here could not be looked at" }
+    if !(o.status is .Code { code: 0 }) { return "the files here could not be looked at" }
+    let whose = std.text.from_utf8_lossy(o.stdout).trim().clone()
+    if whose.is_empty() { "" } else if whose == here { "the project belongs to somebody else" } else { "${whose[std.num.min<u64>(here.len() + 1, whose.len())..whose.len()]} belongs to somebody else" }
+}
+
+/// Why cells can't work in layers over this project, or nothing. `dir` is for the try.
+pub fn Host.no_layers(h: Host, dir: str) -> str needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let s = h.site.clone()
+    s.layer = dir.clone()
+    try {
+        for d in ["up", "work"] { std.sys.Fs.make_dir_all("$dir/$d")? }
+        let r = run(h, s, ["/bloodbank", "inside"], std.json.encode(Request { tool: "layer", args: s.project.clone() }), 60, false, [])?
+        if r.code == 0 { r.text() } else { "the kernel of this computer can't give each one a layer of its own" }
+    } catch { std.sys.IoError { kind, path } => "$path: $kind" }
+}
+
+/// What a layer changed in the project.
+pub fn Host.changes(h: Host, layer: str) -> Option<Changes> needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let s = h.site.clone()
+    s.layer = layer.clone()
+    let binds: [bloodbank.cage.Bind] = [bloodbank.cage.Bind { from: s.project.clone(), at: BASE }, bloodbank.cage.Bind { from: "$layer/up", at: UP }]
+    try {
+        let r = run(h, s, ["/bloodbank", "inside"], std.json.encode(Request { tool: "changes", args: s.project.clone() }), 600, false, binds)?
+        if r.code != 0 { return .None }
+        .Some(std.json.decode<Changes>(r.text())?)
+    } catch { _ => .None }
+}
+
+/// Brings them home. `layers` are those of the cells, in the same order. Versions that did not fit go to `back`.
+pub fn Host.bring(h: Host, c: Homing, layers: [str], back: str) -> Option<Home> needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let binds: Vec<bloodbank.cage.Bind> = [bloodbank.cage.Bind { from: back.clone(), at: BACK, write: true }]
+    for i in 0u64..layers.len() { binds.push(bloodbank.cage.Bind { from: "${layers[i]}/up", at: "$CELLS/$i" }) }
+    try {
+        std.sys.Fs.make_dir_all(back)?
+        let r = run(h, h.site, ["/bloodbank", "inside"], std.json.encode(Request { tool: "bring", args: std.json.encode(c), here: h.site.project.clone() }), 600, false, binds)?
+        if r.code != 0 { return .None }
+        .Some(std.json.decode<Home>(r.text())?)
+    } catch { _ => .None }
+}

@@ -170,6 +170,20 @@ test "an answer grows, thoughts fold, tools show how they went" {
     assert w.copy is .Some(t) && t == "I **look** at it."
 }
 
+test "the cells of a call show how far they are" {
+    let w = begun()
+    says(mut w, "do it")
+    let _ = w.told(.Call { name: "shell", args: "{\"command\": \"ls\"}" })
+    let _ = w.told(.Result { how: "", text: "a", bad: false })
+    let _ = w.told(.Call { name: "cells", args: "{}" })
+    let _ = w.told(.Cells { all: [bloodbank.screen.Cell { name: "one", kind: "red", state: "works", doing: "read a.txt", steps: 2 }].to_vec() })
+    assert see(mut w, 100, 30).contains("● one  red  read a.txt")
+    let _ = w.told(.Cells { all: [bloodbank.screen.Cell { name: "one", kind: "red", state: "done", steps: 3, seconds: 4 }].to_vec() })
+    let _ = w.told(.Result { how: "", text: "## one (red): done", bad: false })
+    let s = see(mut w, 100, 30)
+    assert s.contains("● one  red") && s.contains("3 steps · 4 s") && !s.contains("read a.txt")
+}
+
 test "what is written while it works waits, and can be taken back" {
     let w = begun()
     says(mut w, "one")

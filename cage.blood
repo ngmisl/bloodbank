@@ -1,8 +1,9 @@
 namespace bloodbank.cage
 
-/// One place of the real file system that exists in the cage.
+/// One place of the real file system that exists in the cage. With `over`, changes go there and not to the place itself:
+/// a folder with `up`, which then holds what is new, and `work`, which the kernel needs for it.
 @derive(std.Json, Eq, Show)
-pub struct Bind { from: str, at: str, write: bool = false }
+pub struct Bind { from: str, at: str, write: bool = false, over: str = "" }
 
 @derive(std.Json, Eq, Show)
 pub struct Link { at: str, to: str }
@@ -62,7 +63,7 @@ pub fn outer() -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, s
         let c = here()
         let me = std.sys.Process.self_path()?
         tie(c, false)?
-        leave(p.net)?
+        leave(p.net, p.binds.any({ b => !b.over.is_empty() }))?
         let exit = std.sys.run_raw_inherit(half(me, "cage-inner", text)?, as_is())?
         code_of(exit)
     } catch {

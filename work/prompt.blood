@@ -51,7 +51,7 @@ pub fn prompt(p: Place) -> str needs { std.sys.Fs } {
     let own = wishes("${p.config}/AGENTS.md")
     if !own.is_empty() { s.push("\n\n# What the user wants from every agent\n${bloodbank.models.first_chars(own, 40000)}") }
     if notes_of(p.project) is .Some((name, text)) { s.push("\n\n# What this project says ($name)\n${bloodbank.models.first_chars(text, 40000)}") }
-    if p.memory { s.push(memory_part(p.notes, p.more)) }
+    if p.memory { s.push(memory_part(p.notes, p.more, false)) } else { s.push(memory_part(p.notes, p.more, true)) }
     s
 }
 

@@ -304,15 +304,26 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
     std.sys.IoChild.close_stdin(mut c)
     let r = bloodbank.models.Reader.new()
     let quiet: u64 = 0
+    let cells = ""
     loop {
         if bloodbank.models.Face.stopped() {
+            let at = std.sys.Fs.read_text("$dir/cells.at") ?? ""
+            clear(dir)
+            // Its cells get a moment to end what they have started. Nobody else knows of it.
+            let begun = std.sys.Clock.now()
+            while !at.is_empty() && (std.sys.Fs.exists("$at/busy") ?? false) && std.sys.Clock.now() < begun + 5 * SECOND { std.sys.Clock.sleep(std.time.millis(50)) }
             std.sys.IoChild.abort(move c)
             fail bloodbank.models.Trouble { why: "stopped", stopped: true }
         }
         if h.lost { std.sys.IoChild.abort(move c); h.trouble = "the login is not accepted"; return }
-        for d in bloodbank.gate.answer(dir) {
+        let now = std.sys.Fs.read_text("$dir/cells.now") ?? ""
+        if now != cells { match (try std.json.decode<Vec<bloodbank.screen.Cell>>(now)) { .Ok(all) => show.cells(all), _ => () }; cells = now }
+        for d in bloodbank.gate.answer(dir, "") {
             t.before += d.before
             t.after += d.after
+            t.input += d.input
+            t.cached += d.cached
+            t.output += d.output
             if !d.note.is_empty() { show.note(d.note) }
         }
         let n = try { std.sys.IoChild.read_stdout_within(mut c, mut r.rest, 100000000)? } catch {

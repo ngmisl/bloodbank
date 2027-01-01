@@ -22,7 +22,7 @@ pub struct FetchArgs { url: str, find: str = "" }
 
 /// What comes in: the tool, and its arguments as the model wrote them.
 @derive(std.Json)
-pub struct Request { tool: str, args: str, max: u64 = 8000 }
+pub struct Request { tool: str, args: str, max: u64 = 8000, here: str = "" }
 
 /// A reason that the model can do something with.
 pub struct Cannot { why: str }
@@ -35,6 +35,9 @@ pub fn inside() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
             "write" => write(std.json.decode<WriteArgs>(r.args)?)?
             "fetch" => fetch(std.json.decode<FetchArgs>(r.args)?, r.max)?
             "edit" => edit(std.json.decode<EditArgs>(r.args)?)?
+            "layer" => try_layer(r.args)
+            "changes" => std.json.encode(changes_in(r.args))
+            "bring" => std.json.encode(bring_home(r.here, std.json.decode<Homing>(r.args)?))
             _ => fail Cannot { why: "there is no tool ${r.tool}" }
         }
         std.sys.Stdio.write_out(text)?

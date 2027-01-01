@@ -32,6 +32,9 @@ pub linear struct Kit {
     web: bool = false
     /// The folder in which the BloodBank above waits for questions, if there is one.
     above: str = ""
+    /// Blood cells that this one may start. Or the kind of cell that it is itself: red or white.
+    swarm: Swarm = Swarm {}
+    cell: str = ""
 }
 
 pub fn Kit.new(move host: bloodbank.hands.Host, clojure: bool, move config: str, move searches: Vec<bloodbank.settings.Search>, move others: Vec<bloodbank.others.Server>) -> Kit {
@@ -51,20 +54,25 @@ struct SearchArgs { query: str, count: u64 = 8, with: str = "" }
 @std.Json(deny_unknown_fields: true)
 struct ConnectArgs { search: bloodbank.settings.Search, @std.Json(rename: "test") words: str }
 
+/// The tools of the cage. A white cell only looks.
+priv fn Kit.hands(k: Kit) -> Vec<bloodbank.hands.Tool> { bloodbank.hands.tools(k.clojure).filter({ t => k.cell != "white" || (t.name != "write" && t.name != "edit") }) }
+
 /// All of it, as a model is told about it.
 pub fn Kit.tools(k: Kit) -> Vec<bloodbank.hands.Tool> {
-    let out = bloodbank.hands.tools(k.clojure)
+    let out = k.hands()
     if !k.searched {
         out.push(bloodbank.hands.Tool {
             name: "search", about: "Searches the web with what the user has. with names one of several services."
             schema: r#"{"type":"object","properties":{"query":{"type":"string"},"count":{"type":"integer"},"with":{"type":"string"}},"required":["query"],"additionalProperties":false}"#
         })
     }
+    if !k.cell.is_empty() { return out }
     out.push(bloodbank.hands.Tool {
         name: "connect_search", about: "Connects a search service that the user has, any that answers with JSON: a SearXNG, a paid one, their own. Describe it, give a test query, and the user is asked. url and body may have {q} for the words and {n} for the count. $$NAME in url, headers or body stands for a variable of the user's environment: never write a key itself. list is the path to the answers in the JSON, such as web.results; title, link and text are paths within one answer."
         schema: r#"{"type":"object","properties":{"search":{"type":"object","properties":{"name":{"type":"string"},"url":{"type":"string"},"headers":{"type":"object","additionalProperties":{"type":"string"}},"body":{"type":"object"},"list":{"type":"string"},"title":{"type":"string"},"link":{"type":"string"},"text":{"type":"string"}},"required":["name","url","list"]},"test":{"type":"string"}},"required":["search","test"],"additionalProperties":false}"#
     })
     if !k.notes.is_empty() { out.push(memory_tool()) }
+    if k.swarm.mode != "off" { out.push(cells_tool()) }
     for o in k.others.view_linear() { for t in o.tools { out.push(t.clone()) } }
     out
 }
@@ -74,7 +82,7 @@ priv fn bad(move text: str) -> bloodbank.hands.Answer { bloodbank.hands.Answer {
 /// What the user reads while a tool works.
 pub fn in_short(name: str, args: str) -> str {
     let note = if name == "memory" { try { let a = std.json.decode<MemoryArgs>(args)?; "${a.act}${if a.number > 0 { " #${a.number}" } else { "" }} ${a.text}" } catch { _ => "" } } else { "" }
-    let what = if !note.is_empty() { note } else { try {
+    let what = if name == "cells" { bloodbank.screen.cell_names(args) } else if !note.is_empty() { note } else { try {
         let d = std.json.Doc.parse(args)?
         let n = d.root()
         let out = ""
@@ -93,10 +101,10 @@ priv fn Kit.may(mut k: Kit, rule: str, what: str) -> bool needs { bloodbank.mode
     bloodbank.models.Face.may(rule, what, doubt)
 }
 
-pub fn Kit.call(mut k: Kit, name: str, args: str) -> bloodbank.hands.Answer needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn Kit.call(mut k: Kit, name: str, args: str, mut show: bloodbank.screen.Screen) -> bloodbank.hands.Answer needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
     let whole = try { let d = std.json.Doc.parse(args)?; d.root().is_object() } catch { _ => false }
     if !whole { return bad("{\"INVALID_JSON\": ${std.json.encode(bloodbank.models.first_chars(args, 2000))}}") }
-    for t in bloodbank.hands.tools(k.clojure) {
+    for t in k.hands() {
         if t.name != name { continue }
         if bloodbank.hands.asks(k.host, name, args) is .Some(a) {
             if !k.may(a.rule, a.what) { return bad("the user did not allow this. Go on without it, or tell them why it is needed") }
@@ -106,8 +114,11 @@ pub fn Kit.call(mut k: Kit, name: str, args: str) -> bloodbank.hands.Answer need
         return bloodbank.hands.call(k.host, name, args)
     }
     if name == "search" { k.reads(); return k.search(args) }
-    if name == "connect_search" { k.reads(); return k.connect(args) }
-    if name == "memory" && !k.notes.is_empty() { return k.memory(args) }
+    if k.cell.is_empty() {
+        if name == "connect_search" { k.reads(); return k.connect(args) }
+        if name == "memory" && !k.notes.is_empty() { return k.memory(args) }
+        if name == "cells" && k.swarm.mode != "off" { return k.cells(args, mut show) }
+    }
     for i in 0..k.others.len_linear() {
         let at = k.others.view_linear()[i].tools.find_index({ t => t.name == name })
         let .Some(j) = at else { continue }

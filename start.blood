@@ -28,7 +28,8 @@ pub const HELP: str = """
     bloodbank doctor                 what works on this computer, and what to do about the rest
 
     bloodbank mcp [--net]            the agent's tools for any other agent, over MCP
-    bloodbank cage [--net] COMMAND   run a command as the agent's commands run. With --still it changes nothing here
+    bloodbank cage [--net] COMMAND   run a command as the agent's commands run. With --still it changes nothing here, with
+                                     --layer FOLDER its changes go there
     bloodbank tool NAME ARGUMENTS    run one tool of the agent
     bloodbank skills                 the skills that agents can read
     bloodbank tokens | brief         count the tokens of a text, shorten a text
@@ -48,6 +49,8 @@ struct Options {
     window: bool = false
     /// Files that the first message shows.
     pictures: Vec<str> = []
+    /// The folder of a blood cell, which keeps its conversation there.
+    cell: str = ""
 }
 
 priv fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bloodbank: $text") }
@@ -155,6 +158,7 @@ priv fn kit(s: bloodbank.settings.Settings, net: bool, mut show: bloodbank.scree
     k.small = s.small.clone()
     k.plan = s.plan.clone()
     if s.memory { k.notes = notes_file(k.host.site.project) }
+    k.swarm = swarm_of(s, k.host.site.project)
     k
 }
 
@@ -166,7 +170,7 @@ priv fn place(k: bloodbank.work.Kit, person: bool) -> bloodbank.work.Place needs
     for k in skills(project, h.site.bank) { if k.dir.starts_with("$project/") || k.dir.starts_with("${config_dir()}/skills/") || (!h.site.bank.is_empty() && k.dir.starts_with(h.site.bank)) { all.push(k.clone()) } }
     let notes: Vec<bloodbank.recall.Note> = if k.notes.is_empty() { [] } else { bloodbank.recall.all(k.notes) ?? [] }
     let (first, more) = bloodbank.recall.first_ones(notes, h.table, bloodbank.work.FIRST_NOTES)
-    bloodbank.work.Place { project, config: config_dir(), date: bloodbank.work.today(), skills: all, bank: !h.site.bank.is_empty(), clojure: k.clojure, person, memory: !k.notes.is_empty(), notes: first, more }
+    bloodbank.work.Place { project, config: config_dir(), date: bloodbank.work.today(), skills: all, bank: !h.site.bank.is_empty(), clojure: k.clojure, person, memory: !k.notes.is_empty() && k.cell.is_empty(), notes: first, more }
 }
 
 /// `bloodbank run`: one task from start to end.
@@ -262,7 +266,8 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     let text = bloodbank.work.meant(words)
     k.web = t.web
     let notes = k.reminds(t, text)
-    k.decides.said = "${bloodbank.work.user_words(t)}\n\n$text"
+    // A cell has its task from another agent. What the user said, it was told.
+    if k.cell.is_empty() { k.decides.said = "${bloodbank.work.user_words(t)}\n\n$text" }
     // A picture or a long text is no small thing, and what is a task of its own needs no hint.
     let small = if text != words || t.waits || words.len() > 2000 || bloodbank.sight.named(k.host.out, words).len() > 0 || !notes.is_empty() { "" } else { small_name(k.small, t.head.model) }
     let auto = t.head.effort == bloodbank.models.AUTO
@@ -270,14 +275,18 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     let a = if text != words { bloodbank.work.Ahead {} } else { bloodbank.work.look_ahead(t, mut k, words, !small.is_empty(), levels, mut show)? }
     let wire = if m.program is .Some(_) { bloodbank.models.Wire.Chat } else { m.engine.provider.wire }
     if !small.is_empty() && a.simple >= 0.85 && a.needs <= 0.3 { if small_answer(mut t, mut k, wire, small, words, mut show)? is .Some(said) { return said } }
+    let splits = a.parts >= 0.7
+    if splits && a.tool == "cells" { a.tool = "" }
     if !a.tool.is_empty() { show.note("Hint for the model: ${a.tool}") }
+    if splits { show.note("Hint for the model: several blood cells could work on this. Change that: /set cells") }
     // Who waits for a yes goes on waiting until it comes.
     let was = t.waits
     let plans = if was { a.begins < 0.5 } else { a.plans >= 0.6 }
     t.waits = plans && k.plan == "ask"
-    k.host.site.still = t.waits
+    // A white cell never changes anything, whatever its own conversation says.
+    k.host.site.still = t.waits || k.cell == "white"
     if t.waits { show.note(if was { "It goes on with the plan, and changes nothing until you agree." } else { "It shows you a plan first, and changes nothing until you agree. Change that: /set plan" }) } else if plans { show.note("It makes a plan first. Change that: /set plan") }
-    let hint = "${if plans { bloodbank.work.plan_hint(t.waits) } else if was { "\n\n[From BloodBank: you can change files again.]" } else { "" }}$notes"
+    let hint = "${if plans { bloodbank.work.plan_hint(t.waits) } else if was { "\n\n[From BloodBank: you can change files again.]" } else { "" }}${if splits { bloodbank.work.SPLIT_HINT } else { "" }}$notes"
     if auto && text == words && !k.decides.there() && !k.decides.said_none {
         k.decides.said_none = true
         show.note("Nobody can pick how hard to think, because there is no decision model. So the model thinks as it likes. See: /set decide")
@@ -285,9 +294,18 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     let work = if a.work == .Usual { bloodbank.work.work_in(words) } else { a.work }
     let level = level_of(mut m, k.thinking, t, if plans && work == .Usual { .Hard } else { work }, a.level, mut show)
     if auto { show.level(level, t.chosen); t.chosen = level.clone() }
+    k.swarm.of = t.head.model.clone()
+    k.swarm.level = t.head.effort.clone()
+    k.swarm.said = k.decides.said.clone()
+    k.swarm.wary = k.decides.wary
+    k.swarm.decider = if k.decides.there() { k.decides.name(k.config, t.head.model, mut show)? } else { "off" }
     match m.program {
         .Some(p) => {
             let dir = "${store(t.head.project)}/ask-${std.sys.Process.pid()}"
+            try {
+                std.sys.Fs.make_dir_all(dir)?
+                if k.cell.is_empty() { bloodbank.settings.private_file("$dir/swarm", std.json.encode(k.swarm))? } else { std.sys.write_text("$dir/spot", std.json.encode(k.spot()))? }
+            } catch { std.sys.IoError { kind, path } => fail bloodbank.work.Lost { why: "$path: $kind" } }
             // Its tools run in a BloodBank of their own, which has to know what the user said.
             if k.decides.wary && a.known {
                 try {
@@ -355,7 +373,7 @@ priv fn program_of(name: str, searches: bool) -> bloodbank.work.Program needs { 
 }
 
 /// `bloodbank mcp`: the tools for another program.
-priv fn mcp_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+priv fn mcp_command(args: [str]) -> u8 needs { bloodbank.cage.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let net = false
     for a in args { if a == "--net" { net = true } else { tell("mcp knows only --net"); return 2 } }
     let above = std.sys.Env.var("BLOODBANK_ASK") ?? ""
@@ -364,8 +382,10 @@ priv fn mcp_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.s
         let project = std.sys.Fs.resolve(".")?
         let g = gate_for(Options { net }, s, project, false)
         if !above.is_empty() { g.way = .Parent { dir: above.clone() } }
-        provide { bloodbank.gate.Below(above, g) } {
+        provide { bloodbank.gate.Below(above, g, bloodbank.cage.parent()) } {
             let quiet = bloodbank.screen.Screen.silent()
+            // Without its place, a cell would work in the project itself.
+            let spot: Option<bloodbank.work.Spot> = if above.is_empty() || !std.sys.Fs.exists("$above/spot")? { .None } else { .Some(try { std.json.decode<bloodbank.work.Spot>(std.sys.Fs.read_text("$above/spot")?)? } catch { _ => fail bloodbank.settings.Wrong { why: "$above/spot is damaged" } }) }
             let k = kit(s, net, mut quiet)?
             // The makers' programs search themselves if the user has nothing.
             k.searched = !above.is_empty() && k.searches.len() == 0
@@ -373,10 +393,16 @@ priv fn mcp_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.s
             k.decides.above = above.clone()
             k.above = above.clone()
             k.host.site.still = !above.is_empty() && (std.sys.Fs.exists("$above/still") ?? false)
+            // Cells belong to a conversation. Another program has its own ways.
+            k.swarm = bloodbank.work.Swarm {}
+            if !above.is_empty() {
+                k.swarm = try { std.json.decode<bloodbank.work.Swarm>(std.sys.Fs.read_text("$above/swarm")?)? } catch { _ => bloodbank.work.Swarm {} }
+                if spot is .Some(x) { k.moves(x) }
+            }
             // What another agent has read before, nobody knows here.
             k.web = above.is_empty()
             let about = if above.is_empty() { bloodbank.work.manners(place(k, false)) } else { "" }
-            let r: Result<(), str> = try { bloodbank.work.serve(mut k, about, { a => if !above.is_empty() { bloodbank.gate.tell(above, bloodbank.gate.Did { before: a.before, after: a.after, note: a.note.clone() }) } })?; .Ok(()) } catch { mcp.Error { message, .. } => .Err(message), mcp.stdio.Error { message, .. } => .Err(message) }
+            let r: Result<(), str> = try { bloodbank.work.serve(mut k, about, { a => if !above.is_empty() { bloodbank.gate.tell(above, bloodbank.gate.Did { before: a.before, after: a.after, note: a.note.clone(), input: a.input, cached: a.cached, output: a.output }) } })?; .Ok(()) } catch { mcp.Error { message, .. } => .Err(message), mcp.stdio.Error { message, .. } => .Err(message) }
             k.stop()
             match r { .Err(why) => { tell(why); 1 }, _ => 0 }
         }
@@ -403,7 +429,7 @@ priv fn last_talk(project: str) -> Result<bloodbank.work.Talk, str> needs { std.
 /// A new conversation, or one that goes on.
 priv fn conversation(o: Options, s: bloodbank.settings.Settings, k: bloodbank.work.Kit, move old: Option<bloodbank.work.Talk>, mut show: bloodbank.screen.Screen) -> (bloodbank.work.Talk, Mind)
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.settings.Wrong, bloodbank.work.Lost, std.sys.IoError } {
-    let dir = "${store(k.host.site.project)}/talks"
+    let dir = "${if o.cell.is_empty() { store(k.host.site.project) } else { o.cell.clone() }}/talks"
     let name = match old { .Some(t) => if o.model.is_empty() { t.head.model.clone() } else { o.model.clone() }, _ => model_name(o, s)? }
     let c = bloodbank.settings.choose(config_dir(), s, name)?
     let mind = Mind { engine: bloodbank.work.Engine.none() }
@@ -419,12 +445,12 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
             return (move same, move mind)
         }
     }
-    let person = o.window || (std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2))
+    let person = o.cell.is_empty() && (o.window || (std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2)))
     let mark = bloodbank.work.new_mark()
     let head = bloodbank.work.Head {
         started: mark.clone(), project: k.host.site.project.clone(), model: name.clone()
         said: match old { .Some(was) => bloodbank.work.user_words(was), _ => "" }
-        system: bloodbank.work.prompt(place(k, person)), tools: [], window: 200000, longest: 0, thinks: false, mark
+        system: "${bloodbank.work.prompt(place(k, person))}${if k.cell.is_empty() { "" } else { bloodbank.work.cell_part(k.cell, !k.host.site.layer.is_empty()) }}", tools: [], window: 200000, longest: 0, thinks: false, mark
     }
     if c.provider is .Some(p) {
         let given = match s.services.get_view_str(c.service) { .Some(x) => x.window, _ => 0 }

@@ -17,6 +17,8 @@ pub struct Ahead {
     level: str = ""
     /// How likely it is that the task needs a plan first.
     plans: f64 = 0.0
+    /// How likely it is that it has parts for several agents at the same time.
+    parts: f64 = 0.0
     /// A plan is there and waits for the user: how likely it is that they want it carried out now.
     begins: f64 = 1.0
     /// Whether anybody has looked at all.
@@ -77,6 +79,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     // Who waits for a yes needs to know whether this was one.
     if t.waits { questions.push(bloodbank.decide.Question { name: "begin", ask: "The assistant has shown a plan and waits for the user. May it begin to carry it out after this message?", kind: .YesNo { yes: "The user agrees, also if they add a wish, or they ask for something else that needs no plan", no: "The user objects, asks something about the plan, or wants it changed first" } }) }
     else if k.plan != "off" && clear != .Git { questions.push(bloodbank.decide.Question { name: "plan", ask: "Should the assistant make a plan before it starts on this message, or is the task simple enough to begin right away?", kind: .YesNo { yes: "The task has several parts that build on each other, touches many places, or leaves open how it is to be done, so that a wrong start would cost much", no: "It is a question, a look at something, one clear change, or it goes on with something that is planned already" } }) }
+    if k.cell.is_empty() && k.swarm.mode != "off" && !t.waits && clear != .Git { questions.push(bloodbank.decide.Question { name: "parts", ask: "Could several assistants work on this message at the same time, each on a part of its own?", kind: .YesNo { yes: "It has at least two parts that don't need each other's results, and each of them takes several steps: changes in separate files or modules, or several things to look into or check", no: "It is one thing, its steps build on each other, its parts change the same files, or it is done so fast that splitting it is not worth it" } }) }
     let asks = k.thinking.asks() && clear == .Usual
     if asks { questions.push(bloodbank.decide.Question { name: "work", ask: "What kind of work does the user ask for with this message?", kind: .Choice { all: [
         ("git", "Only version control: a commit, its message, a push, merge, rebase, branch, tag or pull request, and no change to what the files say")
@@ -94,6 +97,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
             "needs_tool" => out.needs = a[i].yes() ?? 1.0
             "simple" => out.simple = a[i].yes() ?? 0.0
             "plan" => out.plans = a[i].yes() ?? 0.0
+            "parts" => out.parts = a[i].yes() ?? 0.0
             "begin" => out.begins = a[i].yes() ?? 1.0
             _ => if a[i] is .Choice { name, p } {
                 match questions[i].name {
@@ -117,6 +121,9 @@ pub fn Ahead.hint(a: Ahead, own: bool) -> str {
     let what = if a.tool == "search" && own { "web search" } else { "the tool ${a.tool}" }
     "\n\n[From BloodBank, not from the user: a small decision model thinks that $what fits here. It may be wrong, so you decide.]"
 }
+
+/// What it hears about work that several could do.
+pub const SPLIT_HINT: str = "\n\n[From BloodBank, not from the user: a small decision model thinks that this has parts that don't need each other. With the tool cells, several agents can work on them at the same time. It may be wrong, so you decide.]"
 
 /// What the large model hears about a plan. `waits`: the user wants to see it first.
 pub fn plan_hint(waits: bool) -> str {

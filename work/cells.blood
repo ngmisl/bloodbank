@@ -1,0 +1,394 @@
+namespace bloodbank.work
+
+// Blood cells: several agents that work for this one at the same time. Each is a BloodBank of its own, with one task, a
+// conversation that the others don't see, and a private layer over the project, so that they don't get in each other's
+// way. What the red ones changed comes into the project when all are done. The white ones only look.
+
+/// How cells are used in this conversation.
+@derive(std.Json)
+pub struct Swarm {
+    /// auto, ask or off.
+    mode: str = "off"
+    /// How many work at the same time, and how long one may take.
+    most: u64 = 4
+    minutes: u64 = 30
+    /// The model and the level that the user wants for them. Empty: those of the conversation, which come next.
+    model: str = ""
+    think: str = ""
+    of: str = ""
+    level: str = ""
+    /// Each swarm gets a folder in here.
+    dir: str = ""
+    /// For the look at steps that leave the cage: see `Deciding`.
+    said: str = ""
+    decider: str = "off"
+    wary: bool = false
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct CellTask { name: str = "", kind: str = "red", task: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct CellsArgs { cells: Vec<CellTask> }
+
+/// Where a cell works: for the tools, wherever they run.
+@derive(std.Json)
+pub struct Spot {
+    /// red or white
+    kind: str
+    /// See `Site.layer`. Empty: it works in the project itself.
+    layer: str = ""
+    still: bool = false
+    out: str
+    tmp: str
+}
+
+/// What a cell gets to know from the one that started it.
+@derive(std.Json)
+pub struct Job { name: str, task: str, others: Vec<str>, model: str, level: str, net: bool, asks: str, spot: Spot, said: str, decider: str, wary: bool }
+
+/// What it leaves when it ends.
+@derive(std.Json)
+pub struct Report { text: str = "", why: str = "", input: u64 = 0, cached: u64 = 0, output: u64 = 0, web: bool = false }
+
+/// The most tasks of one call. Who needs more can call again.
+priv const MOST_TASKS: u64 = 24
+/// How many swarms are kept, for a look at what the cells did.
+priv const KEPT_SWARMS: u64 = 20
+const SECOND: u64 = 1000000000
+
+fn cells_tool() -> bloodbank.hands.Tool {
+    bloodbank.hands.Tool {
+        name: "cells", about: "Blood cells: other agents that work for you at the same time. Each does one task and comes back with a report. Worth it for parts that don't need each other and take several steps each, such as a change in several modules, or a question to look into from several sides. Not for what is done faster by yourself, and not for steps that build on each other. A cell knows nothing of this conversation: its task has to say what to do, where, what to leave alone, and what to report. A red one changes files, so give each its own. A white one only looks, searches or checks. Their changes come into the project when all are done. Then look at the whole and test it yourself."
+        schema: r#"{"type":"object","properties":{"cells":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","description":"one short word"},"kind":{"type":"string","enum":["red","white"]},"task":{"type":"string"}},"required":["name","kind","task"],"additionalProperties":false}}},"required":["cells"],"additionalProperties":false}"#
+    }
+}
+
+/// What a cell reads at the end of its instructions. `layer`: it has one.
+pub fn cell_part(kind: str, layer: bool) -> str {
+    let out = "\n\n# You are a blood cell\nAnother agent started you for one task, and others may work on other parts at the same time. Do your task and nothing else. Nobody can answer questions, so decide yourself and say what you assumed. Your last message goes to that agent and not to the user: say what you did or found, with files and lines, what you checked, and what is open or went wrong. Be short, but leave out nothing that it needs."
+    out.push(match (kind == "white", layer) {
+        (true, true) => " You only look: whatever you change in the project is thrown away at the end."
+        (true, false) => " You only look: the project is read-only for you."
+        (false, true) => " Your changes come into the project when you are done. What Git keeps for itself or ignores does not, so don't commit."
+        (false, false) => " Don't commit: that is for the other agent."
+    })
+    out
+}
+
+/// The task, as the cell gets it.
+pub fn Job.words(j: Job) -> str {
+    if j.others.len() == 0 { return j.task.clone() }
+    "${j.task}\n\n[From BloodBank: you are the cell ${j.name}. Others work at the same time: ${std.text.join(j.others, ", ")}.]"
+}
+
+/// The tools work where the cell does.
+pub fn Kit.moves(mut k: Kit, s: Spot) {
+    k.cell = s.kind.clone()
+    k.host.out = s.out.clone()
+    k.host.site.tmp = s.tmp.clone()
+    k.host.site.layer = s.layer.clone()
+    k.host.site.still = s.still
+}
+
+/// Where this cell works, for the program that runs its tools.
+pub fn Kit.spot(k: Kit) -> Spot { let s = k.host.site; Spot { kind: k.cell.clone(), layer: s.layer.clone(), still: s.still, out: k.host.out.clone(), tmp: s.tmp.clone() } }
+
+/// A name that can be a folder, and that no other one has.
+fn cell_name(name: str, before: [str]) -> str {
+    let out = ""
+    for b in std.bytes.of_str(name.trim().lower()) {
+        let good = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+        if good { std.text.push_char(mut out, std.text.Char(b.to_u32())) } else if !out.is_empty() && !out.ends_with("-") { out.push("-") }
+        if out.len() >= 24 { break }
+    }
+    while out.ends_with("-") { out = out[0..out.len() - 1].clone() }
+    if out.is_empty() { out = "cell" }
+    let all = before.to_vec()
+    if !all.contains(out) { return out }
+    let n: u64 = 2
+    while all.contains("$out-$n") { n += 1 }
+    "$out-$n"
+}
+
+linear struct Running {
+    /// Which of the tasks.
+    n: u64
+    child: std.sys.IoChild
+    rest: std.bytes.Bytes
+    since: u64
+    /// When it has to be over, and since when it knows that it is. Waiting for the user does not count.
+    end: u64
+    told: u64 = 0
+}
+
+/// Gives each task to a cell, and waits for all of them.
+fn Kit.cells(mut k: Kit, args: str, mut show: bloodbank.screen.Screen) -> bloodbank.hands.Answer needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let a = try { std.json.decode<CellsArgs>(args)? } catch { _ => return bad("the arguments do not fit cells. It takes: ${cells_tool().schema}") }
+    if a.cells.len() == 0 || a.cells.len() > MOST_TASKS { return bad("cells takes 1 to $MOST_TASKS tasks at a time") }
+    let names: Vec<str> = []
+    let reds: u64 = 0
+    for c in a.cells {
+        if c.task.trim().is_empty() { return bad("each cell needs a task") }
+        if c.kind != "red" && c.kind != "white" { return bad("a cell is red or white, not ${c.kind}") }
+        if c.kind == "red" { reds += 1 }
+        names.push(cell_name(c.name, names))
+    }
+    let still = k.host.site.still
+    if still && reds > 0 { return bad("the user has not agreed to the plan yet, so nothing may change. Until then, only white cells can work") }
+    if k.swarm.mode == "ask" {
+        let list: Vec<str> = []
+        for i in 0u64..a.cells.len() { list.push("- ${names[i]} (${a.cells[i].kind}): ${bloodbank.models.first_chars(a.cells[i].task.trim().replace("\n", " "), 300)}") }
+        if !bloodbank.models.Face.may("cells", "let ${if names.len() == 1 { "a blood cell" } else { "${names.len()} blood cells" }} work on this?\n${std.text.join(list, "\n")}", "") { return bad("the user did not allow this. Do it yourself, one after the other") }
+    }
+    let dir = "${k.swarm.dir}/${new_mark()}"
+    sweep(k.swarm.dir)
+    // One red cell alone can work in the project itself, as this agent does.
+    let layers = !still && (names.len() > 1 || reds == 0)
+    if layers {
+        let why = k.host.no_layers("$dir/try")
+        layers = why.is_empty()
+        if !layers && reds > 1 { show.note("  The red cells work one after the other, because $why.") }
+    }
+    remove("$dir/try")
+    let model = if k.swarm.model.is_empty() { k.swarm.of.clone() } else { k.swarm.model.clone() }
+    let level = if k.swarm.think.is_empty() { k.swarm.level.clone() } else { k.swarm.think.clone() }
+    let since = std.sys.Clock.wall().ns
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/busy", "${std.sys.Process.pid()}")?
+        if !k.above.is_empty() { std.sys.write_text("${k.above}/cells.at", dir)? }
+        for i in 0u64..names.len() {
+            let own = "$dir/${names[i]}"
+            let c = a.cells[i]
+            let white = c.kind == "white"
+            for d in ["asks", "out", "tmp", "layer/up", "layer/work"] { std.sys.Fs.make_dir_all("$own/$d")? }
+            let spot = Spot { kind: c.kind.clone(), layer: if layers { "$own/layer" } else { "" }, still: white, out: "$own/out", tmp: "$own/tmp" }
+            let j = Job { name: names[i].clone(), task: c.task.clone(), others: names.filter({ n => n != names[i] }), model: model.clone(), level: level.clone(), net: k.host.site.net, asks: "$own/asks", spot, said: k.swarm.said.clone(), decider: k.swarm.decider.clone(), wary: k.swarm.wary }
+            bloodbank.settings.private_file("$own/job.json", std.json.encode(j))?
+        }
+    } catch { std.sys.IoError { kind, path } => return bad("the cells have no place to work: $path: $kind") }
+    let all: Vec<bloodbank.screen.Cell> = []
+    for i in 0u64..names.len() { all.push(bloodbank.screen.Cell { name: names[i].clone(), kind: a.cells[i].kind.clone() }) }
+    let whys = watch(k, dir, mut all, !layers, mut show)
+    let stopped = all.any({ c => c.state == "stopped" })
+    let reports: Vec<Report> = []
+    for i in 0u64..names.len() {
+        let r = try { std.json.decode<Report>(std.sys.Fs.read_text("$dir/${names[i]}/report.json")?)? } catch { _ => Report { why: whys[i].clone() } }
+        // Who was ended only knows that it was.
+        if !whys[i].is_empty() && (r.why.is_empty() || all[i].state == "late" || all[i].state == "stopped") { r.why = whys[i].clone() }
+        if r.web { k.reads() }
+        reports.push(r)
+    }
+    let out = bloodbank.hands.Answer { text: "" }
+    for r in reports { out.input += r.input; out.cached += r.cached; out.output += r.output }
+    let home = if layers && reds > 0 && !stopped { k.come_home(dir, all, since) } else { Came { notes: [], after: "" } }
+    let room = std.num.max<u64>(k.host.max / names.len(), 1000)
+    let parts: Vec<str> = []
+    for i in 0u64..names.len() {
+        let text = "## ${names[i]} (${all[i].kind}): ${if all[i].state == "done" { "done · " } else { "" }}${all[i].how()}"
+        if !reports[i].text.trim().is_empty() { text.push("\n${k.host.fits(reports[i].text.trim(), room)}") }
+        if all[i].state != "done" { text.push("\nIt did not finish: ${if reports[i].why.is_empty() { "nobody knows why" } else { reports[i].why.clone() }}.") }
+        if i < home.notes.len() { text.push(home.notes[i]) }
+        parts.push(text)
+    }
+    if stopped { parts.push("[stopped by the user${if layers && reds > 0 { ". Nothing that the cells changed is in the project" } else { "" }}]") }
+    else if !home.after.is_empty() { parts.push(home.after.clone()) }
+    else if reds > 0 { parts.push("The changes are in the project. Look at the whole and test it, because each cell knew only its own part.") }
+    out.text = std.text.join(parts, "\n\n")
+    out.bad = all.all({ c => c.state != "done" })
+    out.stopped = stopped
+    out.before = bloodbank.tokens.count(k.host.table, out.text)
+    out.after = out.before
+    tidy(k.swarm.dir, dir, names)
+    out
+}
+
+/// What is no longer needed goes. The conversations of the last swarms stay, for who wants to know what a cell did.
+priv fn tidy(all: str, dir: str, names: [str]) needs { std.sys.Fs, std.sys.Process } {
+    for n in names { clean("$dir/$n") }
+    remove("$dir/busy")
+    let old: Vec<str> = (std.sys.Fs.list(all) ?? []).map({ e => e.name.clone() })
+    old.sort()
+    if old.len() > KEPT_SWARMS { for o in old[0..old.len() - KEPT_SWARMS] { remove("$all/$o") } }
+}
+
+priv fn clean(own: str) needs { std.sys.Fs, std.sys.Process } { for d in ["asks", "out", "tmp", "layer"] { remove("$own/$d") } }
+
+/// What is left of swarms whose BloodBank was killed.
+priv fn sweep(all: str) needs { std.sys.Fs, std.sys.Process } {
+    for e in (std.sys.Fs.list(all) ?? []) {
+        let pid = (std.sys.Fs.read_text("$all/${e.name}/busy") ?? "").trim().clone()
+        if pid.is_empty() || (std.sys.Fs.exists("/proc/$pid") ?? true) { continue }
+        for c in (std.sys.Fs.list("$all/${e.name}") ?? []) { if c.kind is .Dir { clean("$all/${e.name}/${c.name}") } }
+        remove("$all/${e.name}/busy")
+    }
+}
+
+/// Also folders that nobody may enter: the kernel leaves one in each layer, and a command can make more.
+priv fn remove(dir: str) needs { std.sys.Fs, std.sys.Process } {
+    if (try { std.sys.Fs.remove_tree(dir)?; true } catch { _ => false }) { return }
+    let _: Option<std.sys.BytesOutput> = try std.sys.run_bytes(std.sys.Command { program: "chmod", args: ["-R", "u+rwX", "--", dir.clone()], cwd: "/", stdout: .Null, stderr: .Null, timeout_ns: 60 * SECOND }, 1000)
+    let _ = try std.sys.Fs.remove_tree(dir)
+}
+
+/// What to say about the changes: with each cell, and at the end.
+struct Came { notes: Vec<str>, after: str }
+
+/// A few of many, in words.
+priv fn a_few(all: [str], most: u64) -> str {
+    let n = std.num.min<u64>(all.len(), most)
+    "${std.text.join(all[0..n].to_vec(), ", ")}${if all.len() > n { " and ${all.len() - n} more" } else { "" }}"
+}
+
+/// Brings what the red cells changed into the project.
+priv fn Kit.come_home(k: Kit, dir: str, cells: [bloodbank.screen.Cell], since: i64) -> Came needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let notes: Vec<str> = []
+    let who: Vec<bloodbank.hands.Homer> = []
+    let layers: Vec<str> = []
+    let lost: Vec<str> = []
+    for c in cells {
+        if c.kind != "red" { notes.push(""); continue }
+        let layer = "$dir/${c.name}/layer"
+        match k.host.changes(layer) {
+            .Some(x) => {
+                let files = x.all.map({ y => if y.what is .Gone { "${y.path} (removed)" } else { y.path.clone() } })
+                let note = if files.len() == 0 { "\nIt changed no files." } else { "\nIt changed: ${a_few(files, 30)}" }
+                if x.ignored > 0 { note.push("\nNot brought along, because Git ignores it: ${a_few(x.such, 10)}${if x.ignored > x.such.len() { " and ${x.ignored - x.such.len()} more" } else { "" }}") }
+                if x.more { note.push("\nIt changed so many files that not all of them came along.") }
+                notes.push(note)
+                layers.push(layer)
+                who.push(bloodbank.hands.Homer { name: c.name.clone(), all: x.all.clone() })
+            }
+            _ => { notes.push("\nIts changes could not be read."); lost.push(c.name.clone()) }
+        }
+    }
+    let (back, seen) = k.host.room()
+    let r = k.host.bring(bloodbank.hands.Homing { cells: who, since }, layers, back)
+    let after = ""
+    match r {
+        .Some(h) => {
+            if h.left.all({ l => l.kept.is_empty() }) { let _ = try std.sys.Fs.remove_tree(back) }
+            after = if h.left.len() == 0 && lost.len() == 0 { "The changes of all cells are in the project now." } else { "What the cells changed is in the project now, except for this:" }
+            for l in h.left { after.push("\n- ${l.path}, by ${l.cell}: ${l.why}${if l.kept.is_empty() { "" } else { ". Their version: $seen${l.kept}" }}") }
+            for l in lost { after.push("\n- everything by $l") }
+            if h.merged.len() > 0 { after.push("\nBoth changes are in: ${a_few(h.merged, 20)}") }
+            after.push("\nLook at the whole and test it, because each cell knew only its own part.")
+        }
+        _ => after = "Their changes could not be brought into the project, so nothing has changed there."
+    }
+    Came { notes, after }
+}
+
+/// Starts the cells, a few at a time, and watches them until the last one is over. Gives why each ended, if not by
+/// itself. `here`: the red ones work in the project itself, so only one of them at a time.
+priv fn watch(k: Kit, dir: str, mut all: Vec<bloodbank.screen.Cell>, here: bool, mut show: bloodbank.screen.Screen) -> Vec<str> needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let whys: Vec<str> = all.map({ c => "" })
+    let run = std.Vec.new_linear<Running>()
+    let first = std.sys.Clock.now()
+    // The makers' programs wait an hour for a tool.
+    let latest = if k.above.is_empty() { std.u64.MAX } else { first + 3500 * SECOND }
+    let stopped = false
+    let shown: u64 = 0
+    let before = ""
+    loop {
+        let now = std.sys.Clock.now()
+        if !stopped && bloodbank.models.Face.stopped() {
+            stopped = true
+            for i in 0u64..run.len_linear() { if run[i].told == 0 { run[i].told = now; end_it("$dir/${all[run.view_linear()[i].n].name}") } }
+        }
+        for i in 0u64..all.len() {
+            if all[i].state != "waits" { continue }
+            if stopped { all[i].state = "stopped"; whys[i] = "the user stopped it before it began"; continue }
+            if now >= latest { all[i].state = "late"; whys[i] = "there was no time left for it"; continue }
+            if run.len_linear() >= k.swarm.most { break }
+            if here && all[i].kind == "red" && all.any({ c => c.kind == "red" && c.state == "works" }) { continue }
+            let o = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
+            let c = std.sys.Command { program: k.host.me.clone(), args: ["cell", "$dir/${all[i].name}"], cwd: k.host.site.project.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 0 }
+            try {
+                let child = std.sys.spawn_io(c, o)?
+                run.push_linear(Running { n: i, child: move child, rest: std.bytes.Bytes.new(), since: now, end: std.num.min<u64>(now + k.swarm.minutes * 60 * SECOND, latest) })
+                all[i].state = "works"
+            } catch { std.sys.IoError { kind, .. } => { all[i].state = "failed"; whys[i] = "it did not start: $kind" } }
+        }
+        let i: u64 = 0
+        while i < run.len_linear() {
+            let n = run.view_linear()[i].n
+            let own = "$dir/${all[n].name}"
+            all[n].seconds = (now - run.view_linear()[i].since) / SECOND
+            let over = false
+            loop {
+                let part = std.bytes.Bytes.new()
+                let got = try { std.sys.IoChild.read_stdout_within(mut run[i].child, mut part, 0)? } catch { std.sys.IoError { kind: .TimedOut, .. } => break, _ => 0 }
+                if got == 0 { over = true; break }
+                run[i].rest.push_bytes(part.view_of())
+            }
+            while line_of(mut run[i].rest) is .Some(l) { heard(l, mut all[n], mut whys[n]) }
+            let told = run.view_linear()[i].told
+            if !over && told == 0 && now >= run.view_linear()[i].end {
+                all[n].state = "late"
+                whys[n] = "it took longer than ${k.swarm.minutes} minute${if k.swarm.minutes == 1 { "" } else { "s" }}"
+                run[i].told = now
+                end_it(own)
+            }
+            // It ends by itself when it hears that it should. If not, it is ended.
+            let hangs = !over && told > 0 && now > told + 10 * SECOND
+            if over || hangs {
+                try {
+                    let Running { child, .. } = run.swap_remove(i)?
+                    let good = if hangs { std.sys.IoChild.abort(move child); false } else { (try std.sys.IoChild.wait(move child)) is .Ok(.Code { code: 0 }) }
+                    if stopped { all[n].state = "stopped"; whys[n] = "the user stopped it" }
+                    else if all[n].state != "late" { all[n].state = if good { "done" } else { "failed" } }
+                    if good { whys[n] = "" }
+                } catch { std.NotFound { .. } => () }
+                continue
+            }
+            if told == 0 {
+                let asked = std.sys.Clock.now()
+                for d in bloodbank.gate.answer("$own/asks", all[n].name) { let _ = d.before }
+                let took = std.sys.Clock.now() - asked
+                // While the user thinks, nobody's time runs.
+                if took > SECOND { for j in 0u64..run.len_linear() { run[j].end = std.num.min<u64>(run.view_linear()[j].end + took, latest) } }
+            }
+            i += 1
+        }
+        let over = run.len_linear() == 0 && all.all({ c => c.over() })
+        // Not with every word, but often enough to see that they live.
+        if over || now > shown + SECOND / 4 {
+            let text = std.json.encode(all)
+            if text != before {
+                show.cells(all)
+                if !k.above.is_empty() { try { std.sys.write_text("${k.above}/cells.new", text)?; std.sys.Fs.rename("${k.above}/cells.new", "${k.above}/cells.now")? } catch { _ => () } }
+                before = text
+            }
+            shown = now
+        }
+        if over { break }
+        std.sys.Clock.sleep(std.time.millis(40))
+    }
+    run.drain_with({ move r => { let Running { child, .. } = move r; std.sys.IoChild.abort(move child) } })
+    whys
+}
+
+/// A cell that no longer finds this folder stops.
+priv fn end_it(own: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree("$own/asks") }
+
+priv fn line_of(mut rest: std.bytes.Bytes) -> Option<str> {
+    let b = rest.view_of()
+    let end = std.bytes.find_byte(b, 0, b.len(), 10)
+    if end >= b.len() { return .None }
+    let out = std.text.from_utf8_lossy(b[0..end])
+    rest.consume(end + 1)
+    .Some(out)
+}
+
+/// A line of a cell. What is no message may be the last thing that it said before it broke.
+priv fn heard(line: str, mut c: bloodbank.screen.Cell, mut why: str) {
+    if !line.starts_with("{") && !line.starts_with("\"") { if !line.trim().is_empty() { why = bloodbank.models.first_chars(line.trim(), 300) }; return }
+    match (try std.json.decode<bloodbank.screen.Told>(line)) {
+        .Ok(.Call { name, args }) => { c.steps += 1; c.doing = in_short(name, args) }
+        _ => ()
+    }
+}

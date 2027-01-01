@@ -1,0 +1,34 @@
+namespace bloodbank.work
+
+test "names of cells can be folders, and no two are the same" {
+    let all: Vec<str> = []
+    for n in ["Parser!", "parser", "../../etc", "", "Grüße 世界", "a name that is far too long for a folder", "parser-2"] { all.push(cell_name(n, all)) }
+    assert all == ["parser", "parser-2", "etc", "cell", "gr-e", "a-name-that-is-far-too-l", "parser-2-2"]
+}
+
+test "what a cell says while it works" {
+    let c = bloodbank.screen.Cell { name: "one", kind: "red", state: "works" }
+    let why = ""
+    heard(std.json.encode(bloodbank.screen.Told.Call { name: "shell", args: "{\"command\": \"make test\"}" }), mut c, mut why)
+    heard(std.json.encode(bloodbank.screen.Told.Ready), mut c, mut why)
+    heard("{broken", mut c, mut why)
+    assert c.steps == 1 && c.doing.contains("make test") && why.is_empty()
+    heard("no sandbox, so nothing ran", mut c, mut why)
+    heard("", mut c, mut why)
+    assert why == "no sandbox, so nothing ran" && c.steps == 1
+    let rest = std.bytes.Bytes.new()
+    rest.push_str("one\ntwo\nthr")
+    assert line_of(mut rest) == .Some("one") && line_of(mut rest) == .Some("two") && line_of(mut rest) == .None
+    rest.push_str("ee\n")
+    assert line_of(mut rest) == .Some("three")
+}
+
+test "a cell knows what becomes of its changes" {
+    assert cell_part("white", true).contains("thrown away") && cell_part("white", false).contains("read-only")
+    assert cell_part("red", true).contains("come into the project") && !cell_part("red", false).contains("come into the project")
+    for k in ["red", "white"] { for l in [true, false] { assert cell_part(k, l).contains("Your last message goes to that agent") } }
+}
+
+test "a few of many" {
+    assert a_few(["a", "b", "c"], 3) == "a, b, c" && a_few(["a", "b", "c"], 2) == "a, b and 1 more" && a_few([], 2) == ""
+}

@@ -117,7 +117,7 @@ priv fn pass_on(dir: str, rule: str, what: str, doubt: str) -> bool needs { std.
 
 /// What a tool did, for the BloodBank above.
 @derive(std.Json)
-pub struct Did { before: u64 = 0, after: u64 = 0, note: str = "" }
+pub struct Did { before: u64 = 0, after: u64 = 0, note: str = "", input: u64 = 0, cached: u64 = 0, output: u64 = 0 }
 
 /// Tells the BloodBank above.
 pub fn tell(dir: str, d: Did) needs { std.sys.Clock, std.sys.Fs } {
@@ -125,8 +125,9 @@ pub fn tell(dir: str, d: Did) needs { std.sys.Clock, std.sys.Fs } {
     try { std.sys.write_text("$name.new", std.json.encode(d))?; std.sys.Fs.rename("$name.new", "$name.did")? } catch { _ => () }
 }
 
-/// Answers the questions that a BloodBank below left in the folder, and takes what it told.
-pub fn answer(dir: str) -> Vec<Did> needs { bloodbank.models.Face, std.sys.Fs } {
+/// Answers the questions that a BloodBank below left in the folder, and takes what it told. `who` asks, if it is one of
+/// several.
+pub fn answer(dir: str, who: str) -> Vec<Did> needs { bloodbank.models.Face, std.sys.Fs } {
     let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
     let out: Vec<Did> = []
     for e in entries {
@@ -138,7 +139,9 @@ pub fn answer(dir: str) -> Vec<Did> needs { bloodbank.models.Face, std.sys.Fs } 
         }
         if !e.name.ends_with(".ask") { continue }
         let q = try { std.json.decode<Question>(std.sys.Fs.read_text(file)?)? } catch { _ => continue }
-        let yes = bloodbank.models.Face.may(q.rule, q.what, q.doubt)
+        let end = q.what.find("\n") ?? q.what.len()
+        let what = if who.is_empty() { q.what.clone() } else { "${q.what[0..end]} (blood cell $who)${q.what[end..q.what.len()]}" }
+        let yes = bloodbank.models.Face.may(q.rule, what, q.doubt)
         try { std.sys.Fs.remove(file)?; std.sys.write_text("$dir/${e.name[0..e.name.len() - 4]}.${if yes { "yes" } else { "no" }}", "")? } catch { _ => () }
     }
     out
@@ -157,9 +160,10 @@ pub layer Here(watch: view std.sys.SignalWatcher, ends: view std.sync.Atomic<u64
     fn may(rule: str, what: str, doubt: str) -> bool { decide(g, rule, what, doubt) }
 }
 
-/// A BloodBank that works for another program. When the folder is gone, the one above has ended.
-pub layer Below(dir: str, g: Gate): bloodbank.models.Face needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
-    fn stopped() -> bool { !dir.is_empty() && !(std.sys.Fs.exists(dir) ?? false) }
+/// A BloodBank that works for another program. It has to end when the folder is gone, or the program that started it
+/// (`parent`). Then it also ends what it has started itself, which it could not do if it were just killed.
+pub layer Below(dir: str, g: Gate, parent: i32): bloodbank.models.Face needs { bloodbank.cage.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+    fn stopped() -> bool { (!dir.is_empty() && !(std.sys.Fs.exists(dir) ?? false)) || bloodbank.cage.parent() != parent }
     fn may(rule: str, what: str, doubt: str) -> bool { decide(g, rule, what, doubt) }
 }
 

@@ -73,6 +73,7 @@ priv fn take_on(s: bloodbank.settings.Settings, o: Options, model: str, mut k: b
     if k.decides.want != s.decide { k.decides = deciding(s, !o.yes) }
     k.small = s.small.clone()
     k.plan = s.plan.clone()
+    k.swarm = swarm_of(s, k.host.site.project)
     k.thinking = thinking(s)
 }
 

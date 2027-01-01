@@ -22,6 +22,8 @@ or the key that you already have, and every command it runs is locked into a san
   menus for the model and for how hard it thinks. Or line by line, if you like that better.
 - **A small model decides first.** Jeff, Nemotron, Jev and others say in a moment which tool fits, whether a small model is
   enough, and whether a risky step is what you asked for.
+- **Blood cells.** When a task has parts that don't need each other, the agent starts others like itself. They work at the
+  same time, each in a copy of its own, and what they changed is put together at the end.
 - **Search with what you have.** Any search service can be connected, also by the agent itself.
 
 Linux only, for now.
@@ -159,6 +161,8 @@ a fraction of a second and costs next to nothing. If one of your services has su
   plan and say yes, or what you want changed. Until then the project is read-only for its commands, so nothing happens
   behind your back. That is for conversations: `bloodbank run` has nobody to ask, so it goes on. `set plan off` is for
   plans only when you ask for one.
+- **Is it work for several?** If a message has parts that don't need each other, the model gets a hint that blood cells could
+  do them at the same time: see below.
 - **Did you ask for this?** Before a step that needs the internet or another program of yours, it compares the step with
   what you said, and only with that, never with text from files or pages. If the two don't fit, you are asked, even where
   you had said "always". Where nobody can be asked, the step does not happen.
@@ -183,6 +187,38 @@ An open one that you can run yourself comes first, then the service that you tal
 the service of that model, so turn it off if that is not what you want. Without one, or when it does not answer within five
 seconds, everything goes on as before. It can be wrong in both directions, and it does not replace the sandbox. With
 `--yes`, no step is checked.
+
+## Blood cells
+
+<img src="pictures/cells.png" width="720" alt="Four cells at work: three red ones with the command each runs and how many steps it took, and a white one that is done">
+
+For work in several parts, the agent starts blood cells: other agents, each with one task. You don't have to ask for it.
+The model decides, and the decision model above tells it when a message sounds like such work.
+
+- **Red cells** change files. **White cells** only look: where something is used, what a bug could come from, whether a
+  change is right.
+- **Each has a layer of its own** over the project. It sees the project as it was and its own changes, never the half-done work of
+  another. When all are done, the changes come into the project together.
+- **Two changed the same file?** Then they are put together line by line. Where that is not possible, the first one's version stays,
+  the other one is kept beside it, and the agent is told to look at both.
+- **What you changed in the meantime is never overwritten.** Your version stays, and the agent is told.
+- **Questions come to you,** with the name of the cell that asks. The same sandbox and the same permissions count for all.
+- **Esc stops them all,** and then nothing of theirs comes into the project. If one fails or takes too long, what it did so
+  far does come, and it is marked as unfinished.
+
+Several at once also cost several times as much. What they used is added to the conversation's numbers. To change it:
+
+| | |
+|---|---|
+| `cells` | `auto`, `ask` before each time, or `off` |
+| `cells_at_once` | how many work at the same time. Usually 4, up to 16. More tasks wait their turn |
+| `cells_model` | another model for them, such as a cheaper one |
+| `cells_think` | how hard they think |
+| `cells_minutes` | how long one may take. Usually 30 |
+
+Cells can't start cells, don't commit and don't change the memory. What Git ignores stays in their layer, such as build
+results. It works with every service, and with `claude` and `codex`. Where the system can't make layers, red cells take
+turns in the project itself, and you are told.
 
 ## Plans and keys
 
@@ -234,11 +270,12 @@ your computer, not the project from the agent that works on it: keep it in git. 
 also be a way out, as with every sandbox of this kind.
 
 To try it yourself: `bloodbank cage ls -la ~`. With `bloodbank cage --still`, a command can't change the project either.
+`bloodbank cage --layer FOLDER` puts its changes into that folder instead of the project.
 
 ## Tools
 
 The agent has few tools of its own: `shell`, `read` (text, folders, PDFs, pictures), `write`, `edit`,
-`fetch`, `search`, `connect_search` and `clojure`. In the shell it also finds what this file carries:
+`fetch`, `search`, `connect_search`, `clojure`, `memory` and `cells`. In the shell it also finds what this file carries:
 
 - from the Blood team: `bgrep`, `bfd`, `bdiff`, `bdu`, `bjq`, `bcsv`, `btoml`, `bmd`, `bsqlite`, `bawk`,
   `blood-sd` and `blood-loc`
@@ -286,6 +323,7 @@ once. Most count from the next message on; where something has to start anew fir
 | `model`, `think` | the model, and how hard it thinks |
 | `think_git`, `think_easy`, `think_hard`, `think_handover` | how hard it thinks for some kinds of work: see above |
 | `plan` | whether a task that needs a plan gets one first: `auto`, `ask` or `off`. See above |
+| `cells`, `cells_at_once`, `cells_model`, `cells_think`, `cells_minutes` | the blood cells: see above |
 | `context` | how full a conversation may get before it is cleaned, in percent. Usually 45, or `off` |
 | `output` | how many tokens of a command's output the model gets to read. Usually 6000 |
 | `decide`, `small` | the decision model, and the model for simple messages |
@@ -377,22 +415,24 @@ Short output stays as it is. When something was left out, the agent is told, and
 
 ## What was tested, and what was not
 
-- **Sandbox:** 60 ways out were tried, twice each, as root and as an ordinary user, on one computer with
+- **Sandbox:** 60 ways out were tried, with and without the layer of a blood cell, as root and as an ordinary user, on one computer with
   Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers.
   None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little.
   None of 22 ways to change a project that is read-only worked either. This is a test, not a proof.
-- **Agent:** 150 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+- **Agent:** 184 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
   connections, permissions, search, pages, MCP, long conversations and cleaning them, the memory, settings, thinking levels,
-  decision models, plans, `init` and `install`.
-- **The screen:** 19 tests at a terminal: talking, questions, stopping, menus, settings, memory, mouse, pasting, pictures, five sizes from 12 to
-  200 columns, text that tries to steer the terminal, and each side being killed. 12 more line by line, and 9 of the part
+  decision models, plans, `init` and `install`. 34 of them are about blood cells: changes that meet, questions, stopping,
+  a BloodBank that is killed while they work, and time that runs out. Also 320 small projects with random changes, where the
+  project was afterwards the same as if the cell had worked in it directly.
+- **The screen:** 20 tests at a terminal: talking, questions, stopping, blood cells, menus, settings, memory, mouse, pasting, pictures, five sizes from 12 to
+  200 columns, text that tries to steer the terminal, and each side being killed. 13 more line by line, and 10 of the part
   behind the screen. It was looked at in one terminal program only, xterm.js.
-- **`claude` and `codex`:** 37 tests with the real programs, against the stand-in service and with a made-up key.
+- **`claude` and `codex`:** 41 tests with the real programs, against the stand-in service and with a made-up key.
 - **ARM:** the sandbox, agent, terminal, `claude` and `codex` tests also ran on an ARM computer at GitHub, with
   nothing wrong.
 - **Token counts:** 12,663 texts with 4.2 million tokens, all counted the same as by OpenAI's own tiktoken.
 - **Pasting pictures:** with a real clipboard on X11. For Wayland and Windows only with stand-ins for their programs.
-- **Not tested:** a real decision model: what the services take and give was taken from their descriptions. A real plan or key, and so no real model has worked in it yet, nor written an `AGENTS.md` with `init`, the notes for a handover or one for the memory. So how well a model chooses what to keep is not known. The search services, whose formats
+- **Not tested:** a real decision model: what the services take and give was taken from their descriptions. A real plan or key, and so no real model has worked in it yet, nor written an `AGENTS.md` with `init`, the notes for a handover or one for the memory, and none has started a blood cell. So how well a model chooses what to keep, or when to split work, is not known. The search services, whose formats
   were taken from published code. Whether it does better work than other agents.
 
 Run them, after `sh build.sh`:
@@ -407,7 +447,7 @@ Run them, after `sh build.sh`:
 
 ## Not yet
 
-macOS. Several agents at once. Words from `codex` as they are written: it hands over a message when it is complete. Pictures that the agent opens by itself: it gets the text in them, only yours are
+macOS. Words from `codex` as they are written: it hands over a message when it is complete. Pictures that the agent opens by itself: it gets the text in them, only yours are
 shown to the model as they are.
 
 ## Licence

@@ -30,6 +30,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
             "logout" => logout_command(args[1..args.len()])
             "add" => add_command(args[1..args.len()])
             "doctor" => doctor_command()
+            "cell" => cell_command(args[1..args.len()])
             "help" | "--help" | "-h" => { let _ = try std.sys.Stdio.write_out(HELP); 0 }
             _ => if what.is_empty() || what.starts_with("-") { chat_command(args) } else { std.sys.Stdio.eprintln("bloodbank: there is no command $what\n\n$HELP"); 2 }
         }
@@ -37,14 +38,16 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
 }
 
 /// `bloodbank cage [--net] [--still] [--] COMMAND...`: runs one command as the model's commands run. `--still`: it can change
-/// nothing in the project.
+/// nothing in the project. `--layer DIR`: what it changes in the project lands in DIR instead.
 priv fn cage_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let net = false
     let still = false
+    let layer = ""
     let from: u64 = 0
     while from < args.len() && args[from].starts_with("--") {
         if args[from] == "--net" { net = true }
         if args[from] == "--still" { still = true }
+        if args[from] == "--layer" && from + 1 < args.len() { from += 1; layer = args[from].clone() }
         from += 1
         if args[from - 1] == "--" { break }
     }
@@ -53,6 +56,7 @@ priv fn cage_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys
         let here = std.sys.Fs.resolve(".")?
         let s = site(here, bank(), net)?
         s.still = still
+        if !layer.is_empty() { for d in ["up", "work"] { std.sys.Fs.make_dir_all("$layer/$d")? }; s.layer = std.sys.Fs.resolve(layer)? }
         let p = bloodbank.cage.plan(s, args[from..args.len()], here, net)
         let run = bloodbank.cage.start(std.sys.Process.self_path()?, p)?
         let o = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }

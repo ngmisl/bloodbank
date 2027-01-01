@@ -3,7 +3,7 @@ namespace bloodbank.work
 // The same tools for other programs, over the Model Context Protocol. The makers' own programs get them this way,
 // and any other agent can have them too: a sandbox, short outputs, the search that the user has.
 
-pub fn serve(mut k: Kit, about: str, told: |bloodbank.hands.Answer| -> ()) needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { mcp.Error, mcp.stdio.Error } {
+pub fn serve(mut k: Kit, about: str, told: |bloodbank.hands.Answer| -> ()) needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { mcp.Error, mcp.stdio.Error } {
     let tools: Vec<mcp.Tool> = []
     for t in k.tools() { tools.push(mcp.Tool.new(t.name.clone(), t.about.clone(), mcp.Schema.parse(t.schema)?)) }
     let c = mcp.Session.Config.new("bloodbank", "0.1")
@@ -11,10 +11,11 @@ pub fn serve(mut k: Kit, about: str, told: |bloodbank.hands.Answer| -> ()) needs
     if !about.is_empty() { c.instructions = .Some(about.clone()) }
     let session = mcp.Session.new(move c, mcp.Catalog.new(mcp.Catalog.Spec { tools })?)?
     let runner = mcp.stdio.Runner.new()
+    let quiet = bloodbank.screen.Screen.silent()
     while runner.next(mut session)? is .Some(e) {
         match e {
             .CallTool { call } => {
-                let a = k.call(call.name, call.arguments_raw)
+                let a = k.call(call.name, call.arguments_raw, mut quiet)
                 told(a)
                 let _ = session.reply_tool(call.id, if a.bad { mcp.Tool.Result.error(a.text.clone()) } else { mcp.Tool.Result.text(a.text.clone()) })
             }

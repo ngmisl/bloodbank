@@ -96,7 +96,7 @@ class Service:
         turn = script[min(answers, len(script) - 1)]
         if callable(turn): turn = turn(b, wire)
         if isinstance(turn, list): turn = turn[min(n, len(turn) - 1)]
-        if self.program: turn = dict(turn, calls=[(("mcp__bloodbank__" + n if n in ("shell", "write", "fetch", "search", "memory") else n), a) for n, a in turn.get("calls", [])])
+        if self.program and b["model"] not in ("big", "small", "mute"): turn = dict(turn, calls=[(("mcp__bloodbank__" + n if n in ("shell", "write", "fetch", "search", "memory", "cells") else n), a) for n, a in turn.get("calls", [])])
         if "status" in turn: code, body, more = turn["status"]; return self.send(h, code, json.dumps({"error": {"message": body}}), more=more)
         self.stream(h, wire, turn)
 

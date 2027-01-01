@@ -11,6 +11,32 @@ pub struct Choice { name: str, about: str = "", value: str = "" }
 @derive(Eq, std.Json, std.Show)
 pub struct Setting { name: str, value: str, shown: str, about: str, kind: str, all: Vec<Choice> = [], fits: str = "", later: str = "" }
 
+/// A blood cell at work. `state` is waits, works, done, failed, late or stopped, `doing` what it did last.
+@derive(Eq, std.Json, std.Show)
+pub struct Cell { name: str, kind: str, state: str = "waits", doing: str = "", steps: u64 = 0, seconds: u64 = 0 }
+
+/// The names of the cells that a call asks for.
+pub fn cell_names(args: str) -> str {
+    try {
+        let d = std.json.Doc.parse(args)?
+        let out: Vec<str> = []
+        if d.root().get("cells") is .Some(all) {
+            let i = all.elems()
+            while i.next(all) is .Some(c) { out.push(match c.get("name") { .Some(n) => n.as_str() ?? "?", _ => "?" }) }
+        }
+        std.text.join(out, ", ")
+    } catch { _ => "" }
+}
+
+pub fn Cell.over(c: Cell) -> bool { c.state != "waits" && c.state != "works" }
+
+/// How it went, in a few words.
+pub fn Cell.how(c: Cell) -> str {
+    let steps = if c.steps == 1 { "1 step" } else { "${c.steps} steps" }
+    let time = if c.seconds < 60 { "${c.seconds} s" } else { "${c.seconds / 60} min ${c.seconds % 60} s" }
+    match c.state { "waits" => "waits", "works" => "$steps", "done" => "$steps · $time", "late" => "ran out of time · $steps · $time", _ => "${c.state} · $steps · $time" }
+}
+
 /// From the agent to the screen.
 @derive(std.Json, std.Show)
 pub enum Told {
@@ -28,6 +54,8 @@ pub enum Told {
     /// The conversation is cleaned: how full it was and is, in percent, and what it goes on from. Without a text, this only begins.
     Cleaned { way: str, before: u64, after: u64, text: str = "" }
     Call { name: str, args: str }
+    /// How the blood cells of this call are doing.
+    Cells { all: Vec<Cell> }
     /// How the last call went: `how` in a few words, and what the model got to read.
     Result { how: str = "", text: str = "", bad: bool = false }
     Sums { input: u64, cached: u64, output: u64, before: u64, after: u64, used: u64, window: u64, branch: str = "" }

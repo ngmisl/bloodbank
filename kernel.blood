@@ -20,6 +20,7 @@ shareable extern service Kernel {
     fn close(fd: i32) -> i32 = "close"
     fn getuid() -> u32 = "getuid"
     fn getgid() -> u32 = "getgid"
+    fn getppid() -> i32 = "getppid"
     /// Gives back where the bytes are: moving nothing to them returns their address.
     fn address(@ptr mut to: [u8], @ptr from: [u8], n: u64) -> u64 = "memmove"
 }
@@ -93,8 +94,9 @@ pub fn guard_self() needs { Kernel } {
     let _ = Kernel.numbers(c.prctl, 4, 0, 0, 0, 0) ?? 0
 }
 
-/// New namespaces, in which this user has power over mounts and the network, but over nothing outside.
-pub fn leave(net: bool) needs { Kernel, std.sys.Fs } fails { NoCage } {
+/// New namespaces, in which this user has power over mounts and the network, but over nothing outside. `layer`: one of
+/// the places gets a private layer.
+pub fn leave(net: bool, layer: bool) needs { Kernel, std.sys.Fs } fails { NoCage } {
     let uid = Kernel.getuid()
     let gid = Kernel.getgid()
     // user, mount, pid, ipc, uts, cgroup, and net unless it stays
@@ -107,8 +109,9 @@ pub fn leave(net: bool) needs { Kernel, std.sys.Fs } fails { NoCage } {
     // What the inner half needs to build the cage: SETPCAP, NET_ADMIN, SYS_ADMIN. Without this, whoever is
     // not root would lose them at the start of the inner half. It gives them up before the command starts.
     let c = calls_for(std.os.host_cpu() is .X86_64)
-    powers(c, 1 << 8 | 1 << 12 | 1 << 21)?
-    for cap in [8u64, 12u64, 21u64] { prctl(c, "keeping what is needed to build", 47, 2, cap)? }
+    // For a layer also DAC_OVERRIDE: the kernel makes itself a folder for it that nobody else may enter.
+    powers(c, 1 << 8 | 1 << 12 | 1 << 21 | (if layer { 2 } else { 0 }))?
+    for cap in (if layer { [8u64, 12u64, 21u64, 1u64].to_vec() } else { [8u64, 12u64, 21u64].to_vec() }) { prctl(c, "keeping what is needed to build", 47, 2, cap)? }
 }
 
 /// Exactly these powers (capabilities below 32), to use and to pass on.
@@ -133,6 +136,9 @@ pub fn follow() needs { Kernel } {
     let c = calls_for(std.os.host_cpu() is .X86_64)
     let _ = Kernel.numbers(c.prctl, 1, 15, 0, 0, 0) ?? 0
 }
+
+/// The program that started this one. Another number later on means that it has ended.
+pub fn parent() -> i32 needs { Kernel } { Kernel.getppid() }
 
 /// Dies with its parent, and has no terminal.
 pub fn tie(c: Calls, own_session: bool) needs { Kernel } fails { NoCage } {
@@ -187,7 +193,7 @@ pub fn furnish(c: Calls, p: Plan) needs { Kernel, std.sys.Fs } fails { NoCage } 
                 std.sys.Fs.make_dir_all(std.path.parent(to) ?? "/new")?
                 if !std.sys.Fs.exists(to)? { std.sys.Fs.write(to, [])? }
             }
-            mount(from, to, "none", BIND | REC, "")?
+            if b.over.is_empty() { mount(from, to, "none", BIND | REC, "")? } else { lay(from, "/old${b.over}", to)? }
             restrict(to, !b.write, true)?
         }
         if !p.net {
@@ -213,6 +219,15 @@ pub fn furnish(c: Calls, p: Plan) needs { Kernel, std.sys.Fs } fails { NoCage } 
         std.os.Errno { code } => fail no("the new root", std.os.Errno { code })
         std.Malformed { .. } => fail NoCage { why: "a path has a zero in it" }
     }
+}
+
+/// A private layer over a folder: everything in it is there, and whatever changes lands in `over`.
+priv fn lay(from: str, over: str, to: str) needs { Kernel, std.sys.Fs } fails { NoCage, std.sys.IoError } {
+    // Through names of its own, because the kernel reads commas and colons in the real ones as something else.
+    let n: u64 = 1
+    while std.sys.Fs.exists("/low$n")? { n += 1 }
+    for (real, name) in [(from.clone(), "/low$n"), (over.clone(), "/over$n")] { std.sys.Fs.make_dir_all(name)?; mount(real, name, "none", BIND, "")? }
+    mount("overlay", to, "overlay", NOSUID | NODEV, "lowerdir=/low$n,upperdir=/over$n/up,workdir=/over$n/work,userxattr")?
 }
 
 /// Gives up every power, for good, also for the programs started later.

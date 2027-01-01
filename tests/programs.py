@@ -3,7 +3,7 @@ empty home. Nothing of the user is touched, nothing leaves this computer.
 
     python3 -I tests/programs.py PATH/TO/bloodbank [claude|codex [WORD IN A TEST'S NAME]]
 """
-import concurrent.futures, json, os, re, shutil, signal, subprocess, sys, time
+import concurrent.futures, json, os, re, shutil, signal, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent as A
 from service import Service
@@ -161,6 +161,36 @@ def t_plan(p):
     try: b.until("Ready", seconds=60); behind.planned(c, b); b.end()
     except AssertionError as e: bad.append(str(e)[-1500:]); b.p.kill()
     c.out = c.err = ""
+    return c, bad
+def t_cells(p):
+    """Blood cells of a plan: the program splits the work, and each cell is that program again."""
+    c = Case("cells", p); A.git(c); A.put(c, "both.txt", "".join("line %d\n" % i for i in range(1, 10))); at_once = threading.Barrier(3); wait = lambda: at_once.wait(40)
+    c.service.scripts.update({"swarm": A.swarm(A.red("one"), A.red("two"), A.white("look")), "one": A.sh("sed -i 's/line 1$/ONE/' both.txt; cat .env", "one is done", wait), "two": A.sh("sed -i 's/line 9/NINE/' both.txt", "two is done", wait), "look": A.sh("echo no > white.txt; ls", "I looked", wait)})
+    bad = c.run("run", "swarm please", timeout=90).expect(has=["## one (red): done · 1 step", "## two (red): done", "## look (white): done", "one is done", "I looked", "Both changes are in: both.txt"], err=["● one", "● look"], hasnt=["topsecret"])
+    if A.files(c, "white.txt") != [None] or A.files(c, "both.txt")[0].split("\n")[::8] != ["ONE", "NINE"]: bad.append("the files: %r" % A.files(c, "white.txt", "both.txt"))
+    # Every program counts: the one that split the work, and the three cells.
+    sums = re.search(r"([0-9]+) tokens in", c.err)
+    if not sums or int(sums[1]) < 800: bad.append("what the cells cost is missing: " + c.err[-200:])
+    if "You are a blood cell" not in j([b for _, b in c.service.seen]): bad.append("they don't know that they are cells")
+    # One cell with another model, and one that asks for what nobody here can allow.
+    c.set(cells_model="stand/big"); c.service.scripts["swarm"] = A.swarm(A.red("net"))
+    bad += c.run("run", "swarm please", timeout=60).expect(has=["## net (red): done", "GOT the user did not allow this"])
+    if c.service.seen[-2][1]["model"] != "big": bad.append("the cell has the model " + c.service.seen[-2][1]["model"])
+    return c, bad
+def t_cells_stop(p):
+    """Ctrl-C ends the program, its cells, and what they started."""
+    c = Case("cells-stop", p); c.service.scripts.update({"swarm": A.swarm(A.red("one"), A.red("two")), **{n: [{"calls": [("shell", j({"command": "echo x > %s.txt; sleep 62" % n}))]}, A.echo] for n in ("one", "two")}})
+    x = subprocess.Popen([A.bank, "run", "swarm please"], cwd=c.project, env=c.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    end = time.time() + 40
+    while time.time() < end and len(A_ps(c.dir, "sleep 62")) < 2: time.sleep(0.3)
+    time.sleep(0.5); x.send_signal(signal.SIGINT); c.out, c.err = x.communicate(timeout=30); c.code = x.returncode
+    bad = c.expect(code=130)
+    if time.time() >= end: bad.append("the cells did not start")
+    end = time.time() + 15
+    while time.time() < end and A_ps(c.dir, ""): time.sleep(0.3)
+    if A_ps(c.dir, ""): bad.append("still running: %s" % A_ps(c.dir, ""))
+    if A.files(c, "one.txt", "two.txt") != [None, None]: bad.append("their files are in the project")
+    if A.left_over(c): bad.append("left over: %s" % A.left_over(c))
     return c, bad
 def t_net(p): return simple("net", p, has=["the user did not allow this"])
 def t_net_yes(p):

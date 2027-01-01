@@ -17,5 +17,5 @@ Package {
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
     ]
-    ffi: Ffi { symbols: ["syscall", "mount", "umount2", "unshare", "setsid", "chdir", "memmove", "open", "close", "getuid", "getgid"] }
+    ffi: Ffi { symbols: ["syscall", "mount", "umount2", "unshare", "setsid", "chdir", "memmove", "open", "close", "getuid", "getgid", "getppid"] }
 }

@@ -91,6 +91,14 @@ def t_ask():
     t.say("net please"); t.wait("out\n"); assert "May it" not in t.text(); t.ready()
     t.type("\x04"); assert t.end() == 0
 
+def t_cells():
+    """Two cells want something at the same time: one question after the other, and it says who asks."""
+    c = A.Case("tcells", "chat"); c.service.scripts.update({"swarm": A.swarm(A.red("one"), A.red("two")), "one": A.SCRIPTS["net"], "two": A.SCRIPTS["net"]})
+    t = Terminal(c, "--plain"); t.ready(); t.say("swarm please"); t.wait("(blood cell "); first = re.search(r"blood cell (\w+)", t.text())[1]; other = {"one": "two", "two": "one"}[first]
+    time.sleep(0.5); t.say("n"); t.wait("(blood cell %s)" % other); time.sleep(0.5); t.say("y"); t.wait("● " + other); t.ready()
+    said = A.last_result(c.service.seen[-1][1], "completions")[0]; assert said.count("did not allow") == 1 and "## %s (red): done" % first in said, said
+    t.type("\x04"); assert t.end() == 0
+
 def t_early():
     """A y that was typed before the question came is no yes."""
     c = A.Case("early", "chat"); t = Terminal(c, "--plain"); t.ready()

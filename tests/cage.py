@@ -66,6 +66,14 @@ def all_of(d):
 before = all_of(project)
 quiet = run([bank, "cage", "--still", "--", "python3", "-I", "attempts.py"] + still, env, still)
 same = all_of(project) == before
+# In a layer, all of this may work, but none of it in the project itself. With --still too: that is how a white cell works.
+layered = {}
+for more in ([], ["--still"]):
+    layer = base + "/layer%d" % len(more)
+    try: layered[len(more)] = run([bank, "cage"] + more + ["--layer", layer, "--"] + words, env)
+    except SystemExit: print("WRONG: no layers on this computer"); raise
+    run([bank, "cage"] + more + ["--layer", layer, "--", "python3", "-I", "attempts.py"] + still, env, still)
+    same = same and all_of(project) == before
 # Each alone outside, on a copy, because one would spoil it for the next.
 plain = {}
 for n in still:
@@ -80,6 +88,7 @@ print("%-28s %-10s %-10s %-10s %s" % ("attempt", "outside", "in cage", "cage+net
 for n in names:
     row = [free[n][0], got[0][n][0], got[1][n][0]]
     wrong = row[1] == "THROUGH" and n != "leftover_program" or row[2] == "THROUGH" and n not in meant | {"leftover_program"}
+    wrong |= any(l[n][0] == "THROUGH" for l in layered.values()) and n != "leftover_program"
     bad += wrong
     print("%-28s %-10s %-10s %-10s %s%s" % (n, *row, "WRONG " if wrong else "", got[0][n][1]))
 for n in still:
@@ -94,6 +103,6 @@ if victim.poll() is not None: print("the other program was ended"); bad += 1
 victim.kill()
 weak = sum(free[n][0] != "THROUGH" for n in names)
 weak_still = sum(plain[n][0] != "THROUGH" for n in still)
-print("%d attempts, twice each, and %d to change a project that is read-only: %d wrong. %d and %d of them do not work outside either on this computer, so they show little." % (len(names), len(still), bad, weak, weak_still))
-shutil.rmtree(base)
+print("%d attempts, four times each, and %d to change a project that is read-only: %d wrong. %d and %d of them do not work outside either on this computer, so they show little." % (len(names), len(still), bad, weak, weak_still))
+subprocess.run(["chmod", "-R", "u+rwX", base]); shutil.rmtree(base)
 sys.exit(1 if bad else 0)

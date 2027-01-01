@@ -231,6 +231,17 @@ def t_ask():
     p.say("net please"); p.wait("BloodBank asks"); p.type(ESC); p.ready()
     p.type(CTRL_D); assert p.end() == 0
 
+def t_cells():
+    """Cells on the full screen: how far each is, a question of one of them, and stopping them all."""
+    c = A.Case("wcells", "chat"); s = c.service.scripts
+    s.update({"swarm": A.swarm(A.red("one"), A.red("two")), "one": A.SCRIPTS["net"], "two": A.sh("echo 2 > two.txt; sleep 1"), "long": A.swarm(A.red("three"), A.red("four")), **{n: A.sh("echo x > %s.txt; sleep 64" % n) for n in ("three", "four")}})
+    p = Person(c); p.ready(); p.say("swarm please")
+    p.wait("BloodBank asks", "May it use the internet", "(blood cell one)", "echo out"); time.sleep(1); p.type("y")
+    p.wait("● cells  one, two", "● one  red", "● two  red", "1 step ·", "in the project now", gone="BloodBank asks"); p.ready(); assert A.files(c, "two.txt") == ["2\n"]
+    p.say("long please"); p.wait("● three  red", "sleep 64", "● four  red"); time.sleep(0.6); t = time.time(); p.type(ESC); p.wait("topped"); p.ready(); assert time.time() - t < 4, time.time() - t
+    assert A.files(c, "three.txt", "four.txt") == [None, None] and not A.left_over(c), A.left_over(c)
+    p.type(CTRL_D); assert p.end() == 0; p.tidy(); assert not left_of(c), left_of(c)
+
 def t_stop():
     c = A.Case("wstop", "chat"); p = Person(c); p.ready()
     p.say("slow please"); p.wait("slowly", "Writing"); p.type("hello please\r"); p.wait("↳ next: hello please"); t = time.time(); p.type(ESC); p.wait("Stopped", "Grüße"); assert time.time() - t < 4; p.ready()

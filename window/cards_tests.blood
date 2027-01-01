@@ -41,6 +41,22 @@ test "cards of tools" {
     assert shown(Card.of(.Tool { name: "read", args: "{\"path\": \"a.txt\"}", since: 0, text: "secret stuff", done: true }), 50) == ["● read  a.txt"]
 }
 
+test "blood cells at work" {
+    let cells = [
+        bloodbank.screen.Cell { name: "parser", kind: "red", state: "works", doing: "shell blood test parser and many more words that do not fit", steps: 7, seconds: 75 }
+        bloodbank.screen.Cell { name: "look", kind: "white", state: "done", doing: "read a.txt", steps: 1, seconds: 9 }
+        bloodbank.screen.Cell { name: "docs", kind: "red", state: "late", steps: 30, seconds: 1800 }
+        bloodbank.screen.Cell { name: "next", kind: "red" }
+    ].to_vec()
+    let args = r#"{"cells":[{"name":"parser","kind":"red","task":"x"},{"name":"look","kind":"white","task":"y"}]}"#
+    let r = shown(Card.of(.Tool { name: "cells", args, since: 0, cells }), 60)
+    assert r[0].starts_with("● cells  parser, look") && r.len() == 5
+    assert r[1].starts_with("  ● parser  red  shell blood test") && r[1].ends_with("…  7 steps") && wide(r[1]) <= 60
+    assert r[2].starts_with("  ● look  white") && r[2].ends_with("1 step · 9 s")
+    assert r[3].starts_with("  ✗ docs  red") && r[3].ends_with("ran out of time · 30 steps · 30 min 0 s")
+    assert r[4].ends_with("waits")
+}
+
 test "tools of an earlier conversation" {
     let text = "shell {\"command\":\"wc -l a.txt; pwd\"} => 2 a.txt\n/home/x {\nwrite {\"path\":\"a.txt\",\"text\":\"a long text that was cut o => written\nsearched for blood"
     assert std.text.join(shown(Card.of(.Did { text }), 60), "|") == std.text.join(["● run  wc -l a.txt; pwd", "● write  a.txt", "● search  blood"], "|")

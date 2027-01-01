@@ -208,11 +208,20 @@ pub fn Window.told(mut w: Window, move t: bloodbank.screen.Told) -> Do {
             if n > 0 && w.cards[n - 1].part is .Cleaned { done: false, .. } { w.cards[n - 1].part = part; w.cards[n - 1].stale() } else { w.add(part) }
         }
         .Call { name, args } => { w.settle(); w.fresh = true; w.calls += 1; w.add(.Tool { name: name.clone(), args: args.clone(), since: w.now }) }
+        .Cells { all } => {
+            for i in 0u64..w.cards.len() {
+                if w.cards[i].part is .Tool { name: "cells", args, since, done: false, .. } {
+                    w.cards[i].part = .Tool { name: "cells", args: args.clone(), since, cells: all.clone() }
+                    w.cards[i].stale()
+                    break
+                }
+            }
+        }
         .Result { how, text, bad } => {
             // The makers' programs may start several at once. The first that runs is the first that ends.
             for i in 0u64..w.cards.len() {
-                if w.cards[i].part is .Tool { name, args, since, done: false, .. } {
-                    w.cards[i].part = .Tool { name: name.clone(), args: args.clone(), since, how: how.clone(), text: text.clone(), bad, done: true, tenths: (w.now - std.num.min<u64>(since, w.now)) / (SECOND / 10) }
+                if w.cards[i].part is .Tool { name, args, since, cells, done: false, .. } {
+                    w.cards[i].part = .Tool { name: name.clone(), args: args.clone(), since, cells: cells.clone(), how: how.clone(), text: text.clone(), bad, done: true, tenths: (w.now - std.num.min<u64>(since, w.now)) / (SECOND / 10) }
                     w.cards[i].stale()
                     break
                 }

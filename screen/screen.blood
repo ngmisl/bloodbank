@@ -20,6 +20,8 @@ pub struct Screen {
     way: Way
     now: Now = .Start
     colour: bool = false
+    /// The blood cells as they were shown last.
+    cells: Vec<Cell> = []
 }
 
 pub fn Screen.silent() -> Screen { Screen { way: .Nobody } }
@@ -106,6 +108,16 @@ pub fn Screen.starts(mut s: Screen, text: str, name: str, args: str) needs { std
     s.rest()
     side(s, grey(s, "· ${plain(text)}"))
     s.now = .Work
+}
+
+/// How the blood cells are doing. Line by line, each one is told of when it is over.
+pub fn Screen.cells(mut s: Screen, all: [Cell]) needs { std.sys.Stdio } {
+    if s.way == .Nobody { return }
+    if s.way == .Window { told(.Cells { all: all.to_vec() }); return }
+    for c in all {
+        if c.over() && !s.cells.any({ x => x.name == c.name && x.over() }) { s.note("  ${if c.state == "done" { "●" } else { "✗" }} ${c.name}  ${c.how()}") }
+    }
+    s.cells = if all.all({ c => c.over() }) { [] } else { all.to_vec() }
 }
 
 /// It is over. `text` says how it went, `result` is what the model reads.

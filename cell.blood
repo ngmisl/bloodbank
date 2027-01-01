@@ -1,0 +1,60 @@
+namespace bloodbank
+
+/// How the user wants cells to be used here.
+priv fn swarm_of(s: bloodbank.settings.Settings, project: str) -> bloodbank.work.Swarm needs { std.sys.Env } {
+    bloodbank.work.Swarm { mode: s.cells.clone(), most: s.cells_at_once, minutes: s.cells_minutes, model: s.cells_model.clone(), think: s.cells_think.clone(), dir: "${store(project)}/cells" }
+}
+
+/// `bloodbank cell DIR`: one task of an agent that has split its work. It tells on stdout what it does, as it would tell
+/// the full screen, and leaves its report in DIR.
+priv fn cell_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Tty, std.os.Libc, bloodbank.cage.Kernel } {
+    if args.len() != 1 { tell("cell is for BloodBank itself. To have several agents work at the same time, just ask for it"); return 2 }
+    let parent = bloodbank.cage.parent()
+    let r = bloodbank.work.Report {}
+    try {
+        let j = try { std.json.decode<bloodbank.work.Job>(std.sys.Fs.read_text("${args[0]}/job.json")?)? } catch { _ => fail bloodbank.settings.Wrong { why: "there is no task for a cell in ${args[0]}" } }
+        let s = bloodbank.settings.load(config_dir())?
+        // The user's other programs work for one agent at a time.
+        s.mcp = std.Map.new()
+        let g = gate_for(Options { net: j.net }, s, std.sys.Fs.resolve(".")?, false)
+        g.way = .Parent { dir: j.asks.clone() }
+        let show = bloodbank.screen.Screen.new(.Window, false)
+        provide { bloodbank.gate.Below(j.asks, g, parent) } { r = one_task(j, s, args[0], mut show) }
+    } catch {
+        bloodbank.settings.Wrong { why } => r.why = why
+        std.sys.IoError { kind, path } => r.why = "$path: $kind"
+    }
+    let file = "${args[0]}/report.json"
+    try { std.sys.write_text("$file.new", std.json.encode(r))?; std.sys.Fs.rename("$file.new", file)? } catch { std.sys.IoError { kind, path } => { tell("$path: $kind"); return 1 } }
+    if r.why.is_empty() { 0 } else { 1 }
+}
+
+priv fn one_task(j: bloodbank.work.Job, s: bloodbank.settings.Settings, dir: str, mut show: bloodbank.screen.Screen) -> bloodbank.work.Report
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let r = bloodbank.work.Report {}
+    let k = try { kit(s, j.net, mut show)? } catch { std.sys.IoError { kind, path } => { r.why = "$path: $kind"; return r } }
+    k.moves(j.spot)
+    k.decides = deciding(s, j.wary)
+    k.decides.want = j.decider.clone()
+    k.decides.said = j.said.clone()
+    k.thinking = thinking(s)
+    // What is small or needs a plan, the one above has decided.
+    k.small = "off"
+    k.plan = "off"
+    try {
+        let o = Options { model: j.model.clone(), effort: if j.level.is_empty() { .None } else { .Some(j.level.clone()) }, cell: dir.clone() }
+        let (t, m) = conversation(o, s, k, .None, mut show)?
+        let said: Result<str, str> = try { .Ok(speak(mut t, mut m, mut k, j.words(), mut show)?) } catch { bloodbank.models.Trouble { why, .. } => .Err(why), bloodbank.work.Lost { why } => .Err(why) }
+        match said { .Ok(text) => r.text = text, .Err(why) => r.why = why }
+        r.input = t.input
+        r.cached = t.cached
+        r.output = t.output
+        r.web = t.web
+    } catch {
+        bloodbank.settings.Wrong { why } => r.why = why
+        bloodbank.work.Lost { why } => r.why = why
+        std.sys.IoError { kind, path } => r.why = "$path: $kind"
+    }
+    k.stop()
+    r
+}

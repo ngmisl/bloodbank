@@ -105,6 +105,20 @@ def planned(c, b):
 def t_plan():
     c = A.Case("bplan", "chat", {"plan": "ask"}); A.decides(c); b = Behind(c); b.until("Ready"); planned(c, b); assert b.end() == 0
 
+def t_cells():
+    """Before the user agrees to a plan, only white cells can work, and they change nothing. Then red ones may too."""
+    c = A.Case("bcells", "chat", {"plan": "ask"}); S = c.service.scripts; A.git(c)
+    S.update({"swarm": A.swarm(A.red("one"), A.red("two")), "look": A.swarm(A.white("eyes"), A.white("more")), "eyes": A.sh("echo x > eyes.txt; echo x > .git/HEAD; ls -A"), "more": A.sh("echo fine"), "one": A.sh("echo 1 > one.txt"), "two": A.sh("echo 2 > two.txt")})
+    b = Behind(c); b.until("Ready"); A.decides(c, plan=0.9)
+    b.say("Say", text="swarm please"); got = b.until("Ready"); assert "Until then, only white cells can work" in of(got, "Result")[0]["text"], got
+    A.decides(c, begin=0.1); b.say("Say", text="look first"); got = b.until("Ready", seconds=40); said = of(got, "Result")[0]["text"]
+    assert said.count("Read-only file system") == 2 and "## more (white): done" in said and A.files(c, "eyes.txt") == [None], said
+    A.decides(c, begin=0.9); b.say("Say", text="swarm now"); got = b.until("Ready", seconds=40)
+    assert A.files(c, "one.txt", "two.txt") == ["1\n", "2\n"], got
+    rows = of(got, "Cells"); assert rows and [x["state"] for x in rows[-1]["all"]] == ["done", "done"] and any(x["state"] == "works" for r in rows for x in r["all"]), rows
+    assert sum(len(of(got, k)) for k in ("Call", "Result")) == 2, got
+    assert b.end() == 0
+
 def t_ask():
     c = A.Case("bask", "chat"); b = Behind(c); b.until("Ready")
     b.say("Say", text="net please"); a = of(b.until("Ask"), "Ask")[0]; assert a["rule"] == "net" and "echo out" in a["what"], a

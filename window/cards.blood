@@ -7,7 +7,7 @@ pub enum Part {
     User { text: str }
     Answer { text: str }
     Thought { text: str, since: u64, seconds: u64 = 0, done: bool = false }
-    Tool { name: str, args: str, since: u64, how: str = "", text: str = "", bad: bool = false, done: bool = false, tenths: u64 = 0 }
+    Tool { name: str, args: str, since: u64, how: str = "", text: str = "", bad: bool = false, done: bool = false, tenths: u64 = 0, cells: Vec<bloodbank.screen.Cell> = [] }
     /// Tools of an earlier conversation, of which only a line each is known.
     Did { text: str }
     Note { text: str, bad: bool = false }
@@ -37,7 +37,7 @@ pub fn Card.laid(mut c: Card, width: u64) {
         .User { text } => user_rows(text, width)
         .Answer { text } => page(closed(text), width)
         .Thought { text, seconds, done, .. } => thought_rows(text, seconds, done, c.open, width)
-        .Tool { name, args, how, text, bad, done, tenths, .. } => tool_rows(name, args, how, text, bad, done, tenths, c.open, width)
+        .Tool { name, args, how, text, bad, done, tenths, cells, .. } => tool_rows(name, args, how, text, bad, done, tenths, cells, c.open, width)
         .Did { text } => {
             let out: Vec<Row> = []
             for l in text.split("\n") { if did(l) is .Some((word, what)) { out.push(row(cut_bits([bit("● ", .Faint), bit("$word  ", .Quiet, true), bit(what, .Faint)], width))) } }
@@ -150,6 +150,7 @@ priv fn title(name: str, args: str) -> (str, str) {
         "clojure" => ("clojure", arg(args, ["script"]))
         // The user gets a line of its own about what is kept, with all of it.
         "memory" => match arg(args, ["do"]) { "save" => ("remember", ""), "change" => ("remember", "another way"), "forget" => ("forget", ""), "find" => ("recall", arg(args, ["text"])), _ => ("recall", "all notes") }
+        "cells" => ("cells", if bloodbank.screen.cell_names(args).is_empty() { "" } else { bloodbank.screen.cell_names(args) })
         _ => (name.clone(), arg(args, ["command", "path", "file_path", "url", "query", "pattern", "description", "script", "name"]))
     }
 }
@@ -180,7 +181,7 @@ priv fn did(line: str) -> Option<(str, str)> {
 const FEW: u64 = 5
 const DIFF: u64 = 14
 
-priv fn tool_rows(name: str, args: str, how: str, text: str, bad: bool, done: bool, tenths: u64, open: bool, width: u64) -> Vec<Row> {
+priv fn tool_rows(name: str, args: str, how: str, text: str, bad: bool, done: bool, tenths: u64, cells: [bloodbank.screen.Cell], open: bool, width: u64) -> Vec<Row> {
     let (word, what) = title(name, args)
     let lines: Vec<str> = what.trim().split("\n")
     let first = if lines.len() > 0 { lines[0].clone() } else { "" }
@@ -219,9 +220,10 @@ priv fn tool_rows(name: str, args: str, how: str, text: str, bad: bool, done: bo
         for i in 0u64..most { out.push(shown[i].clone()) }
         if most < shown.len() { out.push(row([bit("    … ${shown.len() - most} more lines", .Faint)])) }
     }
+    for c in cells { out.push(cell_row(c, width)) }
     if !done || (files && !bad) { return out }
     // What came back. For a file that was read, only when asked for.
-    let quiet = !bad && (word == "read" || word == "open" || word == "search" || name == "memory")
+    let quiet = !bad && (word == "read" || word == "open" || word == "search" || name == "memory" || name == "cells")
     let answer = text.trim_end()
     // How it ended stands in the first row already.
     let last = "[$way]"
@@ -234,6 +236,16 @@ priv fn tool_rows(name: str, args: str, how: str, text: str, bad: bool, done: bo
     if from > 0 { out.push(row([bit("  │ … $from lines above", .Faint)])) }
     for i in from..all.len() { out.push(Row { bits: all[i].clone(), margin: [bit("  │ ", .Faint)] }) }
     out
+}
+
+/// A blood cell: who it is, what it does, and how far it is.
+priv fn cell_row(c: bloodbank.screen.Cell, width: u64) -> Row {
+    let (sign, ink): (str, Ink) = match c.state { "waits" => ("○ ", .Faint), "works" => ("● ", if c.kind == "red" { .Accent } else { .Title }), "done" => ("● ", .Good), _ => ("✗ ", .Bad) }
+    let end = c.how()
+    let bits: Vec<Bit> = [bit("  ", .Text), bit(sign, ink), bit(bloodbank.screen.plain(c.name), .Title), bit("  ${c.kind}", if c.kind == "red" { .Accent } else { .Quiet })]
+    let used = all_wide(bits) + wide(end) + 2
+    if c.state == "works" && !c.doing.is_empty() && width > used + 8 { bits.push(bit("  ${cut(bloodbank.screen.plain(c.doing).replace("\n", " "), width - used - 2)}", .Quiet)) }
+    Row { bits: cut_bits(bits, width), end: if width > used { [bit(end, if c.over() && c.state != "done" { .Bad } else { .Faint })] } else { [] } }
 }
 
 /// The kind of a file, for its colours.

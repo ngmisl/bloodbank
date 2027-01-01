@@ -22,6 +22,10 @@ pub struct Answer {
     note: str = ""
     /// The user ended it.
     stopped: bool = false
+    /// Tokens that other models took for it: read, read from the cache, written.
+    input: u64 = 0
+    cached: u64 = 0
+    output: u64 = 0
 }
 
 @derive(std.Json)
@@ -97,7 +101,7 @@ pub fn call(h: Host, name: str, args: str) -> Answer needs { bloodbank.models.Fa
                 shell(h, "exec bb --init /bank/clojure/bank.clj /out/$n.clj", a.seconds, false)?
             }
             "read" | "write" | "edit" | "fetch" => {
-                let r = run(h, ["/bloodbank", "inside"], std.json.encode(Request { tool: name.clone(), args: args.clone(), max: h.max }), 700, name == "fetch")?
+                let r = run(h, h.site, ["/bloodbank", "inside"], std.json.encode(Request { tool: name.clone(), args: args.clone(), max: h.max }), 700, name == "fetch", [])?
                 let text = r.text()
                 let n = bloodbank.tokens.count(h.table, text)
                 Answer { bad: r.code != 0, before: n, after: n, text: if r.stopped { "[stopped by the user]" } else { text }, stopped: r.stopped }
@@ -131,11 +135,13 @@ struct Ran {
 
 fn Ran.text(r: Ran) -> str { r.out.to_str() ?? std.text.from_utf8_lossy(r.out.view_of()) }
 
-/// Starts words in the cage, gives them `input`, and collects what they say. After `seconds`, all of it ends.
-priv fn run(h: Host, words: [str], input: str, seconds: u64, net: bool) -> Ran needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let p = bloodbank.cage.plan(h.site, words, h.site.project, net)
+/// Starts words in the cage, gives them `input`, and collects what they say. After `seconds`, all of it ends. `more`
+/// are places that only they see.
+priv fn run(h: Host, s: bloodbank.cage.Site, words: [str], input: str, seconds: u64, net: bool, more: [bloodbank.cage.Bind]) -> Ran needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let p = bloodbank.cage.plan(s, words, s.project, net)
     p.binds.push(bloodbank.cage.Bind { from: h.me.clone(), at: "/bloodbank" })
     p.binds.push(bloodbank.cage.Bind { from: h.out.clone(), at: "/out" })
+    for b in more { p.binds.push(b.clone()) }
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
     let c = std.sys.spawn_io(bloodbank.cage.command(h.me, p), options)?
     let r = Ran { out: std.bytes.Bytes.new(), code: 0 }
@@ -185,6 +191,16 @@ pub fn Host.put_away(h: Host, text: str) -> Option<str> needs { std.sys.Fs } {
     } catch { _ => .None }
 }
 
+/// A text that somebody wrote, whole if it has no more than so many tokens.
+pub fn Host.fits(h: Host, text: str, most: u64) -> str needs { std.sys.Fs } {
+    if bloodbank.tokens.count(h.table, text) <= most { return text.clone() }
+    let b = bloodbank.brief.brief(h.table, text, most)
+    "${b.text.trim_end()}\n[shortened. All of it: ${h.put_away(text) ?? "nowhere, it could not be kept"}]"
+}
+
+/// A new folder for files that commands may read later: where it is, and how they see it.
+pub fn Host.room(h: Host) -> (str, str) needs { std.sys.Fs } { let n = number(h.out) ?? 0; ("${h.out}/$n", "/out/$n") }
+
 /// The same for what came from elsewhere.
 pub fn shorten(h: Host, all: str, bad: bool) -> Answer needs { std.sys.Fs } {
     try { let a = fit(h, number(h.out)?, all)?; a.bad = bad; a } catch { std.sys.IoError { kind, path } => Answer { text: "the answer could not be kept: $path: $kind", bad: true } }
@@ -200,7 +216,7 @@ priv fn shell(h: Host, command: str, seconds: u64, net: bool) -> Answer needs { 
     let n = number(h.out)?
     let words: Vec<str> = ["bash", "-c", command.clone()]
     if command.len() > LONG { std.sys.write_text("${h.out}/$n.sh", command)?; words = ["bash", "/out/$n.sh"] }
-    let r = run(h, words, "", limit, net)?
+    let r = run(h, h.site, words, "", limit, net, [])?
     let all = r.text()
     let b = fit(h, n, all)?
     let text = b.text.clone()

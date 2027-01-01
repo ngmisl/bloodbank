@@ -4,7 +4,7 @@
 
 A test that this computer has nothing for is left out and named at the end. On GitHub (CI is set) that is an error.
 """
-import concurrent.futures, json, os, re, shutil, signal, subprocess, sys, tempfile, time
+import concurrent.futures, json, os, random, re, shutil, signal, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from service import Service
 
@@ -16,6 +16,17 @@ j = json.dumps
 # What `bloodbank add` fetched for you, such as Clojure. Every test has a home of its own and would not find it.
 added = (os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")) + "/bloodbank/more"
 if os.path.isdir(added): shutil.copytree(added, base + "/share/bloodbank/more")
+
+
+def names(b): return [(t.get("function") or t)["name"] for t in b.get("tools", [])]
+def said(b):
+    """The first word of a conversation."""
+    m = [x for x in b.get("messages") or b["input"] if x.get("role") == "user"][0]["content"]
+    return (m if type(m) is str else m[-1]["text"]).split()[0]
+def put(c, name, text):
+    """A file of the project."""
+    os.makedirs(os.path.dirname(c.project + "/" + name), exist_ok=True); open(c.project + "/" + name, "w").write(text)
+def git(c): subprocess.run(["git", "init", "-q", "."], cwd=c.project, check=True)
 
 
 def last_result(b, wire):
@@ -315,7 +326,10 @@ def t_toolong(w):
 def t_shake(w):
     """Old output goes out at the share that is set, the last one stays, and the model can read the rest again."""
     c = Case("shake", w).set(window=40000, context=50, output=10000); c.service.shakes = 1
-    bad = c.run("run", "grow please").expect(has=["GOT part 0 line 2\npart 0 line 699"], err=["Shake, 5", "went out of the conversation"], hasnt=["Handover"])
+    bad = c.run("run", "grow please").expect(has=["GOT part 0 line 2\npart 0 line 699"], err=["went out of the conversation"], hasnt=["Handover"])
+    # Set is 50 %, and one output more makes about 10 %.
+    at = [int(x) for x in re.findall(r"Shake, ([0-9]+) %", c.err)]
+    if len(at) != 1 or not 50 <= at[0] <= 65: bad.append("shaken at %s" % at)
     r = last_result(c.service.seen[-1][1], c.service.seen[-1][0])
     if not all("Shaken out to make room. It began: part %d line 1 " % i in r[i] for i in (0, 1)) or "part 4 line 350" not in r[4]: bad.append("what went out: " + str([x[:60] for x in r]))
     if c.service.shakes != 0: bad.append("shaken %d times" % (1 - c.service.shakes))
@@ -474,10 +488,10 @@ def t_think(w):
     bad += c.run("think").expect(); json.dump(dict(s, model="stand/mute"), open(c.home + "/.config/bloodbank/settings.json", "w"))
     bad += c.run("think").expect(has=["xhigh", "does not say which of them"])
     return c, bad
-def decides(c, tool="no_tool", sure=0.9, needs=0.1, simple=0.1, fits=0.9, work="usual", think=("medium", 0.9), plan=0.1, begin=0.9, models=("jev-1", "eu-jev/eu-jeff-latest"), at="systemone"):
+def decides(c, tool="no_tool", sure=0.9, needs=0.1, simple=0.1, fits=0.9, work="usual", think=("medium", 0.9), plan=0.1, parts=0.1, begin=0.9, models=("jev-1", "eu-jev/eu-jeff-latest"), at="systemone"):
     """Lets the stand-in have decision models that answer like this."""
     s = c.service; s.deciders, s.at = list(models), at
-    s.answer = lambda state, name: {"tool": (tool, sure), "needs_tool": needs, "simple": simple, "fits": fits, "work": (work, 0.9), "think": think, "plan": plan, "begin": begin}[name]
+    s.answer = lambda state, name: {"tool": (tool, sure), "needs_tool": needs, "simple": simple, "fits": fits, "work": (work, 0.9), "think": think, "plan": plan, "parts": parts, "begin": begin}[name]
     return c
 def t_think_kinds(w):
     """Git work gets a low level by itself, and the user can set one for other kinds of work."""
@@ -608,6 +622,186 @@ def t_decide_hint(w):
     if len(c.service.asked) != n: bad.append("asked although it is off")
     return c, bad
 PLAN = "thinks that this task needs a plan"
+def red(name, task=""): return {"name": name, "kind": "red", "task": task or name + " please"}
+def white(name, task=""): return {"name": name, "kind": "white", "task": task or name + " please"}
+def swarm(*cells): return [{"calls": [("cells", j({"cells": list(cells)}))]}, echo]
+def sh(x, text="done", wait=None):
+    """A cell that runs something, maybe only when the others are at work too, and then says something."""
+    def first(b, wire):
+        if wait: wait()
+        return {"calls": [("shell", j({"command": x}))]}
+    return [first, lambda b, wire: {"text": text + ": " + " ".join(last_result(b, wire))}]
+def files(c, *names): return [open(c.project + "/" + n).read() if os.path.isfile(c.project + "/" + n) else None for n in names]
+def left_over(c):
+    """What the cells should have cleared away."""
+    return [os.path.join(d, x) for d, ds, fs in os.walk(c.home + "/.local/state/bloodbank") if "/cells/" in d for x in ds + fs if x in ("layer", "asks", "tmp", "out", "busy")]
+
+
+def t_cells(w):
+    """Two red cells and a white one at the same time. What the red ones change comes together, the rest goes nowhere."""
+    c = Case("cells", w); at_once = threading.Barrier(3); git(c)
+    nine = ["line %d\n" % i for i in range(1, 10)]
+    for n, t in {"both.txt": "".join(nine), "same.txt": "as it was\n", "gone.txt": "x\n", "old/a.txt": "a\n", ".gitignore": "made/\n"}.items(): put(c, n, t)
+    wait = lambda: at_once.wait(20)
+    c.service.scripts.update({
+        "swarm": [swarm(red("Ona"), red("ona"), white("look"))[0], lambda b, wire: {"calls": [("shell", j({"command": "cat " + re.search(r"Their version: (/out/\S+)", last_result(b, wire)[0])[1]}))]}, lambda b, wire: {"text": last_result(b, wire)[0] + "REREAD " + last_result(b, wire)[1]}],
+        "Ona": sh("sed -i 's/line 1$/ONE/' both.txt; echo first > same.txt; rm gone.txt; mkdir -p new/deep made; echo 1 > new/deep/one.txt; echo 1 > made/big; mv old older; cat .env", "one is done", wait),
+        "ona": sh("sed -i 's/line 9/NINE/' both.txt; echo second > same.txt; ln -s both.txt link; printf '#!/bin/sh\\n' > run.sh; chmod +x run.sh; ls", "two is done", wait),
+        "look": sh("echo no > white.txt; mkdir shut; touch shut/x; chmod 0 shut; ls; cat white.txt", "I looked", wait)})
+    bad = c.run("run", "swarm please").expect(has=["## ona (red): done · 1 step", "## ona-2 (red)", "## look (white)", "one is done", "two is done", "I looked", "no\n", "It changed: both.txt", "gone.txt (removed)", "Both changes are in: both.txt", "same.txt, by ona-2: another cell changed the same place. Their version: /out/", "Not brought along, because Git ignores it: made", "REREAD second"], err=["● ona-2  1 step"], hasnt=["topsecret"])
+    if files(c, "both.txt", "same.txt", "gone.txt", "new/deep/one.txt", "older/a.txt", "old/a.txt", "link", "made/big", "white.txt") != ["ONE\n" + "".join(nine[1:8]) + "NINE 9\n".replace(" 9", ""), "first\n", None, "1\n", "a\n", None, files(c, "both.txt")[0], None, None]: bad.append("the project: %r" % files(c, "both.txt", "same.txt", "gone.txt", "new/deep/one.txt", "older/a.txt", "old/a.txt", "link", "made/big", "white.txt"))
+    if not os.path.islink(c.project + "/link") or not os.access(c.project + "/run.sh", os.X_OK): bad.append("the link or the program")
+    if os.path.exists(c.project + "/old"): bad.append("the old folder is still there")
+    if left_over(c): bad.append("left over: %s" % left_over(c))
+    # A cell has no cells of its own, can't change the memory, and a white one can't write.
+    has = {said(b): names(b) for _, b in c.service.seen}
+    for x in ("Ona", "look"):
+        if {"cells", "memory", "connect_search"} & set(has[x]): bad.append("%s has %s" % (x, has[x]))
+    if "write" in has["look"] or "write" not in has["Ona"] or "cells" not in has["swarm"]: bad.append("the tools: %s" % has)
+    if "Others work at the same time: ona-2, look" not in j(c.service.seen): bad.append("they don't know of each other")
+    return c, bad
+def t_cells_alone(w):
+    """One red cell alone works in the project itself."""
+    c = Case("cells-alone", w); c.service.scripts.update({"swarm": swarm(red("one")), "one": sh("echo 1 > one.txt; git init -q . 2>&1; pwd")})
+    bad = c.run("run", "swarm please").expect(has=["## one (red): done", "/project", "The changes are in the project. Look at the whole"])
+    if files(c, "one.txt") != ["1\n"]: bad.append("the file")
+    return c, bad
+def t_cells_fail(w):
+    """One breaks, one is not understood. What the others did stays."""
+    c = Case("cells-fail", w); c.service.scripts.update({"swarm": swarm(red("one"), red("two"), red("three")), "one": sh("echo 1 > one.txt"), "two": [{"text": "", "end": "refusal"}], "three": [{"calls": [("shell", j({"command": "echo 3 > three.txt"}))]}, {"text": "", "end": "refusal"}]})
+    bad = c.run("run", "swarm please").expect(has=["## one (red): done", "## two (red): failed", "declined", "## three (red): failed", "It changed: three.txt"])
+    if files(c, "one.txt", "three.txt") != ["1\n", "3\n"]: bad.append("the files")
+    for cells, why in (([], "1 to 24"), ([red("a")] * 25, "1 to 24"), ([{"name": "a", "kind": "blue", "task": "x"}], "red or white"), ([{"name": "a", "kind": "red", "task": " "}], "needs a task"), ([{"name": "a", "kind": "red", "task": "x", "more": 1}], "do not fit cells")):
+        c.service.scripts["swarm"] = swarm(*cells); bad += c.run("run", "swarm please").expect(has=[why])
+    return c, bad
+def t_cells_turns(w):
+    """No more at the same time than the user wants."""
+    c = Case("cells-turns", w, {"cells_at_once": 2, "cells_model": "stand/mute", "cells_think": "low"}); now, most, lock = [0], [0], threading.Lock()
+    def busy(b, wire):
+        with lock: now[0] += 1; most[0] = max(most[0], now[0])
+        time.sleep(0.5)
+        with lock: now[0] -= 1
+        return {"text": "fine"}
+    names_ = ["c%d" % i for i in range(5)]
+    c.service.scripts.update({"swarm": swarm(*[white(n) for n in names_]), **{n: [busy] for n in names_}})
+    bad = c.run("run", "swarm please").expect(has=["## c4 (white): done"])
+    if most[0] != 2: bad.append("%d at the same time" % most[0])
+    if {b["model"] for _, b in c.service.seen} != {"big", "mute"} or {c.service.level(b) for _, b in c.service.seen if b["model"] == "mute"} != {"low"}: bad.append("the model or the level")
+    return c, bad
+def t_cells_user(w):
+    """What the user changes while cells work is not overwritten."""
+    c = Case("cells-user", w); put(c, "mine.txt", "old\n"); put(c, "dir/a", "a\n"); put(c, "dir/b", "b\n"); put(c, "twins.txt", "0\n"); put(c, "box/a", "a\n"); put(c, "else/t", "t\n"); put(c, "way/f", "f\n"); put(c, "t", "old\n")
+    def user(b, wire): put(c, "mine.txt", "by the user\n"); put(c, "dir/b", "by the user\n"); put(c, "box/a", "by the user\n"); os.rename(c.project + "/else/t", c.project + "/t"); return {"calls": [("shell", j({"command": "echo cell > mine.txt; rm -r dir; echo 1 > twins.txt; echo x > new; rm -r box; echo box > box; echo cell > t; echo cell > way/f"}))]}
+    c.service.scripts.update({"swarm": swarm(red("one"), red("two")), "one": [user, lambda b, wire: (os.rename(c.project + "/way", c.project + "/off"), os.symlink("off", c.project + "/way"), {"text": "ok"})[2]], "two": sh("echo 1 > twins.txt; echo changed > dir/a")})
+    bad = c.run("run", "swarm please").expect(has=["mine.txt, by one: somebody else changed it in the meantime. Their version: /out/", "somebody else changed it in the meantime, so it was not removed", "box, by one: somebody else", "t, by one: somebody else", "way/f, by one: its folder is a link now"])
+    if files(c, "mine.txt", "dir/b", "twins.txt", "new", "dir/a") != ["by the user\n", "by the user\n", "1\n", "x\n", "changed\n"]: bad.append("the files: %r" % files(c, "mine.txt", "dir/b", "twins.txt", "new", "dir/a"))
+    if files(c, "box/a", "t", "off/f") != ["by the user\n", "t\n", "f\n"]: bad.append("then: %r" % files(c, "box/a", "t", "off/f"))
+    return c, bad
+def t_cells_ask(w):
+    """`cells ask` asks first, `off` takes the tool away. Here nobody can answer."""
+    c = Case("cells-ask", w, {"cells": "ask"}); c.service.scripts.update({"swarm": swarm(white("one"), white("two")), "one": sh("echo 1"), "two": sh("echo 2", "online")})
+    bad = c.run("run", "swarm please").expect(has=["the user did not allow this. Do it yourself"])
+    bad += c.run("run", "--yes", "swarm please").expect(has=["## two (white): done"])
+    bad += c.run("set", "cells", "off").expect(); bad += c.run("run", "swarm please").expect(has=["there is no tool cells"])
+    if "cells" in names(c.service.seen[-1][1]): bad.append("the tool is there")
+    # A question of a cell comes up to the one who can answer it.
+    c.set(cells="auto"); c.service.scripts["one"] = [{"calls": [("shell", j({"command": "echo out", "net": True}))]}, lambda b, wire: {"text": "HEARD " + last_result(b, wire)[-1]}]
+    bad += c.run("run", "swarm please").expect(has=["HEARD the user did not allow this"])
+    bad += c.run("run", "--net", "swarm please").expect(has=["HEARD out"])
+    return c, bad
+def t_cells_shared(w):
+    """Files of somebody else can't go into a layer. Then red cells work one after the other in the project itself, and white ones can't change it."""
+    c = Case("cells-shared", w); put(c, "theirs.txt", "x\n")
+    other = [g for g in os.getgroups() if g != os.getgid()]
+    if os.geteuid() != 0 and not other: return MISSING
+    os.chown(c.project + "/theirs.txt", -1, 12345 if os.geteuid() == 0 else other[0])
+    now, most, lock = [0], [0], threading.Lock()
+    def busy(n, then):
+        def go(b, wire):
+            with lock: now[0] += 1; most[0] = max(most[0], now[0])
+            time.sleep(0.4)
+            with lock: now[0] -= 1
+            return {"calls": [("shell", j({"command": then}))]}
+        return [go, lambda b, wire: {"text": n + " saw " + last_result(b, wire)[-1]}]
+    c.service.scripts.update({"swarm": swarm(red("one"), red("two"), white("look")), "one": busy("one", "echo 1 >> log.txt; cat log.txt"), "two": busy("two", "echo 2 >> log.txt; cat log.txt"), "look": sh("echo x > white.txt; echo x > theirs.txt; ls", "I looked")})
+    bad = c.run("run", "swarm please").expect(has=["two saw 1\n2", "## look (white): done", "Read-only file system", "The changes are in the project. Look"], hasnt=["white.txt\n"], err=["work one after the other, because theirs.txt belongs to somebody else"])
+    if files(c, "log.txt", "white.txt", "theirs.txt") != ["1\n2\n", None, "x\n"]: bad.append("the files: %r" % files(c, "log.txt", "white.txt", "theirs.txt"))
+    if most[0] != 1: bad.append("two red ones at the same time in one project")
+    return c, bad
+def t_cells_stop(w):
+    """Ctrl-C ends all of them, and nothing of it comes into the project."""
+    c = Case("cells-stop", w); begun = threading.Barrier(3)
+    c.service.scripts.update({"swarm": swarm(red("one"), red("two")), **{n: [lambda b, wire, n=n: (begun.wait(20), {"calls": [("shell", j({"command": "echo %s > %s.txt; sleep 61" % (n, n)}))]})[1], echo] for n in ("one", "two")}})
+    p = subprocess.Popen([bank, "run", "swarm please"], cwd=c.project, env=c.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    begun.wait(20); time.sleep(1); p.send_signal(signal.SIGINT)
+    c.out, c.err = p.communicate(timeout=20); c.code = p.returncode
+    bad = c.expect(code=130)
+    time.sleep(0.5)
+    if files(c, "one.txt", "two.txt") != [None, None]: bad.append("their files are in the project")
+    if left_over(c): bad.append("left over: %s" % left_over(c))
+    still = [x for x in subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.splitlines() if c.name + "-" + w in x]
+    if still: bad.append("still there: %s" % still)
+    return c, bad
+
+
+def t_cells_late(w):
+    """Who takes too long is stopped, and what it has done so far is kept. Takes more than a minute, so only on GitHub, or with BB_LONG."""
+    if w != "chat" or not (os.environ.get("CI") or os.environ.get("BB_LONG")): return None
+    c = Case("cells-late", w, {"cells_minutes": 1}); c.service.scripts.update({"swarm": swarm(red("one"), red("two")), "one": sh("echo 1 > one.txt; sleep 90; echo never > one.txt"), "two": sh("echo 2 > two.txt")})
+    bad = c.run("run", "swarm please", timeout=90).expect(has=["## one (red): ran out of time", "It did not finish: it took longer than 1 minute.", "## two (red): done"], err=["✗ one  ran out of time"])
+    if files(c, "one.txt", "two.txt") != ["1\n", "2\n"] or left_over(c): bad.append("the files: %r, left over: %s" % (files(c, "one.txt", "two.txt"), left_over(c)))
+    return c, bad
+def t_cells_hint(w):
+    """The decision model says that a task has parts for several."""
+    c = Case("cells-hint", w); decides(c, parts=0.9); bad = c.run("decide", "build it").expect(has=["for several cells  90 %"])
+    bad += c.run("run", "hello please").expect(err=["Hint for the model: several blood cells could work on this"])
+    if "has parts that don't need each other" not in j(c.service.seen[-1][1]): bad.append("the model got no hint")
+    c.set(cells="off"); bad += c.run("run", "hello please").expect(hasnt=["several blood cells"])
+    if "parts" in c.service.asked[-1]["questions"]: bad.append("asked although it is off")
+    c.set(cells="auto"); c.service.scripts["commit"] = [{"text": "committed"}]; bad += c.run("run", "commit this").expect(hasnt=["several blood cells"])
+    return c, bad
+def tree(d):
+    """All there is in a folder: what kind, what it may, what it says. Git's own folder aside."""
+    out = {}
+    for at, ds, fs in os.walk(d):
+        if ".git" in ds: ds.remove(".git")
+        for n in ds + fs:
+            f = os.path.join(at, n); out[os.path.relpath(f, d)] = ("link", os.readlink(f)) if os.path.islink(f) else ("folder",) if os.path.isdir(f) else ("file", os.stat(f).st_mode & 0o777, open(f).read())
+    return out
+def steps(r, n):
+    """Random changes to a small project, as a script."""
+    names_ = ["a", "b", "c d", "é", "x/a", "x/b", "x/y/a", "x/y/z/a", "k", "k/a"]
+    def one():
+        a, b = r.choice(names_), r.choice(names_)
+        return r.choice(["echo %d >> '%s'" % (r.randrange(99), a), "echo %d > '%s'" % (r.randrange(99), a), "rm -rf '%s'" % a, "mkdir -p '%s'" % a, "mv -T '%s' '%s'" % (a, b), "ln -sfn '%s' '%s'" % (b, a), "chmod +x '%s'" % a, "cp -r '%s' '%s'" % (a, b), "rm -rf x; mkdir x; echo new > x/a", "touch '%s'" % a])
+    return "\n".join("(%s) 2>/dev/null" % one() for _ in range(n)) + "\ntrue"
+def t_cells_random(w, seeds=range(4)):
+    """Whatever a cell does in its layer, the project is afterwards as if it had done it there."""
+    c = Case("cells-random", w); bad = []
+    for seed in seeds:
+        r = random.Random("%s %s" % (seed, w)); P = c.project = "%s/p%s" % (c.dir, seed); os.makedirs(P); git(c)
+        subprocess.run(["bash", "-c", "mkdir -p x/y/z; for f in a b 'c d' x/a x/b x/y/a x/y/z/a; do echo $f > \"$f\"; done; " + steps(r, 6)], cwd=P, check=True)
+        twin = P + "-twin"; shutil.copytree(P, twin, symlinks=True); do = steps(r, 12); subprocess.run(["bash", "-c", do], cwd=twin, check=True); before = tree(P)
+        c.service.scripts.update({"swarm": swarm(red("one"), white("two")), "one": sh(do), "two": [{"text": "fine"}]})
+        bad += c.run("run", "swarm please").expect(has=["## one (red): done"])
+        if tree(P) != tree(twin): bad.append("seed %s\n%s\n--- before %s\n--- is %s\n--- not %s" % (seed, do, before, tree(P), tree(twin)))
+    return c, bad
+def t_cells_killed(w):
+    """If BloodBank is killed, its cells end by themselves, and the next swarm clears away what they left."""
+    c = Case("cells-killed", w); begun = threading.Barrier(3)
+    c.service.scripts.update({"swarm": swarm(red("one"), red("two")), **{n: [lambda b, wire, n=n: (begun.wait(20), {"calls": [("shell", j({"command": "echo %s > %s.txt; sleep 63" % (n, n)}))]})[1], echo] for n in ("one", "two")}})
+    p = subprocess.Popen([bank, "run", "swarm please"], cwd=c.project, env=c.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    begun.wait(20); time.sleep(1); p.kill(); p.wait(5); bad = []
+    def left(): return [x for x in subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.splitlines() if c.name + "-" + w in x]
+    end = time.time() + 10
+    while left() and time.time() < end: time.sleep(0.2)
+    if left(): bad.append("still there: %s" % left())
+    if not left_over(c): bad.append("nothing was left, so this shows nothing")
+    c.service.scripts["swarm"] = swarm(white("look"), white("again")); c.service.scripts.update({"look": [{"text": "fine"}], "again": [{"text": "fine"}]})
+    bad += c.run("run", "swarm please").expect(has=["## look (white): done"])
+    if left_over(c): bad.append("left over: %s" % left_over(c))
+    if files(c, "one.txt", "two.txt") != [None, None]: bad.append("their files are in the project")
+    return c, bad
 def t_plan(w):
     """The decision model says whether a task gets a plan first. In a single task nobody can say yes to it, so it goes on."""
     c = Case("plan", w); c.service.scripts["commit"] = [{"text": "committed"}]; bad = []

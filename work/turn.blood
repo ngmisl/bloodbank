@@ -138,7 +138,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
             else if stopped { bloodbank.hands.Answer { text: "[stopped by the user, did not run]", bad: true } }
             else {
                 show.starts(in_short(c.name, c.args), c.name, c.args)
-                let a = k.call(c.name, c.args)
+                let a = k.call(c.name, c.args, mut show)
                 if k.web { t.has_read()? }
                 show.ends(in_numbers(a), a.text, a.bad)
                 if !a.note.is_empty() { show.note(a.note) }
@@ -147,6 +147,9 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
             }
             t.before += a.before
             t.after += a.after
+            t.input += a.input
+            t.cached += a.cached
+            t.output += a.output
             let said = a.text.clone()
             let key = "${c.name} ${c.args} ${a.text}"
             if key == last { same += 1 } else { last = key; same = 1 }
