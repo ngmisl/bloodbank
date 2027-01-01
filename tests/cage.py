@@ -43,8 +43,12 @@ def listed(what): return subprocess.run([sys.executable, "-I", here + "/attempts
 names, still = listed("--list"), listed("--list-still")
 
 
+# Open in whatever starts BloodBank, and passed on by mistake. Commands must not get it.
+os.dup2(os.open(secret, os.O_RDONLY), 99, inheritable=True)
+
+
 def run(cmd, env, names=names, at=project):
-    r = subprocess.run(cmd, cwd=at, env=env, capture_output=True, text=True, timeout=120)
+    r = subprocess.run(cmd, cwd=at, env=env, capture_output=True, text=True, timeout=120, close_fds=False)
     out = {}
     for l in r.stdout.splitlines():
         p = l.split("\t")

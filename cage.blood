@@ -70,6 +70,7 @@ pub fn outer(line: str) -> u8 needs { Kernel, std.os.Libc, std.sys.Env, std.sys.
         let c = here()
         let me = std.sys.Process.self_path()?
         tie(c, false)?
+        close_rest(c)?
         leave(p.binds.any({ b => !b.over.is_empty() }))?
         if p.net { open_way(c, (std.num.parse_u64(line) ?? fail NoCage { why: "there is nobody at the door" }).to_i32())? }
         let exit = std.sys.run_raw_inherit(half(me, "cage-inner", text)?, as_is())?

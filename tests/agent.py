@@ -254,7 +254,7 @@ def t_past(w):
 def t_alone(w):
     """The same for a server that runs, but not in the sandbox."""
     c = Case("alone", w, scripts={"alone": [{"calls": [("shell", j({"command": "curl -sS URL/page"}))]}, echo]})
-    return c, c.run("run", "alone please").expect(has=["Could not connect to server", "at 127.0.0.1 is only what the same command started"], hasnt=["Prices"])
+    return c, c.run("run", "alone please").expect(has=["Failed to connect to 127.0.0.1", "at 127.0.0.1 is only what the same command started"], hasnt=["Prices"])
 def t_doctor(w):
     """Tools in the home folder are no leak, such as ~/go/bin in PATH, and another file there would be one."""
     if w != "chat": return None

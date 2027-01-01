@@ -169,6 +169,17 @@ pub fn pair(c: Calls) -> (i32, i32) needs { Kernel } fails { NoCage } {
     } catch { std.os.Errno { code } => fail no("a line to the sandbox", std.os.Errno { code }) }
 }
 
+/// The programs that are started next get only input, output and errors. Whoever started this one may have had other files
+/// open, such as one with secrets, and an open file passes every wall.
+pub fn close_rest(c: Calls) needs { Kernel, std.sys.Fs } fails { NoCage } {
+    let open = try { std.sys.Fs.list("/proc/self/fd")? } catch { std.sys.IoError { kind, path } => fail NoCage { why: "$path: $kind" } }
+    for e in open {
+        let fd = std.num.parse_u64(e.name) ?? 0
+        // 9: the one that the list itself was read with, which is closed already.
+        if fd > 2 { try { closes(c, fd.to_i32())? } catch { std.os.Errno { code } => if code != 9 { fail no("closing open files", std.os.Errno { code }) } } }
+    }
+}
+
 /// The programs that are started next don't get this one.
 pub fn closes(c: Calls, fd: i32) needs { Kernel } fails { std.os.Errno } { let _ = Kernel.numbers(c.fcntl, fd.to_u64(), 2, 1, 0, 0)? }
 

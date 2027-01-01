@@ -11,6 +11,8 @@ The newest version is at the top. `bloodbank update` gets it, and `bloodbank upd
   has to start it in the same command. The README says more, under "With internet".
 - Commands could also reach a program that waits at a Unix socket in the project folder, even without internet. They can't any more, if
   the kernel knows that rule (Landlock 9). Folders that you open in the settings, under `sandbox`, are open for this too.
+- A file that was open in the program that started BloodBank stayed open for commands, and they could read it. Now they get only
+  input, output and errors.
 - If this computer needs a proxy itself, commands don't see its address and password any more. Only proxies that start with `http://` work.
 - `bloodbank doctor` said that the sandbox doesn't work if `PATH` names a folder like `~/go/bin`. That was wrong. It looks more closely now:
   whether commands see anything else of the home folder, and whether they reach a program on this computer, without and with internet.
