@@ -460,8 +460,13 @@ Short output stays as it is. When something was left out, the agent is told, and
   nothing wrong.
 - **Token counts:** 12,663 texts with 4.2 million tokens, all counted the same as by OpenAI's own tiktoken.
 - **Pasting pictures:** with a real clipboard on X11. For Wayland and Windows only with stand-ins for their programs.
-- **Not tested:** a real decision model: what the services take and give was taken from their descriptions. A real plan or key, and so no real model has worked in it yet, nor written an `AGENTS.md` with `init`, the notes for a handover or one for the memory, and none has started a blood cell. So how well a model chooses what to keep, or when to split work, is not known. The search services, whose formats
-  were taken from published code. Whether it does better work than other agents.
+- **With a real model:** a first short test on 2027-01-01, with one open model over a service, on one Ubuntu computer, each
+  task once, in a small made-up project. It found and fixed a bug in 23 seconds. For three independent modules it started three
+  blood cells by itself, and their tests passed after 2 minutes. It kept a note about the project and used it in the next
+  run. A real decision model, asked about two messages, told the simple one from the large one. This shows that the parts
+  work together, not how good they are at larger work.
+- **Not tested:** with a real model: a Claude or ChatGPT plan, `init`, long conversations with their handover, and the full
+  screen. The search services, whose formats were taken from published code. Whether it does better work than other agents.
 
 Run them, after `sh build.sh`:
 
