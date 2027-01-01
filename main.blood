@@ -1,11 +1,12 @@
 namespace bloodbank
 
-pub fn main() -> u8 needs { std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
+pub fn main() -> u8 needs { std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Threads, std.sys.Tty } {
     provide { bloodbank.cage.Kernel, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks = std.tasks.PoolTasks } {
         let args = std.os.args()
         let what: str = if args.len() > 0 { args[0].clone() } else { "" }
         match what {
-            "cage-outer" => bloodbank.cage.outer()
+            "cage-door" => bloodbank.cage.door()
+            "cage-outer" => bloodbank.cage.outer(if args.len() > 1 { args[1].clone() } else { "" })
             "cage-inner" => bloodbank.cage.inner()
             "behind" => behind_command(args[1..args.len()])
             "cage" => cage_command(args[1..args.len()])
@@ -167,13 +168,15 @@ pub fn site(project: str, bank: str, net: bool) -> bloodbank.cage.Site needs { s
     }
     let own = store(project)
     for d in ["tmp", "home"] { std.sys.Fs.make_dir_all("$own/$d")? }
-    let way_out: Vec<str> = []
-    for name in ["http_proxy", "https_proxy", "no_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "PIP_CERT", "CARGO_HTTP_CAINFO"] {
-        if std.sys.Env.var(name) is .Some(v) { if !v.is_empty() { way_out.push("$name=$v") } }
+    let papers: Vec<str> = []
+    for name in ["SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "PIP_CERT", "CARGO_HTTP_CAINFO"] {
+        if std.sys.Env.var(name) is .Some(v) { if !v.is_empty() { papers.push("$name=$v") } }
     }
+    let beyond = ""
+    for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"] { if beyond.is_empty() { beyond = (std.sys.Env.var(name) ?? "").clone() } }
     bloodbank.cage.Site {
         project: project.clone(), home: home(), bank: bank.clone(), tmp: "$own/tmp", nest: "$own/home"
-        path: "${std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"}:${more_dir()}", wishes: wishes()?, net, way_out: move way_out
+        path: "${std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"}:${more_dir()}", wishes: wishes()?, net, papers, beyond
     }
 }
 

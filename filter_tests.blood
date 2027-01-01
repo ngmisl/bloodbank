@@ -3,25 +3,23 @@ namespace bloodbank.cage
 test "every forbidden call is refused, the usual ones pass, on both processors" {
     for x86 in [true, false] {
         let c = calls_for(x86)
-        for s in [true, false] {
-            let p = filter(c, s)
-            assert p.len() < 4096
-            for n in c.never { assert answer(p, c.arch, n, []) == refuse(1) }
-            // read, write, openat, execve, exit_group, wait4, mmap
-            let usual: Vec<u32> = if x86 { [0, 1, 257, 59, 231, 61, 9] } else { [63, 64, 56, 221, 94, 260, 222] }
-            for n in usual { assert answer(p, c.arch, n, []) == ALLOW }
-            assert answer(p, c.arch, c.clone3, []) == refuse(38)
-            assert answer(p, 0x40000003, 1, []) == KILL
-        }
+        let p = filter(c)
+        assert p.len() < 4096
+        for n in c.never { assert answer(p, c.arch, n, []) == refuse(1) }
+        // read, write, openat, execve, exit_group, wait4, mmap
+        let usual: Vec<u32> = if x86 { [0, 1, 257, 59, 231, 61, 9] } else { [63, 64, 56, 221, 94, 260, 222] }
+        for n in usual { assert answer(p, c.arch, n, []) == ALLOW }
+        assert answer(p, c.arch, c.clone3, []) == refuse(38)
+        assert answer(p, 0x40000003, 1, []) == KILL
     }
     let c = calls_for(true)
-    assert answer(filter(c, false), c.arch, 0x40000000 + 101, []) == refuse(38)
+    assert answer(filter(c), c.arch, 0x40000000 + 101, []) == refuse(38)
 }
 
 test "a new process is fine, a new namespace is not" {
     for x86 in [true, false] {
         let c = calls_for(x86)
-        let p = filter(c, false)
+        let p = filter(c)
         assert answer(p, c.arch, c.clone, [0x01200011]) == ALLOW   // fork
         assert answer(p, c.arch, c.clone, [0x003d0f00]) == ALLOW   // a thread
         for flag in [0x00020000u32, 0x02000000u32, 0x04000000u32, 0x08000000u32, 0x10000000u32, 0x20000000u32, 0x40000000u32, 0x80u32] {
@@ -34,22 +32,20 @@ test "sockets: only the kinds that are named" {
     for x86 in [true, false] {
         let c = calls_for(x86)
         let n = c.socket.to_u32()
-        for local in [true, false] {
-            let p = filter(c, local)
-            for kind in 0u32..46 {
-                let ok = kind == 2 || kind == 10 || kind == 16 || (kind == 1 && local)
-                assert answer(p, c.arch, n, [kind, 1, 0]) == (if ok { ALLOW } else { refuse(97) })
-            }
-            // netlink for anything but addresses
-            for proto in 1u32..23 { assert answer(p, c.arch, n, [16, 3, proto]) == refuse(97) }
+        let p = filter(c)
+        for kind in 0u32..46 {
+            let ok = kind == 1 || kind == 2 || kind == 10 || kind == 16
+            assert answer(p, c.arch, n, [kind, 1, 0]) == (if ok { ALLOW } else { refuse(97) })
         }
+        // netlink for anything but addresses
+        for proto in 1u32..23 { assert answer(p, c.arch, n, [16, 3, proto]) == refuse(97) }
     }
 }
 
 test "typing into the terminal is refused, other terminal calls pass" {
     for x86 in [true, false] {
         let c = calls_for(x86)
-        let p = filter(c, true)
+        let p = filter(c)
         let n = c.ioctl.to_u32()
         assert answer(p, c.arch, n, [0, 0x5412, 0]) == refuse(1)
         assert answer(p, c.arch, n, [0, 0x541C, 0]) == refuse(1)

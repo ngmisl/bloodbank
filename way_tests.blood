@@ -1,0 +1,122 @@
+namespace bloodbank.cage
+
+priv fn why(ip: str, near: [Near]) -> str { match (try std.sys.IpAddr.parse(ip)) { .Ok(x) => closed(x, near) ?? "", .Err(_) => "no address: $ip" } }
+
+test "public addresses are open" {
+    for ip in ["1.1.1.1", "8.8.8.8", "9.255.255.255", "11.0.0.0", "100.63.255.255", "100.128.0.0", "126.255.255.255", "128.0.0.0", "169.253.255.255", "169.255.0.0", "172.15.255.255", "172.32.0.0", "192.0.1.0", "192.167.255.255", "192.169.0.0", "198.17.255.255", "198.20.0.0", "203.0.112.255", "203.0.114.0", "223.255.255.255", "168.63.129.15", "168.63.129.17",
+               "2000::", "2606:4700::1111", "2a00:1450:4001::200e", "2001:200::", "2001:4860:4860::8888", "2003::1", "3ffe:ffff::1", "64:ff9b::1.1.1.1", "::ffff:8.8.8.8"] { assert why(ip, []) == "" }
+}
+
+test "everything else is closed, from the first address of a range to the last" {
+    for ip in ["0.0.0.0", "0.255.255.255", "10.0.0.0", "10.255.255.255", "100.64.0.0", "100.127.255.255", "127.0.0.1", "127.255.255.255", "169.254.0.0", "169.254.169.254", "169.254.255.255", "172.16.0.0", "172.31.255.255", "192.0.0.0", "192.0.0.192", "192.0.2.255", "192.88.99.1", "192.168.0.0", "192.168.255.255", "198.18.0.0", "198.19.255.255", "198.51.100.7", "203.0.113.255", "224.0.0.0", "239.255.255.255", "240.0.0.0", "255.255.255.255", "168.63.129.16"] {
+        assert why(ip, []) != ""
+        // The same address inside one of the newer kind.
+        assert why("::ffff:$ip", []) != "" && why("64:ff9b::$ip", []) != "" && why("::$ip", []) != ""
+    }
+    for ip in ["::", "::1", "::2", "64:ff9b:1::1", "100::1", "1fff:ffff::", "2001::1", "2001:1ff:ffff::", "2001:db8::1", "2002:7f00:1::", "2002:808:808::", "3fff::1", "3fff:fff::", "4000::", "5f00::1", "fc00::", "fd00:ec2::254", "fdff::1", "fe80::1", "febf::1", "fec0::1", "ff02::1", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"] { assert why(ip, []) != "" }
+}
+
+/// What the kernel answers about one address.
+priv fn said(family: u8, bits: u8, attrs: [(u16, str)]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for (kind, ip) in attrs {
+        let at = match (try std.sys.IpAddr.parse(ip)) { .Ok(.V4(x)) => wide(.V4(x))[12..16].to_vec(), .Ok(.V6(x)) => wide(.V6(x))[0..16].to_vec(), .Err(_) => Vec.filled(3, 1u8) }
+        b.push_u16_le((at.len() + 4).to_u16()); b.push_u16_le(kind); b.push_bytes(at)
+        while b.len() % 4 != 0 { b.push_byte(0) }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le((24 + b.len()).to_u32()); out.push_u16_le(20); out.push_u16_le(2); out.push_u64_le(0)
+    out.push_byte(family); out.push_byte(bits); out.push_u16_le(0); out.push_u32_le(3)
+    out.push_bytes(b.view_of())
+    out.view_of().to_vec()
+}
+
+test "the networks of this computer" {
+    let near: Vec<Near> = []
+    // At home: IPv4 with a name for the card (3), a public IPv6 one, the other end of a line, and a public one of a rented computer.
+    let b = said(2, 24, [(1, "192.168.0.14"), (2, "192.168.0.14"), (3, "not an address")])
+    b.append_copy(said(10, 64, [(1, "2600:77:1:3::2")]))
+    b.append_copy(said(2, 32, [(1, "5.5.5.1"), (2, "5.5.5.2")]))
+    b.append_copy(said(2, 20, [(1, "51.15.16.9"), (2, "51.15.16.9")]))
+    assert !read_near(b, mut near)?
+    let end: Vec<u8> = [20, 0, 0, 0, 3, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert read_near(end, mut near)?
+    for ip in ["192.168.0.1", "2600:77:1:3::1", "2600:77:1:ffff::1", "5.5.5.1", "5.5.5.2", "51.15.16.9", "51.15.31.255", "::ffff:51.15.16.1", "64:ff9b::51.15.16.1"] { assert why(ip, near) != "" }
+    for ip in ["5.5.5.3", "51.15.32.0", "51.15.15.255", "2600:77:2::1", "2600:77::1", "1.1.1.1"] { assert why(ip, near) == "" }
+}
+
+test "an answer that is cut, damaged or changed in between is none" {
+    let whole = said(2, 24, [(1, "192.168.0.14"), (2, "192.168.0.14")])
+    for n in 1..whole.len() {
+        let near: Vec<Near> = []
+        let got = try read_near(whole[0..n], mut near)
+        assert got is .Err(_) || n < 16 && near.len() == 0
+    }
+    let changed = whole.clone()
+    changed[6] = 0x12
+    let near: Vec<Near> = []
+    assert (try read_near(changed, mut near)) is .Err(_)
+    // Whatever comes, it gives an answer and does not crash.
+    let r = std.rand.seeded(7)
+    for _ in 0u64..3000 {
+        let b = whole.clone()
+        for _ in 0u64..3 { b[r.below(b.len())] = r.next().to_u8() }
+        let _ = try read_near(b, mut near)
+    }
+}
+
+priv fn ask(text: str) -> Option<Asked> { match asked(std.bytes.of_str(text)) { .Ok(a) => .Some(a), .Err(_) => .None } }
+
+test "a line to another computer" {
+    assert ask("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n") == .Some(Asked { host: "example.com", port: 443, line: true })
+    assert ask("CONNECT [::1]:80 HTTP/1.1\r\n\r\n") == .Some(Asked { host: "::1", port: 80, line: true })
+    for x in ["example.com", "example.com:", ":443", "example.com:0", "example.com:65536", "example.com:44x", "[::1", "[::1]443", "[1.2.3.4]:80", "a b:80", "grüße.example:443", "a\u{1b}[2J:443", "a/b:443", "a%00:80"] { assert ask("CONNECT $x HTTP/1.1\r\n\r\n") is .None }
+}
+
+test "a request without encryption goes on as if there were no proxy" {
+    let .Some(a) = ask("GET http://me:pw@example.com:8080/a?b=ü HTTP/1.1\r\nHost: example.com:8080\r\nProxy-Connection: keep-alive\r\nproxy-authorization: Basic x\r\nConnection: keep-alive, x\r\nAccept: */*\r\n\r\n") else { assert false; return }
+    assert a.host == "example.com" && a.port == 8080 && !a.line
+    assert a.first.to_str()? == "GET /a?b=ü HTTP/1.1\r\nHost: example.com:8080\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+    let .Some(b) = ask("POST HTTP://Example.com?x HTTP/1.0\r\n\r\n") else { assert false; return }
+    assert b.port == 80 && b.first.to_str()? == "POST /?x HTTP/1.0\r\nHost: Example.com\r\nConnection: close\r\n\r\n"
+    for x in ["GET / HTTP/1.1\r\n\r\n", "GET https://a/ HTTP/1.1\r\n\r\n", "GET http:/// HTTP/1.1\r\n\r\n", "GET http://a/\r\n\r\n", "\r\n\r\n", "", "GET  http://a/ HTTP/1.1\r\n\r\n", "GET http://a/ HTTP/2\r\n\r\n"] { assert ask(x) is .None }
+}
+
+test "no request makes it crash" {
+    let r = std.rand.seeded(11)
+    let some = std.bytes.of_str("CONNECT GET http://[::1]:80 @/?#%ü🩸\r\n\r\nHTTP/1.1 Host: proxy- connection:")
+    for _ in 0u64..5000 {
+        let b: Vec<u8> = []
+        for _ in 0u64..r.below(60) { b.push(if r.below(4) == 0 { r.next().to_u8() } else { some[r.below(some.len())] }) }
+        // Whatever it takes for a place has only signs that can be shown.
+        if asked(b) is .Ok(a) { assert a.port > 0 && !a.host.is_empty() }
+        if asked(b) is .Ok(a) { for c in std.bytes.of_str(a.host) { assert c > 32 && c < 127 } }
+        let _ = head_end(b)
+        let _ = beyond(std.text.from_utf8_lossy(b))
+        let _ = hint(std.text.from_utf8_lossy(b), true)
+    }
+}
+
+test "where a head ends" {
+    assert head_end(std.bytes.of_str("a\r\n\r\nb")) == .Some(5) && head_end(std.bytes.of_str("\r\n\r\n")) == .Some(4) && head_end(std.bytes.of_str("a\r\n\r")) is .None && head_end([]) is .None
+}
+
+test "the proxy of this computer itself" {
+    assert beyond("") == .Ok(.None)
+    assert beyond("http://proxy.example:3128/") == .Ok(.Some(Beyond { host: "proxy.example", port: 3128 }))
+    assert beyond("proxy.example:3128") == .Ok(.Some(Beyond { host: "proxy.example", port: 3128 }))
+    assert beyond("http://me:p%40s%3As@[::1]:8") == .Ok(.Some(Beyond { host: "::1", port: 8, login: "bWU6cEBzOnM=" }))
+    let .Err(why) = beyond("socks5h://me:secret@127.0.0.1:9050") else { assert false; return }
+    assert why.contains("socks5h") && !why.contains("secret")
+    assert ask_beyond(std.sys.SocketAddr.parse("[2606:4700::1111]:443")?, Beyond { host: "x", port: 1, login: "eA==" }) == "CONNECT [2606:4700::1111]:443 HTTP/1.1\r\nHost: [2606:4700::1111]:443\r\nProxy-Authorization: Basic eA==\r\n\r\n"
+}
+
+test "a program that does not know why it has no network" {
+    for x in ["curl: (6) Could not resolve host: example.com", "ssh: Could not resolve hostname github.com: Temporary failure in name resolution", "OSError: [Errno 101] Network is unreachable", "dial tcp: connect: network is unreachable"] {
+        assert hint(x, true).contains("HTTPS_PROXY") && hint("${"ü".repeat(20000)}$x", true).contains("HTTPS_PROXY") && hint(x, false).is_empty()
+    }
+    for net in [true, false] {
+        for x in ["curl: (7) Failed to connect to localhost:3000 after 0 ms: Could not connect to server", "Error: connect ECONNREFUSED 127.0.0.1:5432", "connect to ::1 port 1: Connection refused"] { assert hint(x, net).contains("the same command started") }
+        for x in ["", "all 12 tests passed", "listening on 127.0.0.1:80", "example.com: connection refused"] { assert hint(x, net).is_empty() }
+    }
+}

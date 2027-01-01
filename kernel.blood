@@ -9,6 +9,7 @@ shareable extern service Kernel {
     fn bytes_twice(call: i64, @ptr mut a: [u8], @ptr b: [u8]) -> i64 fails { std.os.Errno } = "syscall"
     fn bytes_third(call: i64, a: u64, b: u64, @ptr c: [u8], d: u64) -> i64 fails { std.os.Errno } = "syscall"
     fn bytes_third_mut(call: i64, a: u64, b: u64, @ptr mut c: [u8]) -> i64 fails { std.os.Errno } = "syscall"
+    fn bytes_fourth_mut(call: i64, a: u64, b: u64, c: u64, @ptr mut d: [u8]) -> i64 fails { std.os.Errno } = "syscall"
     fn two_paths(call: i64, a: std.ffi.CStr, b: std.ffi.CStr) -> i64 fails { std.os.Errno } = "syscall"
     fn path_bytes(call: i64, a: u64, b: std.ffi.CStr, c: u64, @ptr d: [u8], e: u64) -> i64 fails { std.os.Errno } = "syscall"
     fn mount(source: std.ffi.CStr, target: std.ffi.CStr, kind: std.ffi.CStr, flags: u64, data: std.ffi.CStr) -> i32 fails { std.os.Errno } = "mount"
@@ -95,23 +96,23 @@ pub fn guard_self() needs { Kernel } {
 }
 
 /// New namespaces, in which this user has power over mounts and the network, but over nothing outside. `layer`: one of
-/// the places gets a private layer.
-pub fn leave(net: bool, layer: bool) needs { Kernel, std.sys.Fs } fails { NoCage } {
+/// the places gets a private layer. The network is a new one too, always, and only its loopback is there.
+pub fn leave(layer: bool) needs { Kernel, std.sys.Fs } fails { NoCage } {
     let uid = Kernel.getuid()
     let gid = Kernel.getgid()
-    // user, mount, pid, ipc, uts, cgroup, and net unless it stays
-    let flags: i32 = 0x10000000 | 0x00020000 | 0x20000000 | 0x08000000 | 0x04000000 | 0x02000000
-    if !net { flags = flags | 0x40000000 }
+    // user, mount, pid, ipc, uts, cgroup, net
+    let flags: i32 = 0x10000000 | 0x00020000 | 0x20000000 | 0x08000000 | 0x04000000 | 0x02000000 | 0x40000000
     try { let _ = Kernel.unshare(flags)? } catch { std.os.Errno { code } => fail no("new namespaces", std.os.Errno { code }) }
     for (file, text) in [("/proc/self/setgroups", "deny"), ("/proc/self/uid_map", "$uid $uid 1"), ("/proc/self/gid_map", "$gid $gid 1")] {
         try { write_there(file, text)? } catch { std.sys.IoError { kind, .. } => fail NoCage { why: "writing $file: $kind" } }
     }
-    // What the inner half needs to build the cage: SETPCAP, NET_ADMIN, SYS_ADMIN. Without this, whoever is
-    // not root would lose them at the start of the inner half. It gives them up before the command starts.
     let c = calls_for(std.os.host_cpu() is .X86_64)
+    loopback(c)?
+    // What the inner half needs to build the cage: SETPCAP, SYS_ADMIN. Without this, whoever is
+    // not root would lose them at the start of the inner half. It gives them up before the command starts.
     // For a layer also DAC_OVERRIDE: the kernel makes itself a folder for it that nobody else may enter.
-    powers(c, 1 << 8 | 1 << 12 | 1 << 21 | (if layer { 2 } else { 0 }))?
-    for cap in (if layer { [8u64, 12u64, 21u64, 1u64].to_vec() } else { [8u64, 12u64, 21u64].to_vec() }) { prctl(c, "keeping what is needed to build", 47, 2, cap)? }
+    powers(c, 1 << 8 | 1 << 21 | (if layer { 2 } else { 0 }))?
+    for cap in (if layer { [8u64, 21u64, 1u64].to_vec() } else { [8u64, 21u64].to_vec() }) { prctl(c, "keeping what is needed to build", 47, 2, cap)? }
 }
 
 /// Exactly these powers (capabilities below 32), to use and to pass on.
@@ -157,6 +158,58 @@ priv fn loopback(c: Calls) needs { Kernel } fails { NoCage } {
     } catch { std.os.Errno { code } => fail no("loopback", std.os.Errno { code }) }
 }
 
+/// Two ends of a line between two parts of this program. The second stays open in the program that is started next.
+pub fn pair(c: Calls) -> (i32, i32) needs { Kernel } fails { NoCage } {
+    let both: Vec<u8> = Vec.filled(8, 0)
+    try {
+        let _ = Kernel.bytes_fourth_mut(c.socketpair, 1, 1, 0, mut both)?
+        let (mine, theirs) = (number_at(both, 0), number_at(both, 4))
+        closes(c, mine)?
+        (mine, theirs)
+    } catch { std.os.Errno { code } => fail no("a line to the sandbox", std.os.Errno { code }) }
+}
+
+/// The programs that are started next don't get this one.
+pub fn closes(c: Calls, fd: i32) needs { Kernel } fails { std.os.Errno } { let _ = Kernel.numbers(c.fcntl, fd.to_u64(), 2, 1, 0, 0)? }
+
+priv fn number_at(b: [u8], i: u64) -> i32 { (b[i].to_u32() | b[i + 1].to_u32() << 8 | b[i + 2].to_u32() << 16 | b[i + 3].to_u32() << 24).to_i32() }
+
+/// Sends an open file or socket to the other end of a line, which gets it as one of its own.
+pub fn hand_over(c: Calls, line: i32, fd: i32) needs { Kernel } fails { NoCage } {
+    let with = std.bytes.Bytes.new()
+    // SOL_SOCKET, SCM_RIGHTS
+    with.push_u64_le(20); with.push_u32_le(1); with.push_u32_le(1); with.push_u32_le(fd.to_u32()); with.push_u32_le(0); with.push_u64_le(0)
+    let w = with.view_of().to_vec()
+    // No signal if nobody is there any more.
+    try { let _ = letter(c.sendmsg, line, mut w, 0x4000)? } catch { std.os.Errno { code } => fail no("the way out", std.os.Errno { code }) }
+}
+
+/// Waits for what the other end sends. Nothing if it ended instead.
+pub fn received(c: Calls, line: i32) -> Option<i32> needs { Kernel } {
+    let w: Vec<u8> = Vec.filled(32, 0)
+    // Closed in programs that are started later.
+    let n = letter(c.recvmsg, line, mut w, 0x40000000) ?? 0
+    if n == 1 && number_at(w, 0) == 20 && number_at(w, 8) == 1 && number_at(w, 12) == 1 { .Some(number_at(w, 16)) } else { .None }
+}
+
+/// One byte with something attached. The kernel gets places in memory, so what is there has to stay where it is until the
+/// end. That is why each part is longer than it has to be: short ones would move with their owner.
+priv fn letter(call: i64, line: i32, mut with: Vec<u8>, flags: u64) -> i64 needs { Kernel } fails { std.os.Errno } {
+    let text: Vec<u8> = Vec.filled(32, 0)
+    let part = std.bytes.Bytes.new()
+    part.push_u64_le(Kernel.address(mut text, [], 0)); part.push_u64_le(1); part.push_u64_le(0); part.push_u64_le(0)
+    let parts = part.view_of().to_vec()
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(0); b.push_u64_le(0)
+    b.push_u64_le(Kernel.address(mut parts, [], 0)); b.push_u64_le(1)
+    b.push_u64_le(Kernel.address(mut with, [], 0)); b.push_u64_le(24)
+    b.push_u64_le(0)
+    let all = b.view_of().to_vec()
+    let n = Kernel.with_bytes(call, line.to_u64(), mut all, flags, 0)?
+    if text.len() + parts.len() + with.len() != 96 { fail std.os.Errno { code: 22 } }
+    n
+}
+
 /// Builds the new file system from the plan and moves into it. What is not in the plan does not exist.
 pub fn furnish(c: Calls, p: Plan) needs { Kernel, std.sys.Fs } fails { NoCage } {
     try {
@@ -196,12 +249,8 @@ pub fn furnish(c: Calls, p: Plan) needs { Kernel, std.sys.Fs } fails { NoCage } 
             if b.over.is_empty() { mount(from, to, "none", BIND | REC, "")? } else { lay(from, "/old${b.over}", to)? }
             restrict(to, !b.write, true)?
         }
-        if !p.net {
-            std.sys.Fs.make_dir_all("/new/etc")?
-            let hosts = std.bytes.Bytes.new()
-            hosts.push_str("127.0.0.1 localhost\n::1 localhost\n")
-            std.sys.Fs.write("/new/etc/hosts", hosts.view_of().to_vec())?
-        }
+        std.sys.Fs.make_dir_all("/new/etc")?
+        std.sys.write_text("/new/etc/hosts", "127.0.0.1 localhost\n::1 localhost\n")?
         for h in p.hide {
             let to = "/new$h"
             if is_folder(to) { mount("tmpfs", to, "tmpfs", NOSUID | NODEV, "mode=0000,size=4k")? } else { mount("/hidden", to, "none", BIND, "")? }
@@ -212,7 +261,6 @@ pub fn furnish(c: Calls, p: Plan) needs { Kernel, std.sys.Fs } fails { NoCage } 
         provide { std.mem.Arena } { let _ = Kernel.umount(std.ffi.CStr.from_str(".")?, 2)? }
         go("/")?
         restrict("/", true, false)?
-        if !p.net { loopback(c)? }
     } catch {
         NoCage { why } => fail NoCage { why }
         std.sys.IoError { kind, path } => fail NoCage { why: "$path: $kind" }
@@ -293,8 +341,8 @@ pub fn rule(c: Calls, p: Plan) needs { Kernel, std.sys.Fs } fails { NoCage } {
 }
 
 /// The filter for system calls: last, because the cage itself needs some of what it forbids.
-pub fn silence(c: Calls, local: bool) needs { Kernel } fails { NoCage } {
-    let steps = filter(c, local)
+pub fn silence(c: Calls) needs { Kernel } fails { NoCage } {
+    let steps = filter(c)
     let code = packed(steps)
     let at = Kernel.address(mut code, [], 0)
     let b = std.bytes.Bytes.new()

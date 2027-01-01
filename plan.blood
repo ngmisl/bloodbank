@@ -32,8 +32,10 @@ pub struct Site {
     still: bool = false
     /// Changes to the project go into this folder, even with `still`. See `Bind.over`. Empty: they go into the project.
     layer: str = ""
-    /// What programs need to reach the network from here, such as the address of a proxy: `NAME=value`.
-    way_out: Vec<str> = []
+    /// Certificates of its own, as companies have them: `NAME=value`.
+    papers: Vec<str> = []
+    /// The proxy that this computer itself needs to reach the internet, if there is one.
+    beyond: str = ""
 }
 
 /// The home folder in the cage.
@@ -56,7 +58,7 @@ priv const ETC: [str; 26] = [
 ]
 
 pub fn plan(s: Site, run: [str], cwd: str, net: bool) -> Plan needs { std.sys.Fs } {
-    let p = Plan { run: run.to_vec(), cwd: cwd.clone(), env: [], binds: [], net }
+    let p = Plan { run: run.to_vec(), cwd: cwd.clone(), env: [], binds: [], net, beyond: if net { s.beyond.clone() } else { "" } }
     // First, because tools or the project may live below them.
     p.binds.push(Bind { from: s.tmp.clone(), at: "/tmp", write: true })
     p.binds.push(Bind { from: s.nest.clone(), at: NEST, write: true })
@@ -64,19 +66,8 @@ pub fn plan(s: Site, run: [str], cwd: str, net: bool) -> Plan needs { std.sys.Fs
         if is_link(d) { p.links.push(Link { at: d.clone(), to: std.sys.Fs.read_link(d) ?? "usr$d" }) } else if is_folder(d) { read(mut p, d) }
     }
     for e in ETC { if is_there("/etc/$e") { read(mut p, "/etc/$e") } }
-    if net { for e in ["resolv.conf", "hosts"] { if is_there("/etc/$e") { read(mut p, "/etc/$e") } } }
-    // Tools that live in the home folder, as far as PATH names them.
-    let dirs: Vec<str> = []
-    for d in s.path.split(":") {
-        if !d.starts_with("/") || !is_folder(d) || dirs.contains(d) { continue }
-        dirs.push(d.clone())
-        if within(d, ["/usr", "/bin", "/sbin", "/opt", "/nix/store", "/gnu/store", "/snap"]) { continue }
-        // `~/.tool/bin` needs its neighbours, but `~/bin` and `~/.local/bin` must not bring in everything.
-        let up = std.path.parent(d) ?? "/"
-        let alone = !d.ends_with("/bin") || !under(up, s.home) || up == s.home || up == "${s.home}/.local" || up == "${s.home}/.cargo"
-        read(mut p, if alone { d } else { up })
-        if up == "${s.home}/.cargo" { for x in ["${s.home}/.rustup", "$up/registry"] { if is_folder(x) { read(mut p, x) } } }
-    }
+    let (dirs, places) = tools(s.path, s.home)
+    for x in places { read(mut p, x) }
     for w in s.wishes.read { if is_there(w) { read(mut p, w) } }
     for w in s.wishes.write { if is_there(w) { p.binds.push(Bind { from: real(w), at: w.clone(), write: !s.still }) } }
     p.binds.push(Bind { from: s.project.clone(), at: s.project.clone(), write: !s.still || !s.layer.is_empty(), over: s.layer.clone() })
@@ -93,15 +84,37 @@ pub fn plan(s: Site, run: [str], cwd: str, net: bool) -> Plan needs { std.sys.Fs
     for e in ["TMPDIR=/tmp", "LANG=C.UTF-8", "TERM=dumb", "NO_COLOR=1", "GIT_TERMINAL_PROMPT=0", "PAGER=cat", "GIT_PAGER=cat", "DEBIAN_FRONTEND=noninteractive"] { p.env.push(e.clone()) }
     for e in s.wishes.env { if e.contains("=") { p.env.push(e.clone()) } }
     if net {
-        for e in s.way_out {
+        // Last, because nothing else works here.
+        for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] { p.env.push("$name=$WAY"); p.env.push("${name.lower()}=$WAY") }
+        // What a command starts itself, it reaches directly. The names with a dot or brackets are for programs that want them so.
+        for name in ["NO_PROXY", "no_proxy"] { p.env.push("$name=localhost,.localhost,127.0.0.1,::1,[::1],0.0.0.0") }
+        // Without this, Node's own `fetch` goes past the proxy.
+        p.env.push("NODE_USE_ENV_PROXY=1")
+        for e in s.papers {
             p.env.push(e.clone())
-            // A certificate of its own, as companies have them.
-            let at = e.find("=") ?? 0
-            let file = e[at + 1..e.len()].clone()
-            if e[0..at].contains("CERT") || e[0..at].contains("CA_BUNDLE") { if is_there(file) { read(mut p, file) } }
+            let file = e[(e.find("=") ?? 0) + 1..e.len()].clone()
+            if is_there(file) { read(mut p, file) }
         }
     }
     p
+}
+
+/// Tools that live outside of the system's folders, such as in the home folder, as far as PATH names them: the folders in
+/// PATH that exist, and what is shown for them.
+pub fn tools(path: str, home: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } {
+    let dirs: Vec<str> = []
+    let places: Vec<str> = []
+    for d in path.split(":") {
+        if !d.starts_with("/") || !is_folder(d) || dirs.contains(d) { continue }
+        dirs.push(d.clone())
+        if within(d, ["/usr", "/bin", "/sbin", "/opt", "/nix/store", "/gnu/store", "/snap"]) { continue }
+        // `~/.tool/bin` needs its neighbours, but `~/bin` and `~/.local/bin` must not bring in everything.
+        let up = std.path.parent(d) ?? "/"
+        let alone = !d.ends_with("/bin") || !under(up, home) || up == home || up == "$home/.local" || up == "$home/.cargo"
+        places.push(if alone { d.clone() } else { up.clone() })
+        if up == "$home/.cargo" { for x in ["$home/.rustup", "$up/registry"] { if is_folder(x) { places.push(x.clone()) } } }
+    }
+    (dirs, places)
 }
 
 priv fn read(mut p: Plan, at: str) needs { std.sys.Fs } { p.binds.push(Bind { from: real(at), at: at.clone() }) }

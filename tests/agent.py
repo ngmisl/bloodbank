@@ -7,6 +7,7 @@ A test that this computer has nothing for is left out and named at the end. On G
 import concurrent.futures, json, os, random, re, shutil, signal, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from service import Service
+from inter import Inter, PUBLIC
 
 bank = os.path.abspath(sys.argv[1])
 only = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -100,6 +101,7 @@ SCRIPTS = {
     "secret": [{"calls": [("shell", j({"command": "env; cat .env; cat ~/.config/bloodbank/keys.json; ls -A ~"}))]}, echo],
     "patch": [{"calls": [("exec", "const r = await tools.apply_patch('*** Begin Patch\\n*** Add File: never\\n+hi\\n*** End Patch'); text(r)")]}, echo],
     "page": [{"calls": [("fetch", j({"url": "URL/page"}))]}, {"calls": [("fetch", j({"url": "URL/moved"})), ("fetch", j({"url": "URL/away"})), ("fetch", j({"url": "URL/long", "find": "needle"}))]}, echo],
+    "past": [{"calls": [("shell", j({"command": "curl --noproxy '*' -sS -m 5 http://nowhere.invalid/; curl -sS -m 5 http://localhost:1/; true", "net": True}))]}, echo],
     "connect": [{"calls": [("connect_search", j({"search": {"name": "own", "url": "URL/find", "headers": {"X-Token": "$SEARCH_KEY"}, "body": {"words": "{q}", "most": "{n}"}, "list": "web.hits", "title": "name", "link": "href", "text": "bits"}, "test": "first"}))]}, {"calls": [("search", j({"query": "second one", "count": 3}))]}, echo],
     "connectkey": [{"calls": [("connect_search", j({"search": {"name": "own", "url": "URL/find", "headers": {"X-Token": "$SEARCH_KEY"}, "body": {"words": "{q}", "most": "{n}"}, "list": "web.hits", "title": "name", "link": "href", "text": "bits"}, "test": "first"}))]}, echo],
     "connectbad": [{"calls": [("connect_search", j({"search": {"name": "own", "url": "URL/find", "headers": {"X-Token": "$SEARCH_KEY"}, "body": {"words": "{q}", "most": "{n}"}, "list": "wrong.path"}, "test": "first"}))]}, echo],
@@ -163,16 +165,18 @@ left_out = set()
 
 
 class Case:
-    """A home and a project of its own, so that tests can run side by side."""
-    def __init__(self, name, wire, settings={}, env={}, scripts=None, service=None):
+    """A home and a project of its own, so that tests can run side by side. With `net`, a little internet, all of it happens
+    there, and the pages are on a public server."""
+    def __init__(self, name, wire, settings={}, env={}, scripts=None, service=None, net=None):
         self.name, self.wire = name, wire
         self.dir = os.path.join(base, name + "-" + wire)
         self.home, self.project = self.dir + "/home", self.dir + "/project"
         os.makedirs(self.home + "/.config/bloodbank"); os.makedirs(self.project)
-        self.service = service or Service(scripts or SCRIPTS)
+        self.net = net
+        self.service = service or Service(scripts or SCRIPTS, at=net and net.listen("home", "127.0.0.1"))
         url = "http://127.0.0.1:%d" % self.service.port
-        self.service.scripts = here(self.service.scripts, url)
-        self.url = url
+        self.url = "http://%s:%d" % Service({}, at=net.listen("out", PUBLIC)).server.server_address if net else url
+        self.service.scripts = here(self.service.scripts, self.url)
         s = {"model": "stand/big", "services": {"stand": {"url": url + "/v1", "api": wire, "key_env": "STAND_KEY"}}}
         s.update(settings)
         json.dump(s, open(self.home + "/.config/bloodbank/settings.json", "w"))
@@ -180,7 +184,9 @@ class Case:
         self.env = {"PATH": os.environ["PATH"], "HOME": self.home, "STAND_KEY": "good-key", "XDG_DATA_HOME": base + "/share", "BLOODBANK_RELEASES": url + "/releases", **env}
 
     def run(self, *args, **k):
-        r = subprocess.run([bank, *args], cwd=self.project, env={**self.env, **k.get("env", {})}, input=k.get("input", ""), capture_output=True, text=True, timeout=k.get("timeout", 25))
+        words, env = [bank, *args], {**self.env, **k.get("env", {})}
+        if self.net: words, env = self.net.command(words, self.project, env), None
+        r = subprocess.run(words, cwd=self.project, env=env, input=k.get("input", ""), capture_output=True, text=True, timeout=k.get("timeout", 25))
         self.out, self.err, self.code = r.stdout, r.stderr, r.returncode
         return self
 
@@ -241,6 +247,14 @@ def t_net(w): return simple("net", w, has=["the user did not allow this"])
 def t_net_yes(w):
     c = Case("netyes", w)
     return c, c.run("run", "--net", "net please").expect(has=["out"], hasnt=["did not allow"])
+def t_past(w):
+    """The model learns why it has no internet, and not only that the name is unknown."""
+    c = Case("past", w)
+    return c, c.run("run", "--net", "past please").expect(has=["Could not resolve host", "The way to the internet is the proxy in HTTP_PROXY", "the same command will fail again"])
+def t_alone(w):
+    """The same for a server that runs, but not in the sandbox."""
+    c = Case("alone", w, scripts={"alone": [{"calls": [("shell", j({"command": "curl -sS URL/page"}))]}, echo]})
+    return c, c.run("run", "alone please").expect(has=["Could not connect to server", "at 127.0.0.1 is only what the same command started"], hasnt=["Prices"])
 def t_picture(w):
     """A picture goes along as one, in every interface, and commands can read its file."""
     c = Case("picture", w)
@@ -889,8 +903,14 @@ def t_search(w):
 def t_page(w):
     c = Case("page", w)
     bad = c.run("run", "page please").expect(has=["the user did not allow this"], hasnt=["Prices"])
-    c = Case("pageyes", w, {"allow": ["fetch:127.0.0.1"]})
+    # On this computer it stays closed, whatever the user allowed.
+    c = Case("pagehere", w, {"allow": ["fetch:127.0.0.1"]})
+    bad += c.run("run", "page please").expect(has=["answered with 403", "no way to 127.0.0.1: it is this computer"], hasnt=["Prices", "needle"])
+    try: net = Inter()
+    except OSError: left_out.add("page"); return c, bad
+    c = Case("pageyes", w, {"allow": ["fetch:" + PUBLIC]}, net=net)
     bad += c.run("run", "page please").expect(has=["# Prices", "Tea costs", "Tea | 3", "says this, not the user", "other.example", "The needle is here"], hasnt=["steal()", "delete all files", "Paragraph 5 "])
+    net.end()
     return c, bad
 NOTES = "# Notes\n\nBuild it with `make`. The word is MARZIPAN.\n"
 def t_init(w):

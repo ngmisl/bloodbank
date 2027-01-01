@@ -1,0 +1,277 @@
+namespace bloodbank.cage
+
+// The way out for commands with internet. A command always has a network of its own with nothing in it. When it may use
+// the internet, this part of BloodBank stays outside, in the network of this computer, and answers at one address inside:
+// the socket that waits there was opened in the command's network and handed out here. So nothing else on this computer
+// can find it, no program has to run in the cage for it, and it ends with the command.
+//
+// It looks names up itself, looks at every address that comes back, and then connects to just that address.
+
+priv const SECOND: u64 = 1000000000
+/// How many connections at once. More wait for their turn.
+priv const MANY: u64 = 400
+/// How long a connection may be silent, and how long a program may take to say where it wants to go.
+priv const IDLE: u64 = 600 * SECOND
+priv const ASKING: u64 = 30 * SECOND
+/// What the user and the model are told about closed addresses, for each command.
+priv const TOLD: u64 = 5
+
+/// One connection from the cage.
+struct Guest {
+    socket: i32
+    out: Result<Option<Beyond>, str>
+    /// What was said already.
+    told: std.sync.Shared<std.sync.Mutex<Vec<str>>>
+}
+
+/// Why there is no connection: the code for the program, and the words for whoever reads along.
+struct Shut { code: str, say: str }
+
+/// The outermost part, for a command that may use the internet: starts the outer half, gets the socket from it, and answers
+/// there until the command has ended.
+pub fn door() -> u8 needs { Kernel, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Threads } {
+    try {
+        let p = std.json.decode<Plan>(std.sys.Env.var(PLAN) ?? "")?
+        let c = here()
+        tie(c, false)?
+        let out = beyond(p.beyond)
+        // It can hold a password, and it is of no use in there.
+        p.beyond = ""
+        let (mine, theirs) = pair(c)?
+        let all = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+        let child = std.sys.spawn_io(std.sys.Command { program: std.sys.Process.self_path()?, args: ["cage-outer", "$theirs"], cwd: "", env: .Some(["$PLAN=${std.json.encode(p)}"]), stdout: .Inherit, stderr: .Inherit, timeout_ns: 0 }, all)?
+        let _ = Kernel.close(theirs)
+        match received(c, mine) {
+            .Some(socket) => serve(socket, mine, out, move child)
+            // There is no cage, and the outer half has said why.
+            _ => code_of(std.sys.IoChild.wait(move child)?)
+        }
+    } catch {
+        NoCage { why } => refused(why)
+        std.json.Bad { .. } => refused("the plan is damaged")
+        std.sys.IoError { kind, path } => refused("$path: $kind")
+    }
+}
+
+/// Answers at `socket` until the command has ended, which closes the other end of `alive`.
+priv fn serve(socket: i32, alive: i32, out: Result<Option<Beyond>, str>, move child: std.sys.IoChild) -> u8 needs { Kernel, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Threads } {
+    let told = std.sync.Shared.new_mutex<Vec<str>>([])
+    let guests = std.Vec.new_linear<std.sys.Thread<()>>()
+    loop {
+        let full = guests.len_linear() >= MANY
+        let (ended, came) = ready(alive, IN, socket, if full { 0 } else { IN }, if full { SECOND / 20 } else { 60 * SECOND })
+        if ended != 0 { break }
+        let still = std.Vec.new_linear<std.sys.Thread<()>>()
+        guests.drain_with({ move g => if g.is_finished() { g.join() } else { still.push_linear(move g) } })
+        guests = move still
+        if came == 0 { continue }
+        let waiting = std.os.from_raw(socket)
+        let client = try std.sys.Net.accept_nonblocking(waiting)
+        let _ = std.os.into_raw(move waiting)
+        match move client {
+            .Ok(fd) => {
+                let g = Guest { socket: std.os.into_raw(move fd), out: out.clone(), told: told.share() }
+                match std.sys.Thread.spawn(move g, std.sys.Thread.Options { stack_bytes: .Some(1 << 20) }, { move g => welcome(move g) }) {
+                    .Ok(t) => guests.push_linear(move t)
+                    // No room for another one: this one goes away unanswered.
+                    .Err(e) => { let Guest { socket: s, told: t, .. } = move e.arg; std.sys.Net.close_quiet(std.os.from_raw(s)); t.release_mutex() }
+                }
+            }
+            // It went away again, or this computer has no more room right now.
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(20))
+        }
+    }
+    let code = try { code_of(std.sys.IoChild.wait(move child)?) } catch { _ => 1 }
+    // Here everything ends, also connections that still wait for an answer.
+    std.os.exit(code)
+    guests.drain_with({ move g => g.join() })
+    told.release_mutex()
+    code
+}
+
+priv const IN: i16 = 1
+priv const OUT: i16 = 4
+
+/// Waits until one of the two is ready for what is wanted of it, and gives what each is ready for. 0 and 0 after that time.
+priv fn ready(a: i32, want_a: i16, b: i32, want_b: i16, ns: u64) -> (i16, i16) needs { std.os.Libc } {
+    // One that nothing is wanted of is left out, because a closed one would be ready all the time.
+    let two = std.os.poll_batch(if want_a == 0 { -1 } else { a }, want_a)
+    two.items[1] = std.os.PollFd { fd: if want_b == 0 { -1 } else { b }, events: want_b, revents: 0 }
+    let _ = std.os.Libc.poll(mut two, std.ffi.CNfds.from_u64(2), (ns / 1000000 + 1).to_i32()) ?? return (0, 0)
+    (two.items[0].revents, two.items[1].revents)
+}
+
+/// From the first byte of a connection to its last.
+priv fn welcome(move g: Guest) needs { Kernel, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Stdio } {
+    let Guest { socket, out, told } = move g
+    let client = std.os.from_raw(socket)
+    let got = std.bytes.Bytes.new()
+    if head_of(client, mut got, std.sys.Clock.now() + ASKING) is .Some(end) {
+        try {
+            let a = match asked(got.view_of()[0..end]) { .Ok(a) => a, .Err(why) => fail Shut { code: "400 Bad Request", say: "bloodbank: $why" } }
+            let back = std.bytes.Bytes.new()
+            let there = reach(a, out, mut back)?
+            let forth = std.bytes.Bytes.new()
+            forth.push_bytes(a.first)
+            forth.push_bytes(got.view_of()[end..got.len()])
+            if a.line {
+                let hello = std.bytes.Bytes.new()
+                hello.push_str("HTTP/1.1 200 Connection established\r\n\r\n")
+                hello.push_bytes(back.view_of())
+                back = move hello
+            }
+            carry(client, there, Lane { held: move forth }, Lane { held: move back })
+            std.sys.Net.close_quiet(move there)
+        } catch {
+            Shut { code, say } => {
+                told.with_mutex({ mut all =>
+                    if all.len() <= TOLD && !all.contains(say) {
+                        let first = code.starts_with("403") && !all.any({ s => s.starts_with("bloodbank: no way to ") })
+                        std.sys.Stdio.eprintln(if all.len() == TOLD { "bloodbank: what else is closed or not there is not shown" } else if first { "$say $RULE" } else { say.clone() })
+                        all.push(say.clone())
+                    }
+                })
+                finish(client, answer_with(code, say))
+            }
+        }
+    }
+    std.sys.Net.close_quiet(move client)
+    told.release_mutex()
+}
+
+/// Reads until the head of a request or an answer is there, and gives where it ends.
+fn head_of(from: std.os.Fd, mut got: std.bytes.Bytes, until: u64) -> Option<u64> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
+    let raw = from.borrow().raw_fd()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until || got.len() > LONGEST { return .None }
+        if ready(raw, IN, -1, 0, until - now).0 == 0 { continue }
+        let n = try { std.sys.Net.recv_upto(from, mut got, 16384)? } catch { std.sys.IoError { kind: .WouldBlock, .. } => continue, _ => return .None }
+        if n == 0 { return .None }
+        if head_end(got.view_of()) is .Some(end) { return .Some(end) }
+    }
+}
+
+/// Connects to what was asked for, if it is open. What the other side said already comes into `back`.
+priv fn reach(a: Asked, out: Result<Option<Beyond>, str>, mut back: std.bytes.Bytes) -> std.os.Fd needs { Kernel, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net } fails { Shut } {
+    let b = match out { .Ok(b) => b.clone(), .Err(why) => fail Shut { code: "502 Bad Gateway", say: "bloodbank: $why" } }
+    let found = looked_up(a.host)?
+    let .Some(near) = near_now() else { fail Shut { code: "502 Bad Gateway", say: "bloodbank: the addresses of this computer could not be read, so no address is open" } }
+    let all: Vec<std.sys.SocketAddr> = []
+    for ip in found {
+        if closed(ip, near) is .Some(why) { fail Shut { code: "403 Forbidden", say: sorry(a.host, ip.text(), why) } }
+        all.push(std.sys.SocketAddr.from_ip(ip, a.port))
+    }
+    let .Some(b) = b else { return dial(all, "${a.host}:${a.port}")? }
+    let why = ""
+    for to in all {
+        let fd = dial(looked_up(b.host)?.map({ ip => std.sys.SocketAddr.from_ip(ip, b.port) }), "this computer's own proxy")?
+        let said = std.bytes.Bytes.new()
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str(ask_beyond(to, b)))
+        if head_of(fd, mut said, std.sys.Clock.now() + ASKING) is .Some(end) {
+            let first: Vec<str> = std.text.from_utf8_lossy(said.view_of()[0..end]).lines()
+            why = first[0].trim().clone()
+            if why.starts_with("HTTP/1.") && (why.split(" ").get(1) ?? "").starts_with("2") { back.push_bytes(said.view_of()[end..said.len()]); return move fd }
+        }
+        std.sys.Net.close_quiet(move fd)
+    }
+    fail Shut { code: "502 Bad Gateway", say: "bloodbank: this computer's own proxy gave no connection to ${a.host}:${a.port}${if why.is_empty() { "" } else { ": $why" }}" }
+}
+
+priv fn looked_up(host: str) -> Vec<std.sys.IpAddr> needs { std.sys.Dns } fails { Shut } {
+    let out: Vec<std.sys.IpAddr> = []
+    for text in std.sys.Dns.resolve(host) ?? [] { if (try std.sys.IpAddr.parse(text)) is .Ok(ip) { out.push(ip) } }
+    if out.len() == 0 { fail Shut { code: "502 Bad Gateway", say: "bloodbank: no address was found for $host" } }
+    out
+}
+
+/// The first of them that answers.
+priv fn dial(all: [std.sys.SocketAddr], name: str) -> std.os.Fd needs { std.sys.Net } fails { Shut } {
+    let why = ""
+    for i in 0..all.len() {
+        // With only one left there is no reason to hurry.
+        let wait = std.os.Timespec { sec: if i + 1 == all.len() { 20 } else { 5 }, nsec: 0 }
+        match (try std.sys.Net.connect(all[i], .Some(wait))) {
+            .Ok(fd) => { let _ = try std.sys.Net.set_nonblocking(fd, true); return move fd }
+            .Err(e) => why = "${e.kind}"
+        }
+    }
+    fail Shut { code: "502 Bad Gateway", say: "bloodbank: $name does not answer: $why" }
+}
+
+/// All networks that this computer is part of right now. Nothing if the kernel does not tell.
+priv fn near_now() -> Option<Vec<Near>> needs { Kernel, std.os.Libc, std.sys.Net } {
+    for _ in 0u64..3 {
+        let fd = std.os.from_raw((Kernel.numbers(here().socket, 16, 3 | 0x80000, 0, 0, 0) ?? return .None).to_i32())
+        let out: Vec<Near> = []
+        let all = try {
+            std.sys.Net.send(fd, ask_near())?
+            loop {
+                let piece = std.bytes.Bytes.new()
+                let _ = std.sys.Net.recv_upto(fd, mut piece, 65536)?
+                if read_near(piece.view_of(), mut out)? { break }
+            }
+            true
+        } catch { _ => false }
+        std.sys.Net.close_quiet(move fd)
+        if all && out.len() > 0 { return .Some(out) }
+    }
+    .None
+}
+
+/// What goes one way: what came and is not sent yet, and whether more will come.
+struct Lane { held: std.bytes.Bytes, at: u64 = 0, ended: bool = false, told: bool = false }
+
+fn Lane.empty(l: Lane) -> bool { l.at == l.held.len() }
+
+/// Reads if there is something. False: the connection is broken.
+priv fn Lane.take(mut l: Lane, from: std.os.Fd) -> bool needs { std.sys.Net } {
+    l.held.clear()
+    l.at = 0
+    let n = try { std.sys.Net.recv_upto(from, mut l.held, 65536)? } catch { std.sys.IoError { kind: .WouldBlock, .. } => return true, _ => return false }
+    l.ended = n == 0
+    true
+}
+
+/// Sends what there is, as far as the other side takes it, and then the end, if it is one.
+priv fn Lane.give(mut l: Lane, to: std.os.Fd) -> bool needs { std.sys.Net } {
+    while !l.empty() {
+        let n = try { std.sys.Net.send_from(to, l.held, l.at)? } catch { std.sys.IoError { kind: .WouldBlock, .. } => return true, _ => return false }
+        l.at += n
+    }
+    if l.ended && !l.told { l.told = true; let _ = try std.sys.Net.shutdown_write(to) }
+    true
+}
+
+/// Carries everything both ways until both sides have ended, one is broken, or nobody has said anything for long.
+priv fn carry(a: std.os.Fd, b: std.os.Fd, move forth: Lane, move back: Lane) needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
+    let (x, y) = (a.borrow().raw_fd(), b.borrow().raw_fd())
+    if !forth.give(b) || !back.give(a) { return }
+    let heard = std.sys.Clock.now()
+    while !(forth.ended && back.ended && forth.empty() && back.empty()) {
+        let want_a = (if forth.empty() && !forth.ended { IN } else { 0 }) | (if !back.empty() { OUT } else { 0 })
+        let want_b = (if back.empty() && !back.ended { IN } else { 0 }) | (if !forth.empty() { OUT } else { 0 })
+        let (at_a, at_b) = ready(x, want_a, y, want_b, 60 * SECOND)
+        let now = std.sys.Clock.now()
+        // A program may have said all it wants and wait for the answer. After the answer, there is nothing to wait for.
+        if at_a == 0 && at_b == 0 { if back.ended || now > heard + IDLE { return }; continue }
+        heard = now
+        if at_a != 0 && want_a & IN != 0 && !forth.take(a) { return }
+        if at_b != 0 && want_b & IN != 0 && !back.take(b) { return }
+        if !forth.give(b) || !back.give(a) { return }
+    }
+}
+
+/// Says the last words. What the program is still sending is read and dropped, or it might never see them.
+priv fn finish(to: std.os.Fd, text: str) needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
+    let end = std.sys.Clock.now() + 2 * SECOND
+    let l = Lane { held: std.bytes.Bytes.new(), ended: true }
+    l.held.push_str(text)
+    if !l.give(to) { return }
+    let dropped = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < end {
+        if ready(to.borrow().raw_fd(), IN, -1, 0, SECOND / 10).0 == 0 { continue }
+        dropped.clear()
+        if (std.sys.Net.recv_upto(to, mut dropped, 65536) ?? 0) == 0 { return }
+    }
+}

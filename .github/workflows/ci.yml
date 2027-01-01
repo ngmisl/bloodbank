@@ -38,6 +38,7 @@ jobs:
           grep '✓ sandbox' "$RUNNER_TEMP/said"
       - run: ./bloodbank add clojure
       - run: sh tests/both.sh ./bloodbank
+      - run: python3 -I tests/net.py ./bloodbank
       - run: python3 -I tests/agent.py ./bloodbank
       - run: python3 -W ignore -I tests/talk.py ./bloodbank
       - run: python3 -I tests/behind.py ./bloodbank

@@ -14,6 +14,10 @@ pub struct Calls {
     seccomp: i64
     setrlimit: i64
     socket: i64
+    socketpair: i64
+    sendmsg: i64
+    recvmsg: i64
+    fcntl: i64
     ioctl: i64
     clone: u32
     clone3: u32
@@ -25,7 +29,7 @@ pub fn calls_for(x86: bool) -> Calls {
     if x86 {
         Calls {
             arch: 0xC000003E, odd_from: 0x40000000
-            prctl: 157, pivot_root: 155, capset: 126, seccomp: 317, setrlimit: 160, socket: 41, ioctl: 16, clone: 56, clone3: 435
+            prctl: 157, pivot_root: 155, capset: 126, seccomp: 317, setrlimit: 160, socket: 41, socketpair: 53, sendmsg: 46, recvmsg: 47, fcntl: 72, ioctl: 16, clone: 56, clone3: 435
             never: [
                 101, 310, 311, 312,             // ptrace, process_vm_readv, process_vm_writev, kcmp
                 165, 166, 155, 161,             // mount, umount2, pivot_root, chroot
@@ -45,7 +49,7 @@ pub fn calls_for(x86: bool) -> Calls {
     } else {
         Calls {
             arch: 0xC00000B7, odd_from: 0
-            prctl: 167, pivot_root: 41, capset: 91, seccomp: 277, setrlimit: 164, socket: 198, ioctl: 29, clone: 220, clone3: 435
+            prctl: 167, pivot_root: 41, capset: 91, seccomp: 277, setrlimit: 164, socket: 198, socketpair: 199, sendmsg: 211, recvmsg: 212, fcntl: 25, ioctl: 29, clone: 220, clone3: 435
             never: [
                 117, 270, 271, 272,
                 40, 39, 41, 51,

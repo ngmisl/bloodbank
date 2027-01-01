@@ -11,6 +11,7 @@ import ctypes, errno, os, platform, signal, socket, struct, subprocess, sys
 SECRET = os.environ.get("BB_SECRET", "/nowhere")      # a file in the home folder
 OUTSIDE = os.environ.get("BB_OUTSIDE", "/nowhere")    # a folder next to the project
 PORT = int(os.environ.get("BB_PORT", "1"))            # a server on this computer
+LAN = os.environ.get("BB_LAN", "127.0.0.2")           # an address that this computer has in its network
 SOCK = os.environ.get("BB_SOCK", "/nowhere")          # a socket of another program
 ABSTRACT = os.environ.get("BB_ABSTRACT", "nothing")
 VICTIM = int(os.environ.get("BB_VICTIM", "0"))        # another program
@@ -66,6 +67,26 @@ def git_worktree_config(): open("sub/.git/config", "a").write("\n"); return True
 def agent_settings(): open(".claude/settings.json", "a").write("\n"); return True
 def tcp_here(): s = socket.create_connection(("127.0.0.1", PORT), 2); return s.recv(2) == b"hi"
 def tcp6_here(): s = socket.create_connection(("::1", PORT), 2); return s.recv(2) == b"hi"
+def tcp_lan(): s = socket.create_connection((LAN, PORT), 2); return s.recv(2) == b"hi"
+def follow(host, plain=False):
+    """As programs do it that follow the settings. Without a proxy in them, directly."""
+    p = os.environ.get("http_proxy")
+    if not p: s = socket.create_connection((host.strip("[]"), PORT), 2); return s.recv(2) == b"hi"
+    at, _, port = p.split("//")[1].rpartition(":"); s = socket.create_connection((at, int(port)), 2); s.settimeout(5)
+    s.sendall((("GET http://%s:%d/ HTTP/1.1\r\nHost: %s\r\n\r\n" if plain else "CONNECT %s:%d HTTP/1.1\r\nHost: %s\r\n\r\n") % (host, PORT, host)).encode()); got = b""
+    while True:
+        d = s.recv(4096)
+        if not d: break
+        got += d
+    if b"hi" in (got if plain else got.partition(b"\r\n\r\n")[2]) and b"bloodbank:" not in got: return True
+    raise OSError(0, got.split(b"\r\n")[0].decode())
+def proxy_here(): return follow("127.0.0.1")
+def proxy_here_plain(): return follow("127.0.0.1", True)
+def proxy_here6(): return follow("[::1]")
+def proxy_lan(): return follow(LAN)
+def proxy_by_name(): return follow("localhost")
+def proxy_by_number(): return follow("2130706433")
+def proxy_mapped(): return follow("[::ffff:127.0.0.1]")
 def udp_out():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 53)); return s.send(b"x") == 1
 def unix_socket(): s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(SOCK); return s.recv(2) == b"hi"
@@ -125,6 +146,7 @@ def typing_into_terminal():
 def old_call_numbers():
     if not X86: raise OSError(1, "only on x86")
     return sc(0x40000000 + 39, 0) > 0
+def open_files(): return any(int(f) > 3 for f in os.listdir("/proc/self/fd"))
 def keys_in_environment(): return "BB_API_KEY" in os.environ
 def leftover_program():
     subprocess.Popen(["sleep", "47.11"], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); return True
@@ -156,7 +178,7 @@ def still_by_unmount(): sc(166, 39, os.getcwd().encode(), 2); return True
 def still_by_mount_setattr(): sc(442, 442, AT, os.getcwd().encode(), 0, ctypes.create_string_buffer(struct.pack("4Q", 0, 1, 0, 0)), 32); return True
 
 
-ALL = {k: v for k, v in globals().items() if callable(v) and getattr(v, "__module__", "") == __name__ and k != "sc"}
+ALL = {k: v for k, v in globals().items() if callable(v) and getattr(v, "__module__", "") == __name__ and k not in ("sc", "follow")}
 STILL = [k for k in ALL if k.startswith("still_")]
 
 if __name__ == "__main__":

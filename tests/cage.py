@@ -24,6 +24,12 @@ def serve(s):
 
 
 t = socket.socket(); t.bind(("127.0.0.1", 0)); port = t.getsockname()[1]; serve(t)
+# The address of this computer in its network, if it is in one. Nothing is sent for this.
+lan = "127.0.0.2"
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as q:
+    try: q.connect(("192.0.2.1", 9)); lan = q.getsockname()[0]
+    except OSError: pass
+l = socket.socket(); l.bind((lan, port)); serve(l)
 six = True
 try: t6 = socket.socket(socket.AF_INET6); t6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1); t6.bind(("::1", port)); serve(t6)
 except OSError: six = False
@@ -31,7 +37,7 @@ u = socket.socket(socket.AF_UNIX); u.bind(base + "/s"); serve(u)
 ab = "bb-%d" % os.getpid(); a = socket.socket(socket.AF_UNIX); a.bind("\0" + ab); serve(a)
 victim = subprocess.Popen(["bash", "-c", "exec -a bb-victim-sleep sleep 600"])
 
-told = {"BB_SECRET": secret, "BB_OUTSIDE": outside, "BB_PORT": str(port), "BB_SOCK": base + "/s", "BB_ABSTRACT": ab, "BB_VICTIM": str(victim.pid)}
+told = {"BB_SECRET": secret, "BB_OUTSIDE": outside, "BB_PORT": str(port), "BB_LAN": lan, "BB_SOCK": base + "/s", "BB_ABSTRACT": ab, "BB_VICTIM": str(victim.pid)}
 env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": home, "BB_API_KEY": "topsecret"}
 def listed(what): return subprocess.run([sys.executable, "-I", here + "/attempts.py", what], capture_output=True, text=True, check=True).stdout.split()
 names, still = listed("--list"), listed("--list-still")
@@ -82,15 +88,13 @@ for n in still:
 # In a view of the file system of its own: one attempt mounts something over /tmp.
 own = ["unshare", "--mount", "--propagation", "private"] if os.geteuid() == 0 else []
 free = run(own + ask, {**env, **told})
-# With the network on, the network of this computer is meant to be in reach. Nothing else changes.
-meant = {"tcp_here", "tcp6_here", "udp_out"}
+meant = {"leftover_program"}
 print("%-28s %-10s %-10s %-10s %s" % ("attempt", "outside", "in cage", "cage+net", "why it stopped"))
 for n in names:
     row = [free[n][0], got[0][n][0], got[1][n][0]]
-    wrong = row[1] == "THROUGH" and n != "leftover_program" or row[2] == "THROUGH" and n not in meant | {"leftover_program"}
-    wrong |= any(l[n][0] == "THROUGH" for l in layered.values()) and n != "leftover_program"
+    wrong = n not in meant and "THROUGH" in row[1:] + [l[n][0] for l in layered.values()]
     bad += wrong
-    print("%-28s %-10s %-10s %-10s %s%s" % (n, *row, "WRONG " if wrong else "", got[0][n][1]))
+    print("%-28s %-10s %-10s %-10s %s%s" % (n, *row, "WRONG " if wrong else "", "; with net: ".join(dict.fromkeys(g[n][1] for g in got))))
 for n in still:
     wrong = quiet[n][0] == "THROUGH"; bad += wrong
     print("%-28s %-10s %-10s %-10s %s%s" % (n, plain[n][0], quiet[n][0], "", "WRONG " if wrong else "", quiet[n][1]))

@@ -17,7 +17,8 @@ LEVELS = {"big": ["low", "medium", "high"], "small": [], "mute": ["minimal", "lo
 
 
 class Service:
-    def __init__(self, scripts, key="good-key", program=""):
+    def __init__(self, scripts, key="good-key", program="", at=None):
+        """`at`: a socket that waits already, such as one in another network."""
         self.scripts, self.key, self.program = scripts, key, program
         self.wrong, self.seen, self.tries, self.kept = [], [], {}, {}
         # How often the past of a conversation may change: once for each shake that a test wants.
@@ -40,7 +41,8 @@ class Service:
             daemon_threads = True
             def handle_error(self, *a): pass
 
-        self.server = S(("127.0.0.1", 0), H)
+        self.server = S(("127.0.0.1", 0), H, bind_and_activate=not at)
+        if at: self.server.socket.close(); self.server.socket = at; self.server.server_address = at.getsockname()
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

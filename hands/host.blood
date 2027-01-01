@@ -55,7 +55,7 @@ pub struct Tool { name: str, about: str, schema: str }
 pub fn tools(clojure: bool) -> Vec<Tool> {
     let out: Vec<Tool> = [
         Tool {
-            name: "shell", about: "Runs a bash command in the project folder, in a sandbox. Everything it starts ends with it. Long output comes back shortened, with a file that has all of it. No network unless net is true, which the user may have to allow."
+            name: "shell", about: "Runs a bash command in the project folder, in a sandbox. Everything it starts ends with it. Long output comes back shortened, with a file that has all of it. No network unless net is true, which the user may have to allow. Then http, https and git over https to public addresses, by the proxy in HTTPS_PROXY: no ssh, no UDP, nothing on this computer or in its network."
             schema: r#"{"type":"object","properties":{"command":{"type":"string"},"seconds":{"type":"integer","description":"time limit, usually 120, at most 3600"},"net":{"type":"boolean"}},"required":["command"],"additionalProperties":false}"#
         },
         Tool {
@@ -234,6 +234,8 @@ priv fn shell(h: Host, command: str, seconds: u64, net: bool) -> Answer needs { 
     let text = b.text.clone()
     if r.more { text = "$text\n[more than ${KEEP / 1000000} MB: the rest is lost]" }
     if r.late { text = "$text\n[stopped after $limit seconds]" } else if r.stopped { text = "$text\n[stopped by the user]" } else if r.code == bloodbank.cage.NOT_BUILT { text = "$text\n[the sandbox could not be built, nothing ran]" } else if r.code != 0 { text = "$text\n[exit ${r.code}]" } else if text.is_empty() { text = "[done, no output]" }
+    let hint = bloodbank.cage.hint(all, net)
+    if !hint.is_empty() { text = "$text\n$hint" }
     let note = if !had_git && std.sys.Fs.exists("${h.site.project}/.git")? { "a command made this folder a Git repository. Look at .git/config and .git/hooks before you use git here yourself" } else { "" }
     Answer { text, bad: r.code != 0, before: b.before, after: b.after, note, stopped: r.stopped }
 }

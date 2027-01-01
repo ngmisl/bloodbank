@@ -19,6 +19,8 @@ pub struct Plan {
     /// Exists, but empty: files with secrets inside the project.
     hide: Vec<str> = []
     net: bool = false
+    /// The proxy that this computer itself needs to reach the internet, if there is one.
+    beyond: str = ""
 }
 
 /// The exit code when the command never ran because there is no cage.
@@ -29,14 +31,17 @@ priv fn here() -> Calls { calls_for(std.os.host_cpu() is .X86_64) }
 /// Where the plan travels: other users of the computer can see a command line, but not this.
 pub const PLAN: str = "BLOODBANK_PLAN"
 
+/// The part that is started first: with the internet, one more stays outside.
+priv fn first(p: Plan) -> str { if p.net { "cage-door" } else { "cage-outer" } }
+
 /// How to start a command in the cage: `me` is this program.
 pub fn start(me: str, p: Plan) -> std.sys.RawCommand fails { std.Malformed } {
-    half(me, "cage-outer", std.json.encode(p))?
+    half(me, first(p), std.json.encode(p))?
 }
 
 /// The same, for programs that talk with the command while it runs.
 pub fn command(me: str, p: Plan) -> std.sys.Command {
-    std.sys.Command { program: me.clone(), args: ["cage-outer"], cwd: "", env: .Some(["$PLAN=${std.json.encode(p)}"]), stdout: .Capture, stderr: .MergeStdout, timeout_ns: 0 }
+    std.sys.Command { program: me.clone(), args: [first(p)], cwd: "", env: .Some(["$PLAN=${std.json.encode(p)}"]), stdout: .Capture, stderr: .MergeStdout, timeout_ns: 0 }
 }
 
 priv fn half(me: str, which: str, plan: str) -> std.sys.RawCommand fails { std.Malformed } {
@@ -55,15 +60,17 @@ priv fn as_is() -> std.sys.SpawnOptions { std.sys.SpawnOptions { stdin: .Inherit
 
 priv fn code_of(e: std.sys.Exit) -> u8 { match e { .Code { code } => code, .Signal { number } => 128 + number, _ => 1 } }
 
-/// The outer half: leaves the world, starts the inner half there and waits for it.
-pub fn outer() -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+/// The outer half: leaves the world, starts the inner half there and waits for it. `line` leads to the door, if the command
+/// may use the internet: the number of an open socket.
+pub fn outer(line: str) -> u8 needs { Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     try {
         let text = std.sys.Env.var(PLAN) ?? ""
         let p = std.json.decode<Plan>(text)?
         let c = here()
         let me = std.sys.Process.self_path()?
         tie(c, false)?
-        leave(p.net, p.binds.any({ b => !b.over.is_empty() }))?
+        leave(p.binds.any({ b => !b.over.is_empty() }))?
+        if p.net { open_way(c, (std.num.parse_u64(line) ?? fail NoCage { why: "there is nobody at the door" }).to_i32())? }
         let exit = std.sys.run_raw_inherit(half(me, "cage-inner", text)?, as_is())?
         code_of(exit)
     } catch {
@@ -72,6 +79,17 @@ pub fn outer() -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, s
         std.Malformed { .. } => refused("the plan is damaged")
         std.sys.IoError { kind, path } => refused("$path: $kind")
     }
+}
+
+/// Opens the socket of the way out in the new network and hands it to the door. It knows when this part has ended,
+/// because then the line is closed.
+priv fn open_way(c: Calls, line: i32) needs { Kernel, std.os.Libc, std.sys.Net } fails { NoCage, std.sys.IoError } {
+    try { closes(c, line)? } catch { std.os.Errno { code } => fail no("the way out", std.os.Errno { code }) }
+    let way = std.sys.Net.listen(std.sys.SocketAddr.localhost(WAY_PORT), std.sys.ListenOptions { backlog: 4096 })?
+    defer std.sys.Net.close_quiet(move way)
+    // So that nobody waits there for a connection that has gone away again.
+    std.sys.Net.set_nonblocking(way, true)?
+    hand_over(c, line, way.borrow().raw_fd())?
 }
 
 priv fn refused(why: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("no sandbox, so nothing ran: $why. What to do about it: bloodbank doctor"); NOT_BUILT }
@@ -89,8 +107,7 @@ pub fn inner() -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, s
         guard_self()
         give_up(c)?
         rule(c, p)?
-        // With the network of this computer, sockets of its other programs would be in reach too.
-        silence(c, !p.net || rules_version() >= 6)?
+        silence(c)?
         let env = std.sys.EnvMap.empty()
         for e in p.env { let at = e.find("=") ?? 0; env = env.set(e[0..at], e[at + 1..e.len()])? }
         program = found(p.run[0], env.get("PATH") ?? "/usr/bin:/bin")

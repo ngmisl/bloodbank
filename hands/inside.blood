@@ -184,7 +184,8 @@ fn fetch(a: FetchArgs, max: u64) -> str needs { std.sys.Fs, std.sys.Process } fa
     let kind = ""
     for hop in 0u64..8 {
         if !bloodbank.models.is_plain_url(url) { fail Cannot { why: "$url is no plain web address. It starts with https:// or http://, then only letters, digits, dots and hyphens up to the first slash, and has no spaces" } }
-        let args: Vec<str> = ["-q", "-sS", "-g", "--proto", "=http,https", "--connect-timeout", "20", "--max-time", "120", "--max-filesize", "50000000", "--compressed", "-A", "bloodbank", "-H", "Accept: text/markdown, text/html;q=0.9, */*;q=0.5", "-o", file.clone(), "-w", "%{http_code}\n%{content_type}\n%{redirect_url}\n", "--url", url.clone()]
+        // Also addresses of this computer go to the proxy, which says why they are closed.
+        let args: Vec<str> = ["-q", "-sS", "-g", "--noproxy", "", "--proto", "=http,https", "--connect-timeout", "20", "--max-time", "120", "--max-filesize", "50000000", "--compressed", "-A", "bloodbank", "-H", "Accept: text/markdown, text/html;q=0.9, */*;q=0.5", "-o", file.clone(), "-w", "%{http_code}\n%{content_type}\n%{redirect_url}\n", "--url", url.clone()]
         let o = try { std.sys.run_bytes(std.sys.Command { program: "curl", args, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0 }, 100000)? } catch {
             std.sys.IoError { kind: .NotFound, .. } => fail Cannot { why: "the program curl is not here" }
             _ => ?

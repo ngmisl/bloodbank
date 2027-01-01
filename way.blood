@@ -1,0 +1,262 @@
+namespace bloodbank.cage
+
+// The rules of the way out: which addresses a command with internet may reach, and how it asks for one. Nothing in
+// this file touches the network; `door.blood` does.
+
+/// Where commands find the way out, on the loopback of their own network.
+pub const WAY_PORT: u16 = 25663
+pub const WAY: str = "http://127.0.0.1:25663"
+
+/// A network that this computer is part of.
+@derive(Copy, Eq, Show)
+pub struct Near { at: [u8; 16], bits: u64 }
+
+/// Not for everyone, by IANA's lists of addresses with a special purpose, and two that are ordinary addresses but lead to
+/// the services of a cloud for its own machines.
+priv const CLOSED: [(str, u64, str); 29] = [
+    ("0.0.0.0", 8, "it stands for this computer"), ("127.0.0.0", 8, "it is this computer"), ("::", 128, "it stands for this computer"), ("::1", 128, "it is this computer")
+    ("10.0.0.0", 8, "a private address"), ("172.16.0.0", 12, "a private address"), ("192.168.0.0", 16, "a private address"), ("100.64.0.0", 10, "a private address")
+    ("fc00::", 7, "a private address"), ("fec0::", 10, "a private address")
+    ("169.254.0.0", 16, "an address of this network only, also for the keys of cloud machines"), ("fe80::", 10, "an address of this network only")
+    ("168.63.129.16", 32, "an address for cloud machines only")
+    ("224.0.0.0", 4, "it stands for many computers"), ("ff00::", 8, "it stands for many computers")
+    ("192.0.0.0", 24, RESERVED), ("192.0.2.0", 24, RESERVED), ("192.88.99.0", 24, RESERVED), ("198.18.0.0", 15, RESERVED), ("198.51.100.0", 24, RESERVED), ("203.0.113.0", 24, RESERVED), ("240.0.0.0", 4, RESERVED)
+    // Teredo and other tunnels, tests, examples, and 6to4: each can hold an address of the older kind.
+    ("2001::", 23, RESERVED), ("2001:db8::", 32, RESERVED), ("2002::", 16, RESERVED), ("3fff::", 20, RESERVED)
+    ("64:ff9b:1::", 48, RESERVED), ("100::", 64, RESERVED), ("5f00::", 16, RESERVED)
+]
+priv const RESERVED: str = "a reserved address"
+
+/// Both kinds of addresses in one form, in which the older ones start with `::ffff:`.
+pub fn wide(ip: std.sys.IpAddr) -> [u8; 16] {
+    match ip {
+        .V6(x) => x.octets()
+        .V4(x) => { let o = x.octets(); [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, o[0], o[1], o[2], o[3]] }
+    }
+}
+
+priv fn is_old(at: [u8; 16]) -> bool { same(at, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0], 96) }
+
+/// Whether the first so many bits are the same.
+priv fn same(a: [u8; 16], b: [u8; 16], bits: u64) -> bool {
+    let left = bits
+    for i in 0u64..16 {
+        if left == 0 { return true }
+        let n = std.num.min<u64>(left, 8)
+        if (a[i] ^ b[i]) >> (8 - n).to_u8() != 0 { return false }
+        left -= n
+    }
+    true
+}
+
+/// Why a command may not reach this address, or nothing if it may.
+pub fn closed(ip: std.sys.IpAddr, near: [Near]) -> Option<str> {
+    let at = wide(ip)
+    // NAT64: an address of the older kind, for networks that only have the newer one.
+    if same(at, [0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 96) { at[1] = 0; at[2] = 0; at[3] = 0; at[10] = 255; at[11] = 255 }
+    for (from, bits, why) in CLOSED {
+        // A mistake in the list closes everything.
+        let net = std.sys.IpAddr.parse(from) ?? return .Some("the rules are damaged")
+        if same(at, wide(net), if net is .V4(_) { bits + 96 } else { bits }) { return .Some(why.clone()) }
+    }
+    // All public addresses of the newer kind start with these three bits. The rest is reserved.
+    if !is_old(at) && at[0] >> 5 != 1 { return .Some(RESERVED.clone()) }
+    for n in near { if same(at, n.at, n.bits) { return .Some("it belongs to this computer or the network around it") } }
+    .None
+}
+
+priv fn u16_at(b: [u8], i: u64) -> u64 { b[i].to_u64() | b[i + 1].to_u64() << 8 }
+priv fn u32_at(b: [u8], i: u64) -> u64 { u16_at(b, i) | u16_at(b, i + 2) << 16 }
+
+/// The question to the kernel for all addresses of this computer.
+pub fn ask_near() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(24); b.push_u16_le(22); b.push_u16_le(0x301); b.push_u32_le(1); b.push_u32_le(0)
+    b.push_u64_le(0)
+    b.view_of().to_vec()
+}
+
+/// Reads one piece of the kernel's answer. Gives whether it was the last one.
+pub fn read_near(b: [u8], mut out: Vec<Near>) -> bool fails { std.Malformed } {
+    let i: u64 = 0
+    while i + 16 <= b.len() {
+        let size = u32_at(b, i)
+        let kind = u16_at(b, i + 4)
+        if size < 16 || i + size > b.len() { fail std.Malformed { at: i } }
+        // The list changed while the kernel was reading it out.
+        if u16_at(b, i + 6) & 0x10 != 0 { fail std.Malformed { at: i } }
+        if kind == 3 { return true }
+        if kind != 20 || size < 24 { fail std.Malformed { at: i } }
+        let bits = b[i + 17].to_u64()
+        let at = i + 24
+        while at + 4 <= i + size {
+            let n = u16_at(b, at)
+            if n < 4 || at + n > i + size { fail std.Malformed { at } }
+            // 1: the address with its network, or the other end of a line. 2: the address of this end.
+            let what = u16_at(b, at + 2)
+            if what == 1 || what == 2 {
+                if n == 8 { out.push(Near { at: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, b[at + 4], b[at + 5], b[at + 6], b[at + 7]], bits: if what == 1 { std.num.min<u64>(bits, 32) + 96 } else { 128 } }) }
+                if n == 20 {
+                    let a: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                    for k in 0u64..16 { a[k] = b[at + 4 + k] }
+                    // Devices at home have public addresses of this kind, often in several networks side by side. A
+                    // provider gives out /48 to /64 for all of them.
+                    out.push(Near { at: a, bits: if a[0] >> 5 == 1 { std.num.min<u64>(bits, 48) } else { std.num.min<u64>(bits, 128) } })
+                }
+            }
+            at += (n + 3) / 4 * 4
+        }
+        i += (size + 3) / 4 * 4
+    }
+    false
+}
+
+/// What a program asks of the way out.
+@derive(Eq, Show)
+pub struct Asked {
+    host: str
+    port: u16
+    /// A line to the other side. Otherwise a single request without encryption, and `first` is what goes there.
+    line: bool
+    first: Vec<u8> = []
+}
+
+/// How long a request may be, without what it sends.
+pub const LONGEST: u64 = 65536
+
+/// Where the head of a request ends, if it is all there.
+pub fn head_end(b: [u8]) -> Option<u64> {
+    let i: u64 = 3
+    while i < b.len() {
+        if b[i] == 10 && b[i - 1] == 13 && b[i - 2] == 10 && b[i - 3] == 13 { return .Some(i + 1) }
+        i += 1
+    }
+    .None
+}
+
+/// `host:port`, also with a name before an @ and with an address in brackets. Only signs that names and addresses have,
+/// because the host is shown to people.
+priv fn place(text: str, usual: u16) -> Option<(str, u16)> {
+    let t = text[(try { text.rfind("@")? + 1 } catch { _ => 0 })..text.len()]
+    let end = t.len()
+    let host = t.clone()
+    let rest = ""
+    if t.starts_with("[") {
+        end = t.find("]") ?? return .None
+        host = t[1..end].clone()
+        rest = t[end + 1..t.len()].clone()
+        if !((try std.sys.IpAddr.parse(host)) is .Ok(.V6(_))) { return .None }
+    } else if (try t.find(":")) is .Ok(at) { host = t[0..at].clone(); rest = t[at..t.len()].clone() }
+    if host.is_empty() || host.len() > 253 { return .None }
+    for b in std.bytes.of_str(host) { if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_' || b == ':') { return .None } }
+    if rest.is_empty() || rest == ":" { return if usual == 0 { .None } else { .Some((host, usual)) } }
+    if !rest.starts_with(":") { return .None }
+    let port = std.num.parse_u64(rest[1..rest.len()]) ?? 0
+    if port == 0 || port > 65535 { .None } else { .Some((host, port.to_u16())) }
+}
+
+priv fn starts(b: [u8], with: str) -> bool {
+    let w = std.bytes.of_str(with)
+    if b.len() < w.len() { return false }
+    for i in 0..w.len() { if std.text.ascii_lower(b[i]) != w[i] { return false } }
+    true
+}
+
+/// Reads the head of a request, up to and with the empty line. Says what is wrong if it can't be done.
+pub fn asked(head: [u8]) -> Result<Asked, str> {
+    let lines: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 1..head.len() { if head[i] == 10 && head[i - 1] == 13 { lines.push((from, i - 1)); from = i + 1 } }
+    let no: Result<Asked, str> = .Err("this is a proxy: it takes `CONNECT host:port` and addresses that start with http://")
+    if lines.len() == 0 { return no }
+    let words: Vec<str> = (std.text.from_utf8_slice(head[lines[0].0..lines[0].1]) ?? "").split(" ")
+    if words.len() != 3 || !words[2].starts_with("HTTP/1.") { return no }
+    if words[0] == "CONNECT" {
+        let .Some((host, port)) = place(words[1], 0) else { return no }
+        return .Ok(Asked { host, port, line: true })
+    }
+    if !starts(std.bytes.of_str(words[1]), "http://") { return no }
+    let url = words[1][7..words[1].len()]
+    let end: u64 = 0
+    while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' && url.byte(end) != '#' { end += 1 }
+    let named_as = url[0..end].clone()
+    let .Some((host, port)) = place(named_as, 80) else { return no }
+    let b = std.bytes.Bytes.new()
+    b.push_str("${words[0]} ${if end < url.len() && url.byte(end) == '/' { "" } else { "/" }}${url[end..url.len()]} ${words[2]}\r\n")
+    let named = false
+    for (a, z) in lines[1..lines.len()] {
+        let l = head[a..z]
+        if l.len() == 0 { break }
+        // These are between the program and this proxy. One request for each connection, because the next one may be for
+        // another host.
+        if starts(l, "connection:") || starts(l, "proxy-") || starts(l, "keep-alive:") { continue }
+        if starts(l, "host:") { named = true }
+        b.push_bytes(l); b.push_str("\r\n")
+    }
+    if !named { b.push_str("Host: $named_as\r\n") }
+    b.push_str("Connection: close\r\n\r\n")
+    .Ok(Asked { host, port, line: false, first: b.view_of().to_vec() })
+}
+
+/// The proxy that this computer itself needs to get out.
+@derive(Eq, Show)
+pub struct Beyond { host: str, port: u16, login: str = "" }
+
+/// Reads its address as it stands in the environment. Nothing if there is none.
+pub fn beyond(url: str) -> Result<Option<Beyond>, str> {
+    let u = url.trim()
+    if u.is_empty() { return .Ok(.None) }
+    let scheme = try { u[0..u.find("://")?].lower() } catch { _ => "http" }
+    // Without its address, because that can hold a password.
+    if scheme != "http" { return .Err("this computer reaches the internet through a proxy of the kind $scheme, and BloodBank can only go through one that starts with http://") }
+    let rest = if u.contains("://") { u[(u.find("://") ?? 0) + 3..u.len()].clone() } else { u.clone() }
+    rest = rest[0..rest.find("/") ?? rest.len()].clone()
+    let .Some((host, port)) = place(rest, 1080) else { return .Err("the address of this computer's own proxy can't be read") }
+    let login = if rest.contains("@") { std.enc.base64_str(unquoted(rest[0..rest.rfind("@") ?? 0]), .Standard) } else { "" }
+    .Ok(.Some(Beyond { host, port, login }))
+}
+
+/// `%40` is an @ in a name or password.
+priv fn unquoted(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() && digit(s.byte(i + 1)) is .Some(x) && digit(s.byte(i + 2)) is .Some(y) { out.push(x * 16 + y); i += 3; continue }
+        out.push(s.byte(i))
+        i += 1
+    }
+    out
+}
+
+priv fn digit(b: u8) -> Option<u8> {
+    let l = std.text.ascii_lower(b)
+    if l >= '0' && l <= '9' { .Some(l - '0') } else if l >= 'a' && l <= 'f' { .Some(l - 'a' + 10) } else { .None }
+}
+
+/// What goes to that proxy: a line to this address, which was looked at here. So it has no name to look up again.
+pub fn ask_beyond(to: std.sys.SocketAddr, b: Beyond) -> str {
+    let at = to.text()
+    "CONNECT $at HTTP/1.1\r\nHost: $at\r\n${if b.login.is_empty() { "" } else { "Proxy-Authorization: Basic ${b.login}\r\n" }}\r\n"
+}
+
+/// An answer of this proxy itself.
+pub fn answer_with(code: str, text: str) -> str { "HTTP/1.1 $code\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nContent-Length: ${text.len() + 1}\r\n\r\n$text\n" }
+
+/// What commands, and the model that reads along, are told about an address that is closed. And once, what that means.
+pub fn sorry(host: str, ip: str, why: str) -> str { "bloodbank: no way to ${if host == ip { host.clone() } else { "$host ($ip)" }}: $why." }
+pub const RULE: str = "With internet, commands reach public addresses only, nothing on this computer or around it, so trying again will not help. What a command starts itself answers at 127.0.0.1, without the proxy."
+
+/// What a model is told when a program complains about the network in a way that says nothing about the reason here. Without
+/// it, a model tries the same again or looks for a server that is down. Empty if there is nothing to say.
+pub fn hint(said: str, net: bool) -> str {
+    let end = said.len()
+    let last = said[said.floor_char_boundary(end - std.num.min<u64>(end, 20000))..end].clone()
+    let t = std.text.ascii_lower_str(last)
+    if net && ["could not resolve host", "temporary failure in name resolution", "name or service not known", "network is unreachable", "enetunreach", "eai_again", "unknownhostexception", "no address associated with hostname"].any({ x => t.contains(x) }) {
+        return "[The way to the internet is the proxy in HTTP_PROXY and HTTPS_PROXY, for http, https and git over https. What goes past it has none: ssh, UDP, looking up names, and programs that don't know these settings. So the same command will fail again.]"
+    }
+    if ["127.0.0.1", "localhost", "::1"].any({ x => t.contains(x) }) && ["connection refused", "econnrefused", "could not connect to server", "couldn't connect to server"].any({ x => t.contains(x) }) {
+        return "[Commands have a network of their own: at 127.0.0.1 is only what the same command started, and no other program on this computer.]"
+    }
+    ""
+}
