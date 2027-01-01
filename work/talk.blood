@@ -15,6 +15,8 @@ pub struct Head {
     longest: u64
     thinks: bool = false
     mark: str
+    /// How it began, in the user's words. For a conversation that goes on from a handover.
+    title: str = ""
 }
 
 /// Something that was said. `items` is what the service gets of it, word for word.
@@ -32,6 +34,10 @@ pub struct Talk {
     /// How long the conversation is: what the service counted last, and an estimate of what came after.
     used: u64 = 0
     fresh: u64 = 0
+    /// How long it was at the first answer: the instructions, the tools, and what it began with.
+    base: u64 = 0
+    /// It went on in another file, because it was cleaned.
+    moved: bool = false
     /// Of the whole work, for the user.
     input: u64 = 0
     cached: u64 = 0
@@ -61,7 +67,8 @@ pub fn Talk.load(file: str) -> Talk needs { std.sys.Fs } fails { Lost } {
         // The last line may be half written.
         let l = try { std.json.decode<Line>(rows[i])? } catch { _ => break }
         for x in l.items { t.items.push(x.clone()) }
-        if l.used > 0 { t.used = l.used }
+        if l.used > 0 { t.used = l.used; if t.base == 0 { t.base = l.used } }
+        if l.who == "moved" { t.moved = true; continue }
         if l.who == "session" { t.session = l.text.clone() }
         // The user changed how hard the model thinks. Nothing that was said.
         if l.who == "effort" { t.head.effort = l.text; continue }
@@ -83,12 +90,19 @@ pub fn Talk.add(mut t: Talk, move l: Line) needs { std.sys.Fs } fails { Lost } {
     t.lines.push(move l)
 }
 
-priv fn Talk.keep(t: Talk, l: Line) needs { std.sys.Fs } fails { Lost } {
+fn Talk.keep(t: Talk, l: Line) needs { std.sys.Fs } fails { Lost } {
     try {
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(t.file), .Append, 0o600)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, "${std.json.encode(l)}\n")?
     } catch { std.sys.IoError { kind, path } => fail Lost { why: "the conversation can't be kept: $path: $kind" } }
+}
+
+/// How it began, in the user's words.
+pub fn Talk.title(t: Talk) -> str {
+    if !t.head.title.is_empty() { return t.head.title.clone() }
+    for l in t.lines { if l.who == "user" { return bloodbank.models.first_chars(l.text.replace("\n", " "), 200) } }
+    ""
 }
 
 /// The conversations of a project, the newest first.
@@ -114,7 +128,7 @@ pub fn tale(t: Talk, table: bloodbank.tokens.Table, max: u64) -> str {
     while i > 0 {
         i -= 1
         let l = t.lines[i]
-        if l.who == "session" || l.text.trim().is_empty() { continue }
+        if l.who == "session" || l.who == "shaken" || l.text.trim().is_empty() { continue }
         let row = "${l.who}: ${bloodbank.models.first_chars(l.text, if l.who == "tools" { 600 } else { 3000 })}"
         let n = bloodbank.tokens.count(table, row) + 1
         if n > left { break }

@@ -11,6 +11,8 @@ pub enum Part {
     /// Tools of an earlier conversation, of which only a line each is known.
     Did { text: str }
     Note { text: str, bad: bool = false }
+    /// Room was made in the conversation: how full it was and is, in percent, and what it goes on from.
+    Cleaned { way: str, before: u64, after: u64, text: str = "", done: bool = false }
     /// What a turn cost.
     Sums { text: str }
 }
@@ -42,13 +44,14 @@ pub fn Card.laid(mut c: Card, width: u64) {
             out
         }
         .Note { text, bad } => note_rows(text, bad, width)
+        .Cleaned { way, before, after, text, done } => cleaned_rows(way, before, after, text, done, c.open, width)
         .Sums { text } => [row([bit(cut(text, width), .Faint)])]
     }
     c.width = width
 }
 
 /// Can it be opened and closed?
-pub fn Card.folds(c: Card) -> bool { c.part is .Thought { .. } | .Tool { .. } }
+pub fn Card.folds(c: Card) -> bool { c.part is .Thought { .. } | .Tool { .. } | .Cleaned { way: "Handover", done: true, .. } }
 pub fn Card.runs(c: Card) -> bool { c.part is .Tool { done: false, .. } }
 
 priv fn user_rows(text: str, width: u64) -> Vec<Row> {
@@ -71,6 +74,34 @@ priv fn note_rows(text: str, bad: bool, width: u64) -> Vec<Row> {
     }
     out
 }
+
+priv fn cleaned_rows(way: str, before: u64, after: u64, text: str, done: bool, open: bool, width: u64) -> Vec<Row> {
+    let handover = way == "Handover"
+    let share = if before == 0 && after == 0 { "" } else if done { "$before % → $after %" } else { "$before % full" }
+    let todos = bloodbank.work.todos_in(text)
+    let left: u64 = 0
+    for (is_done, _) in todos { if !is_done { left += 1 } }
+    let end = if !done { "the model writes down what matters" } else if todos.len() == 0 { "" } else if left == 0 { "all done" } else { "$left open ${if left == 1 { "todo" } else { "todos" }}" }
+    let head: Vec<Bit> = [bit(if !done { "◌ " } else if !handover { "● " } else if open { "▾ " } else { "▸ " }, .Accent), bit(way, .Title, true), bit("  $share", .Quiet)]
+    let out: Vec<Row> = [Row { bits: cut_bits(head, width), end: if end.is_empty() || all_wide(head) + wide(end) + 4 > width { [] } else { [bit(end, .Faint)] } }]
+    if !done { return out }
+    let inner = width - 2
+    if open {
+        for r in page(text, inner) { let m: Vec<Bit> = [bit("│ ", .Faint)]; for b in r.margin { m.push(b.clone()) }; out.push(Row { bits: r.bits.clone(), margin: m, ground: r.ground }) }
+        return out
+    }
+    if !handover { for r in wrap([bit(text, .Quiet)], inner) { out.push(Row { bits: r.clone(), margin: [bit("  ", .Faint)] }) }; return out }
+    let shown: u64 = 0
+    for (is_done, what) in todos {
+        if is_done { continue }
+        if shown == TODOS && left > TODOS + 1 { out.push(row([bit("  … ${left - TODOS} more", .Faint)])); break }
+        out.push(row(cut_bits([bit("  ☐ ", .Accent), bit(what.replace("**", "").replace("`", ""), .Text)], width)))
+        shown += 1
+    }
+    out
+}
+
+const TODOS: u64 = 8
 
 priv fn thought_rows(text: str, seconds: u64, done: bool, open: bool, width: u64) -> Vec<Row> {
     let all: Vec<Vec<Bit>> = []

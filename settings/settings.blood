@@ -49,6 +49,17 @@ pub struct Settings {
     model: str = ""
     /// How hard it thinks: low, medium, high and so on. Empty: as the model likes.
     effort: str = ""
+    // What these mean, and what they may be, stands in `items`.
+    context: u64 = 45
+    memory: bool = true
+    cells: str = "auto"
+    cells_at_once: u64 = 4
+    cells_model: str = ""
+    cells_think: str = ""
+    cells_minutes: u64 = 30
+    output: u64 = 6000
+    net: str = "ask"
+    look: str = "auto"
     services: std.Map<str, Service> = std.Map.new()
     mcp: std.Map<str, Server> = std.Map.new()
     search: Vec<Search> = []
@@ -67,24 +78,37 @@ pub fn load(dir: str) -> Settings needs { std.sys.Fs } fails { Wrong } {
         std.sys.IoError { kind, .. } => fail Wrong { why: "$file: $kind" }
         std.Malformed { .. } => fail Wrong { why: "$file is no text" }
     }
-    try { std.json.decode<Settings>(text)? } catch {
+    let s = try { std.json.decode<Settings>(text)? } catch {
         std.json.Bad { at, field, expected, .. } => {
             let line = std.text.count(text[0..std.num.min(at, text.len())], "\n") + 1
             fail Wrong { why: "$file, line $line: ${field ?? "this"} is not right, expected is $expected" }
         }
     }
+    if wrong_in(s) is .Some(why) { fail Wrong { why: "$file: $why" } }
+    s
 }
 
 /// Writes one text, such as the model, into the settings and leaves everything else there as it is.
-pub fn set_one(dir: str, name: str, value: str) needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+pub fn set_one(dir: str, name: str, value: str) needs { std.sys.Fs } fails { Wrong, std.sys.IoError } { put(dir, name, if value.is_empty() { "" } else { std.json.encode(value) })? }
+
+/// The same with any value, as JSON. An empty one takes the setting out of the file, so that the usual counts.
+fn put(dir: str, key: str, json: str) needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
     let file = "$dir/settings.json"
     let text = if std.sys.Fs.exists(file)? { std.sys.Fs.read_text(file) ?? "" } else { "{}" }
-    let out: Vec<str> = if value.is_empty() { [] } else { ["${std.json.encode(name)}:${std.json.encode(value)}"] }
+    let out: Vec<str> = []
+    let there = false
+    let line = "${std.json.encode(key)}:$json"
     try {
         let d = std.json.Doc.parse(text)?
         let n = d.root()
         let all = n.fields()
-        while all.next(n) is .Some(f) { if f.key_str() != name { out.push("${std.json.encode(f.key_str())}:${f.value.encode()}") } }
+        while all.next(n) is .Some(f) {
+            if f.key_str() != key { out.push("${std.json.encode(f.key_str())}:${f.value.encode()}"); continue }
+            // It stays where the user put it.
+            if !json.is_empty() && !there { out.push(line.clone()) }
+            there = true
+        }
+        if !there && !json.is_empty() { out.push(line) }
         std.sys.Fs.make_dir_all(dir)?
         private_file(file, "${std.json.format_pretty("{${std.text.join(out, ",")}}")?}\n")?
     } catch { std.json.Bad { .. } => fail Wrong { why: "$file is no JSON" }, _ => ? }

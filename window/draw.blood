@@ -339,19 +339,39 @@ priv fn list(mut w: Window, mut v: tui.View<Msg>, l: Look, wide_: u64, high: u64
     let (title, keys_): (str, str) = match w.menu {
         .Levels => ("How hard should it think?", "enter this conversation   ctrl-s always   esc close")
         .Models => if w.list.service.is_empty() { ("Which service?", "enter shows its models   esc close") } else { ("Which model? ${w.list.service}", "enter this conversation   ctrl-s always   esc close") }
+        .Settings => ("Settings", "enter changes one   esc close")
+        .Setting => ("${w.setting}", "enter sets it   esc back")
         _ => ("Earlier conversations here", "enter opens   esc close")
     }
-    if w.menu == .Levels { rows.push(row([bit(w.model, .Quiet)])); rows.push(blank()) }
+    if !w.setting.is_empty() && (w.menu == .Levels || w.menu == .Models) { title = "${w.setting}: $title"; keys_ = if w.menu == .Models && w.list.service.is_empty() { "enter shows its models   esc back" } else { "enter sets it for good   esc back" } }
+    if w.menu == .Setting {
+        if w.meant() is .Some(s) { for r in wrap([bit(s.about, .Quiet)], inner) { rows.push(row(r.clone())) } }
+        if w.list.free { rows.push(row([bit("› ", .Accent, true), bit(w.list.words, .Text), bit("▏", .Accent), bit(if w.list.words.is_empty() { "or type a number" } else { "" }, .Faint)])) }
+        rows.push(blank())
+    } else if w.menu == .Levels { rows.push(row([bit(w.model, .Quiet)])); rows.push(blank()) }
     else { rows.push(row([bit("› ", .Accent, true), bit(w.list.words, .Text), bit("▏", .Accent), bit(if w.list.words.is_empty() { "type to find" } else { "" }, .Faint)])); rows.push(blank()) }
     if !w.list.note.is_empty() { for r in wrap([bit(w.list.note, .Warn)], inner) { rows.push(row(r.clone())) }; if w.list.all.len() > 0 { rows.push(blank()) } }
     if w.list.waits { rows.push(row([bit("${tui.kit.spinner_glyph(w.frame)} ", .Accent), bit(if w.working { "As soon as this answer is done" } else { "One moment" }, .Quiet)])) }
     else if fit.len() == 0 && w.list.all.len() > 0 { rows.push(row([bit("Nothing fits these words.", .Quiet)])) }
-    let most = std.num.max<u64>(less(high, rows.len() + 6), 1)
+    // All of what the chosen one is for, in the room that the longest needs.
+    let more: Vec<Row> = []
+    if w.menu == .Settings && !w.list.waits && fit.len() > 0 && high >= 26 {
+        more.push(blank())
+        for r in wrap([bit(w.list.all[fit[at]].about, .Quiet)], inner) { more.push(row(r.clone())) }
+        let least: u64 = 0
+        for c in w.list.all { least = std.num.max<u64>(least, wrap([bit(c.about, .Quiet)], inner).len()) }
+        while more.len() < least + 1 { more.push(blank()) }
+    }
+    let most = std.num.max<u64>(less(high, rows.len() + more.len() + 6), 1)
     let seen = std.num.min<u64>(fit.len(), std.num.min<u64>(most, 16))
     let from = if at + 1 > seen { at + 1 - seen } else { 0 }
     let names: u64 = 0
     for i in fit { names = std.num.max<u64>(names, wide(w.list.all[i].name)) }
     names = std.num.min<u64>(names, inner * 6 / 10)
+    let values: u64 = 0
+    for i in fit { values = std.num.max<u64>(values, wide(w.list.all[i].value)) }
+    values = std.num.min<u64>(values, 24)
+    let now = if w.menu == .Setting { match w.meant() { .Some(s) => if s.value.is_empty() { "default" } else { s.value.clone() }, _ => "" } } else { "" }
     v.overlay("menu", over(l, width)) { mut v =>
         edge(mut v, l, title, width, 0, true, .Faint)
         for r in rows { framed(mut v, l, r, width, 0, .Faint) }
@@ -359,18 +379,20 @@ priv fn list(mut w: Window, mut v: tui.View<Msg>, l: Look, wide_: u64, high: u64
             let c = w.list.all[fit[i]]
             let on = i == at
             let bits: Vec<Bit> = []
-            let mark: str = if w.menu == .Levels { if (if c.name == "default" { w.effort.is_empty() } else { c.name == w.effort }) { "● " } else { "  " } } else if w.menu == .Models && !w.list.service.is_empty() { if c.name == w.model { "● " } else { "  " } } else { "" }
+            let mark: str = if w.menu == .Levels { if (if c.name == "default" { w.effort.is_empty() } else { c.name == w.effort }) { "● " } else { "  " } } else if w.menu == .Models && !w.list.service.is_empty() { if c.name == w.model { "● " } else { "  " } } else if w.menu == .Setting { if c.name == now { "● " } else { "  " } } else { "" }
             if !mark.is_empty() { bits.push(bit(mark, .Good)) }
             if w.menu == .Levels { for b in bars(c.name) { bits.push(b.clone()) }; bits.push(bit("  ", .Text)) }
             if w.menu == .Talks { bits.push(bit(cut(c.about, inner), if on { .Title } else { .Text }, on)) } else {
                 let name = cut(c.name, names)
                 bits.push(bit(name, if on { .Title } else { .Text }, on))
                 bits.push(bit(spaces(names - wide(name) + 2), .Text))
+                if values > 0 { let v = cut(c.value, values); bits.push(bit(v, .Accent)); bits.push(bit(spaces(values - wide(v) + 2), .Text)) }
                 bits.push(bit(c.about, .Quiet))
             }
             framed(mut v, l, Row { bits: cut_bits(bits, inner), ground: if on { .Chosen } else { .None } }, width, 0, .Faint)
             v.on_click(.Hit { what: .Pick { at: i } })
         }
+        for r in more { framed(mut v, l, r, width, 0, .Faint) }
         if fit.len() > seen { framed(mut v, l, row([bit("${at + 1} of ${fit.len()}", .Faint)]), width, 0, .Faint) }
         edge(mut v, l, keys_, width, 0, false, .Faint)
     }

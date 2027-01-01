@@ -4,7 +4,7 @@
 
 A test that this computer has nothing for is left out and named at the end. On GitHub (CI is set) that is an error.
 """
-import concurrent.futures, json, os, shutil, signal, subprocess, sys, tempfile, time
+import concurrent.futures, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from service import Service
 
@@ -30,6 +30,35 @@ def echo(b, wire): return {"text": "GOT " + " | ".join(last_result(b, wire))}
 
 
 LONG = "x" * 60
+def size(b): return len(j(b, ensure_ascii=False)) // 3
+def lines(n): return "seq -f 'part %d line %%g' 1 700" % n
+
+
+def grows(b, wire):
+    """Every answer wants another long output."""
+    done = len(last_result(b, wire))
+    return {"thought": "one more", "calls": [("shell", j({"command": lines(done)}))], "used": size(b)}
+
+
+def looks(b, wire):
+    """Reads again what was shaken out."""
+    at = [x for x in (re.search(r"All of it: (/out/[0-9]+\.txt)\]$", r) for r in last_result(b, wire)) if x]
+    return {"calls": [("shell", j({"command": "sed -n '2p;699p' " + (at[0][1] if at else "nothing")}))], "used": size(b)}
+
+
+def talks(b, wire): return {"text": "word " * 6000, "thought": "hm", "calls": [("shell", j({"command": "echo small"}))], "used": size(b)}
+
+
+NOTES = """## What the user wants
+A file with the numbers.
+## Done
+One was printed.
+## Todos
+- [x] print one
+- [ ] write **the file**
+- [ ] run the tests
+## Next step
+Write the file."""
 SCRIPTS = {
     "hello": [{"text": "Grüße, 世界 🩸 and \"quotes\" \\ done"}],
     "tools": [{"thought": "Let me see…", "text": "I write a file.", "calls": [("write", j({"path": "a.txt", "text": "äöü\nline 2\n"})), ("shell", j({"command": "wc -l a.txt; pwd"}))]}, echo],
@@ -49,10 +78,13 @@ SCRIPTS = {
     "sleep": [{"calls": [("shell", j({"command": "echo started; sleep 60"})), ("shell", j({"command": "touch never"}))]}, echo],
     "full": [{"calls": [("shell", j({"command": "echo one"}))], "used": 8000}, {"text": "not reached"}],
     "You": [{"text": "going on with the notes"}],
-    "This": [{"text": "NOTES: the user wants the file; one was printed; next step is to say it. " * 3}],
+    "Write": [{"text": NOTES}],
+    "grow": [grows] * 5 + [looks, lambda b, w: {"text": "GOT " + last_result(b, w)[-1], "used": size(b)}],
+    "chatter": [talks] * 9,
     "toolong": [{"calls": [("shell", j({"command": "echo one"}))]}, {"status": (400, "This model's maximum context length is 9000 tokens", {})}],
     "again": [{"text": "second answer"}],
     "net": [{"calls": [("shell", j({"command": "echo out", "net": True}))]}, echo],
+    "long": [{"calls": [("shell", j({"command": "seq -f 'line %g of many' 1 3000"}))]}, echo],
     "secret": [{"calls": [("shell", j({"command": "env; cat .env; cat ~/.config/bloodbank/keys.json; ls -A ~"}))]}, echo],
     "patch": [{"calls": [("exec", "const r = await tools.apply_patch('*** Begin Patch\\n*** Add File: never\\n+hi\\n*** End Patch'); text(r)")]}, echo],
     "page": [{"calls": [("fetch", j({"url": "URL/page"}))]}, {"calls": [("fetch", j({"url": "URL/moved"})), ("fetch", j({"url": "URL/away"})), ("fetch", j({"url": "URL/long", "find": "needle"}))]}, echo],
@@ -99,6 +131,12 @@ class Case:
         r = subprocess.run([bank, *args], cwd=self.project, env={**self.env, **k.get("env", {})}, input=k.get("input", ""), capture_output=True, text=True, timeout=k.get("timeout", 25))
         self.out, self.err, self.code = r.stdout, r.stderr, r.returncode
         return self
+
+    def set(self, **k):
+        """Changes settings. `window` is how much the model can hold."""
+        file = self.home + "/.config/bloodbank/settings.json"; s = json.load(open(file))
+        if "window" in k: s["services"]["stand"]["window"] = k.pop("window")
+        json.dump({**s, **k}, open(file, "w")); return self
 
     def expect(self, code=0, has=(), hasnt=(), err=()):
         bad = []
@@ -152,20 +190,62 @@ def t_net_yes(w):
     c = Case("netyes", w)
     return c, c.run("run", "--net", "net please").expect(has=["out"], hasnt=["did not allow"])
 def t_secret(w): return simple("secret", w, hasnt=["topsecret", "STAND_KEY"])
+def t_set(w):
+    c = Case("set", w)
+    bad = c.run("set").expect(has=["context        45 %", "stand/big"], err=["bloodbank set NAME VALUE"])
+    bad += c.run("set", "net").expect(has=["net: ask", "always"])
+    bad += c.run("set", "context", "95").expect(code=2, err=["20 to 80 %"])
+    bad += c.run("set", "nix", "1").expect(code=2, err=["there is no setting nix", "cells_at_once"])
+    bad += c.run("set", "model", "nowhere/x").expect(code=2, err=["nowhere"])
+    bad += c.run("set", "net", "always").expect(has=["net: always"])
+    bad += c.run("set", "output=1000").expect(has=["output: 1000 tokens"])
+    bad += c.run("run", "net please").expect(has=["GOT out"], hasnt=["did not allow"])
+    bad += c.run("run", "long please").expect(has=["shortened from"])
+    short = len(c.out)
+    bad += c.run("set", "output", "default").expect(has=["6000"]) + c.run("run", "long please").expect()
+    if len(c.out) < short * 3: bad.append("output: %d and %d" % (short, len(c.out)))
+    s = json.load(open(c.home + "/.config/bloodbank/settings.json"))
+    if "output" in s or s["net"] != "always" or s["model"] != "stand/big": bad.append(str(s))
+    # What does not fit is said, not ignored.
+    c.set(context="much"); bad += c.run("run", "hello please").expect(code=2, err=["context"])
+    c.set(context=5); bad += c.run("run", "hello please").expect(code=2, err=["context"])
+    return c, bad
 def t_wrong_key(w):
     c = Case("wrongkey", w)
     return c, c.run("run", "hello", env={"STAND_KEY": "bad-key"}).expect(code=1, err=["does not accept the key", "bloodbank login stand"], hasnt=["bad-key"])
 def t_full(w):
     c = Case("full", w, {"model": "stand/small"})
-    bad = c.run("run", "full please").expect(has=["going on with the notes"], err=["writes notes"])
+    bad = c.run("run", "full please").expect(has=["going on with the notes"], err=["Handover: 8", "writes down what matters", "☐ write **the file**"], hasnt=["☐ print one"])
     first = c.service.seen[-1][1]
     text = j(first, ensure_ascii=False)
-    if "NOTES: the user wants" not in text or "full please" not in text: bad.append("the notes or the user's words are missing")
+    if "A file with the numbers." not in text or "full please" not in text: bad.append("the notes or the user's words are missing")
     return c, bad
 def t_toolong(w): 
     c = Case("toolong", w)
     bad = c.run("run", "toolong please").expect(has=["going on with the notes"], err=["too long for this model"])
     if "toolong please" not in j(c.service.seen[-1][1]): bad.append("the user's words are missing")
+    return c, bad
+def t_shake(w):
+    """Old output goes out at the share that is set, the last one stays, and the model can read the rest again."""
+    c = Case("shake", w).set(window=40000, context=50, output=10000); c.service.shakes = 1
+    bad = c.run("run", "grow please").expect(has=["GOT part 0 line 2\npart 0 line 699"], err=["Shake, 5", "went out of the conversation"], hasnt=["Handover"])
+    r = last_result(c.service.seen[-1][1], c.service.seen[-1][0])
+    if not all("Shaken out to make room. It began: part %d line 1 " % i in r[i] for i in (0, 1)) or "part 4 line 350" not in r[4]: bad.append("what went out: " + str([x[:60] for x in r]))
+    if c.service.shakes != 0: bad.append("shaken %d times" % (1 - c.service.shakes))
+    # It goes on with the shaken one, and its past stays as it is.
+    bad += c.run("run", "-c", "again please").expect(has=["second answer"])
+    if "Shaken out" not in j(c.service.seen[-1][1]): bad.append("went on with another conversation")
+    return c, bad
+def t_noshake(w):
+    c = Case("noshake", w).set(window=40000, context=0, output=3000)
+    return c, c.run("run", "grow please").expect(hasnt=["Shake", "Handover"])
+def t_handover(w):
+    """If old output is not what fills it, the model writes notes."""
+    c = Case("handover", w).set(window=40000, context=50)
+    bad = c.run("run", "chatter please").expect(has=["going on with the notes"], err=["Handover, ", "☐ run the tests"], hasnt=["Shake"])
+    if sum("Write a handover now" in j(b) for _, b in c.service.seen) != 1: bad.append("asked for notes not once")
+    last = j(c.service.seen[-1][1], ensure_ascii=False)
+    if "chatter please" not in last or "- [ ] run the tests" not in last or "word word" in last: bad.append("what it goes on from")
     return c, bad
 def t_again(w):
     c = Case("again", w)

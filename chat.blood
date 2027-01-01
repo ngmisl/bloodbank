@@ -6,7 +6,10 @@ priv const IN_CHAT: str = """
     /new            start over. The conversation so far stays on disk
     /model [NAME]   the model for the rest of this conversation. It gets notes on what was said
     /think [LEVEL]  how hard the model thinks: low, high and so on. Without a level: what there is
+    /shake          take old output of tools out of the conversation. It stays in files
+    /handover [..]  go on from a summary with the open todos. Words after it go into the summary
     /init           let the agent get to know this project. It writes what matters into AGENTS.md
+    /set [NAME VALUE]  everything that can be set, and changing it
     /net            commands and pages may use the internet from now on, until you leave
     /quit           leave. Ctrl-D does the same
 
@@ -41,7 +44,8 @@ priv fn chat_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.
 priv fn window_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
     let me = try { std.sys.Process.self_path()? } catch { _ => { tell("this program does not find itself. Try: bloodbank --plain"); return 2 } }
     let project = try { std.sys.Fs.resolve(".")? } catch { _ => { tell("this folder is gone"); return 2 } }
-    let e = bloodbank.window.run(me, args, project, std.text.join((options(args) ?? Options {}).words, " "))
+    let look = try { bloodbank.settings.load(config_dir())?.look } catch { bloodbank.settings.Wrong { why } => { tell(why); return 2 } }
+    let e = bloodbank.window.run(me, args, project, std.text.join((options(args) ?? Options {}).words, " "), look)
     if !e.why.is_empty() { tell(e.why) }
     if e.talked { let _ = try std.sys.Stdio.write_out("To go on with this conversation: bloodbank -c\n") }
     e.code
@@ -53,7 +57,8 @@ priv fn said_before(project: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } 
     let out: Vec<str> = []
     for i in 0u64..std.num.min(all.len(), 5) {
         let t = try { bloodbank.work.Talk.load(all[std.num.min(all.len(), 5) - 1 - i])? } catch { _ => continue }
-        for l in t.lines { if l.who == "user" && (out.len() == 0 || out[out.len() - 1] != l.text) { out.push(l.text.clone()) } }
+        // Each once: a conversation that was cleaned says the same again.
+        for l in t.lines { if l.who == "user" { out = out.filter({ x => x != l.text }); out.push(l.text.clone()) } }
     }
     out
 }
@@ -72,6 +77,7 @@ priv fn chat(o: Options, s: bloodbank.settings.Settings, g: bloodbank.gate.Gate,
 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let project = k.host.site.project.clone()
     let o = o.clone()
+    let s = s.clone()
     let g = g.clone()
     let past = said_before(project)
     let ends = std.sync.Atomic.new(0u64)
@@ -113,7 +119,21 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
             match words[0] {
                 "/help" => { show.note(IN_CHAT.trim()); continue }
                 "/quit" | "/exit" => return .Left
-                "/net" => { g.rules.push("net"); show.note("Commands and pages may use the internet now."); continue }
+                "/net" => { o.net = true; g.rules = rules_of(o, s); show.note("Commands and pages may use the internet now."); continue }
+                "/set" | "/settings" => {
+                    try { show.note(set_words(mut s, words[1..words.len()])?) } catch { bloodbank.settings.Wrong { why } => show.note(why), std.sys.IoError { kind, path } => show.note("$path: $kind") }
+                    if words.len() == 1 { show.note("Change one with: /set NAME VALUE") }
+                    take_on(s, o, t.head.model, mut k, mut g, mut m)
+                    continue
+                }
+                "/shake" | "/handover" => {
+                    let .Ok(watch) = (try std.sys.Signals.open([.Int, .Term, .Hup])) else { tell("the terminal does not work as it should"); return .Failed }
+                    let r = provide { bloodbank.gate.Here(watch, ends, g) } { if words[0] == "/shake" { shake_now(mut t, mut m, k, mut show) } else { hand_over_now(mut t, mut m, k, text[words[0].len()..text.len()].trim(), mut show) } }
+                    let _ = try std.sys.Signals.close(move watch)
+                    if ends.load(.Relaxed) > 0 { return .Stopped }
+                    if !r { return .Failed }
+                    continue
+                }
                 "/new" => other = t.head.model.clone()
                 "/init" => ()
                 "/think" | "/effort" => {
@@ -152,6 +172,36 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
         let _ = try std.sys.Signals.close(move watch)
         if ends.load(.Relaxed) > 0 { return .Stopped }
         if !r { return .Failed }
+    }
+}
+
+/// The user wants room. False: it can't go on.
+priv fn shake_now(mut t: bloodbank.work.Talk, mut m: Mind, k: bloodbank.work.Kit, mut show: bloodbank.screen.Screen) -> bool
+needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    t.input = 0
+    t.output = 0
+    if m.program is .Some(p) { show.note("${p.name} keeps this conversation itself, and cleans it itself. What you can do is: /handover"); return true }
+    try { if !bloodbank.work.shake(mut t, mut m.engine, k, std.u64.MAX, mut show)? { show.note("There is no old output of tools that would be worth it. For more room: /handover") }; true } catch { bloodbank.work.Lost { why } => { tell(why); false } }
+}
+
+/// The same with a summary.
+priv fn hand_over_now(mut t: bloodbank.work.Talk, mut m: Mind, k: bloodbank.work.Kit, words: str, mut show: bloodbank.screen.Screen) -> bool
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    t.input = 0
+    t.cached = 0
+    t.output = 0
+    t.before = 0
+    t.after = 0
+    if t.lines.len() == 0 { show.note("Nothing was said yet."); return true }
+    try {
+        match m.program {
+            .Some(p) => bloodbank.work.program_hand_over(mut t, p, k, "${store(t.head.project)}/ask-${std.sys.Process.pid()}", words, mut show)?
+            _ => bloodbank.work.hand_over(mut t, mut m.engine, k, "${t.file}.ask", words, mut show)?
+        }
+        true
+    } catch {
+        bloodbank.models.Trouble { why, stopped, .. } => { show.note(if stopped { "Stopped. The conversation stays as it was." } else { why }); true }
+        bloodbank.work.Lost { why } => { tell(why); false }
     }
 }
 

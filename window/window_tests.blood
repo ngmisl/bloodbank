@@ -353,3 +353,29 @@ test "what was given at the start is said once, when there is a model" {
     let _ = w.told(.Ready)
     assert sent(mut w).contains("\"/init\"")
 }
+
+test "room is made in the conversation" {
+    let w = begun()
+    says(mut w, "/shake")
+    assert sent(mut w) == "\"Shake\""
+    let _ = w.told(.Cleaned { way: "Shake", before: 46, after: 18, text: "5 old outputs of tools went out." })
+    let _ = w.told(.Ready)
+    let page = see(mut w, 100, 30)
+    assert page.contains("● Shake  46 % → 18 %") && page.contains("5 old outputs")
+    says(mut w, "/handover mind the tests")
+    assert sent(mut w) == "{\"Handover\":{\"words\":\"mind the tests\"}}" && w.working
+    let _ = w.told(.Cleaned { way: "Handover", before: 46, after: 46 })
+    assert see(mut w, 100, 30).contains("◌ Handover  46 % full")
+    let _ = w.told(.Cleaned { way: "Handover", before: 46, after: 3, text: "## Done\nThe plan.\n## Todos\n- [x] first\n- [ ] write **it**\n- [ ] test it" })
+    let _ = w.told(.Ready)
+    page = see(mut w, 100, 30)
+    assert page.contains("▸ Handover  46 % → 3 %") && page.contains("2 open todos") && page.contains("☐ write it") && !page.contains("☐ first") && !page.contains("The plan.") && !page.contains("◌")
+    assert click(mut w, "Handover  46")
+    assert see(mut w, 100, 30).contains("The plan.")
+    // One that was stopped leaves nothing behind.
+    says(mut w, "/handover")
+    let _ = w.told(.Cleaned { way: "Handover", before: 5, after: 5 })
+    let _ = w.told(.Note { text: "Stopped. The conversation stays as it was." })
+    let _ = w.told(.Ready)
+    assert !see(mut w, 100, 30).contains("◌")
+}

@@ -106,22 +106,37 @@ def t_stop():
 
 def t_commands():
     c = A.Case("commands", "chat"); t = Terminal(c, "--plain"); t.ready()
-    t.say("/help"); t.wait("/model [NAME]"); t.say("/nothing"); t.wait("There is no /nothing")
-    t.say("/model"); t.wait("Now it is stand/big"); t.say("/model nowhere/x"); t.wait("nowhere"); t.ready()
+    t.say("/help"); t.wait("/model [NAME]"); t.ready(); t.say("/nothing"); t.wait("There is no /nothing"); t.ready()
+    t.say("/model"); t.wait("Now it is stand/big"); t.ready(); t.say("/model nowhere/x"); t.wait("nowhere"); t.ready()
     t.say("hello please"); t.wait("Grüße"); t.ready()
     t.say("/model stand/small"); t.wait("Now with stand/small"); t.ready()
     t.say("hello please"); t.wait("Grüße"); t.ready()
     b = c.service.seen[-1][1]; assert b["model"] == "small" and "You take over" in str(users(c)[0]), users(c)
     t.say("/new"); t.wait("A new conversation"); t.ready(); t.say("hello please"); t.wait("Grüße"); t.ready()
     assert users(c) == ["hello please"], users(c)
-    t.say("/net"); t.wait("internet now"); t.say("net please"); t.wait("out\n"); assert "May it" not in t.text(); t.ready()
+    t.say("/net"); t.wait("internet now"); t.ready(); t.say("net please"); t.wait("out\n"); assert "May it" not in t.text(); t.ready()
+    t.type("\x04"); assert t.end() == 0
+
+def t_room():
+    """Settings, shake and handover, with words."""
+    c = A.Case("troom", "chat").set(window=40000, output=10000); t = Terminal(c, "--plain"); t.ready()
+    t.say("/set"); t.wait("cells_at_once"); t.wait("/set NAME VALUE"); t.ready()
+    t.say("/set context off"); t.wait("context: off"); t.ready(); t.say("/set context 200"); t.wait("20 to 80 %"); t.ready()
+    t.say("/shake"); t.wait("no old output"); t.ready(); t.say("/handover"); t.wait("Nothing was said"); t.ready()
+    t.say("grow please"); t.wait("GOT", 20); t.ready(); assert "Shake" not in t.text(), t.text()
+    c.service.shakes = 1; t.say("/shake"); t.wait("went out of the conversation"); t.ready(); t.say("hello please"); t.wait("Grüße"); t.ready(); assert "Shaken out" in str(c.service.seen[-1][1])
+    t.say("/handover mind the tests"); t.wait("Open todos:"); t.wait("☐ run the tests"); t.ready()
+    assert "The user says about it: mind the tests" in users(c)[-1], users(c)[-1][-300:]
+    t.say("hello please"); t.wait("Grüße"); t.ready(); u = users(c); assert len(u) == 2 and "A file with the numbers." in u[0] and "Shaken out" not in str(c.service.seen[-1][1]), u
+    # The internet, from now on.
+    t.say("/set net always"); t.wait("net: always"); t.ready(); t.say("net please"); t.wait("out\n"); assert "May it" not in t.text(); t.ready()
     t.type("\x04"); assert t.end() == 0
 
 def t_init():
     c = A.Case("tinit", "chat", scripts={"Get": [{"calls": [("write", json.dumps({"path": "AGENTS.md", "text": "The word is MARZIPAN."}))]}, {"text": "I wrote it."}], **A.SCRIPTS})
     t = Terminal(c, "init", "--plain", "mind the tests"); t.wait("I wrote it."); t.ready()
     assert "Get to know" in users(c)[0] and users(c)[0].endswith("The user adds: mind the tests"), users(c)
-    t.say("/help"); t.wait("/init "); t.say("/new"); t.wait("A new conversation"); t.ready(); t.say("hello please"); t.wait("Grüße"); t.ready()
+    t.say("/help"); t.wait("/init "); t.ready(); t.say("/new"); t.wait("A new conversation"); t.ready(); t.say("hello please"); t.wait("Grüße"); t.ready()
     assert "MARZIPAN" in str(c.service.seen[-1][1]["messages"][0])
     t.say("/init"); t.wait("I wrote it."); t.ready(); assert users(c)[-1].startswith("Get to know") and "The user adds" not in users(c)[-1]
     t.type("\x04"); assert t.end() == 0

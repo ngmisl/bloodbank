@@ -105,6 +105,43 @@ pub fn answered(w: Wire, results: [(str, str, bool)]) -> Vec<str> {
     out
 }
 
+/// The other way round: what was answered, out of the items of a conversation.
+pub fn results_in(w: Wire, items: [str]) -> Vec<(str, str, bool)> {
+    let out: Vec<(str, str, bool)> = []
+    for i in items {
+        try {
+            let d = std.json.Doc.parse(i)?
+            let n = d.root()
+            match w {
+                .Chat => if text_of(n, "role") == "tool" { out.push((text_of(n, "tool_call_id"), text_of(n, "content"), false)) }
+                .Responses => if text_of(n, "type") == "function_call_output" { out.push((text_of(n, "call_id"), text_of(n, "output"), false)) }
+                .Messages => if n.get("content") is .Some(list) {
+                    let all = list.elems()
+                    while all.next(list) is .Some(x) {
+                        if text_of(x, "type") == "tool_result" { out.push((text_of(x, "tool_use_id"), text_of(x, "content"), match x.get("is_error") { .Some(b) => b.as_bool() ?? false, _ => false })) }
+                    }
+                }
+            }
+        } catch { _ => () }
+    }
+    out
+}
+
+/// An answer of Claude without what it thought. Nothing if there is nothing else in it.
+pub fn without_thoughts(item: str) -> Option<str> {
+    try {
+        let d = std.json.Doc.parse(item)?
+        let n = d.root()
+        let .Some(list) = n.get("content") else { return .Some(item.clone()) }
+        if !list.is_array() { return .Some(item.clone()) }
+        let kept: Vec<str> = []
+        let all = list.elems()
+        while all.next(list) is .Some(x) { let k = text_of(x, "type"); if k != "thinking" && k != "redacted_thinking" { kept.push(raw(x)) } }
+        if kept.len() == 0 { return .None }
+        .Some("{\"role\":${q(text_of(n, "role"))},\"content\":[${std.text.join(kept, ",")}]}")
+    } catch { _ => .Some(item.clone()) }
+}
+
 pub fn path_of(w: Wire) -> str { match w { .Chat => "/chat/completions", .Responses => "/responses", .Messages => "/messages" } }
 
 /// The request for the next answer.

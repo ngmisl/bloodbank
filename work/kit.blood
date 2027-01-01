@@ -13,6 +13,8 @@ pub linear struct Kit {
     others: Vec<bloodbank.others.Server>
     /// The service of the model searches itself, so there is no need for a tool.
     searched: bool = false
+    /// How full a conversation gets before it is cleaned, in percent of what the model can hold. 0: only when it must be.
+    context: u64 = 0
 }
 
 pub fn Kit.new(move host: bloodbank.hands.Host, clojure: bool, move config: str, move searches: Vec<bloodbank.settings.Search>, move others: Vec<bloodbank.others.Server>) -> Kit {

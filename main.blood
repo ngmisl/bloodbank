@@ -20,6 +20,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
             "install" => install_command(args[1..args.len()])
             "mcp" => mcp_command(args[1..args.len()])
             "models" => models_command(args[1..args.len()])
+            "set" | "settings" => set_command(args[1..args.len()])
             "use" => use_command(args[1..args.len()])
             "think" => think_command(args[1..args.len()])
             "login" => login_command(args[1..args.len()])

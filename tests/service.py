@@ -17,6 +17,8 @@ class Service:
     def __init__(self, scripts, key="good-key", program=""):
         self.scripts, self.key, self.program = scripts, key, program
         self.wrong, self.seen, self.tries, self.kept = [], [], {}, {}
+        # How often the past of a conversation may change: once for each shake that a test wants.
+        self.shakes = 0
         self.lock = threading.Lock()
         me = self
 
@@ -111,8 +113,11 @@ class Service:
         """The past of a conversation may not change, not by one letter."""
         old = self.kept.get(mark) if len(items) > 1 else None  # one message: a new conversation
         self.kept[mark] = (fixed, items)
-        if old and old[0] == fixed and len(items) >= len(old[1]) and items[:len(old[1])] == old[1]: return ""
-        return "" if not old else "the past was changed"
+        if not old or (old[0] == fixed and len(items) >= len(old[1]) and items[:len(old[1])] == old[1]): return ""
+        # The new Claude models refuse what they thought about a past that was another one.
+        if '"type": "thinking"' in json.dumps(items[:len(old[1])]): return "thinking blocks are bound to the conversation that they came from"
+        self.shakes -= 1
+        return "the past was changed" if self.shakes < 0 else ""
 
     def chat(self, b, h):
         m = b["messages"]

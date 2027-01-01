@@ -38,10 +38,9 @@ priv fn talks_here(project: str) -> Vec<bloodbank.screen.Choice> needs { std.sys
     for f in all {
         if out.len() == 40 { break }
         let t = try { bloodbank.work.Talk.load(f)? } catch { _ => continue }
-        let first = ""
-        let n: u64 = 0
-        for l in t.lines { if l.who == "user" { n += 1; if first.is_empty() { first = l.text.replace("\n", " ") } } }
-        if n == 0 { continue }
+        // Of one that was cleaned, only the last part.
+        let first = t.title()
+        if t.moved || first.is_empty() { continue }
         let d = t.head.started.clone()
         let when = if d.len() >= 13 && d[8..9] == "-" { "${d[0..4]}-${d[4..6]}-${d[6..8]} ${d[9..11]}:${d[11..13]}" } else { d }
         out.push(bloodbank.screen.Choice { name: f.clone(), about: "$when  ${bloodbank.models.first_chars(first, 200)}" })
@@ -59,6 +58,12 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     }
     let why = ""
     try {
+        for p in bloodbank.models.PROGRAMS {
+            if service == p {
+                for (name, about) in bloodbank.work.program_models(program_of(p, false)?) { all.push(bloodbank.screen.Choice { name: name.clone(), about: about.clone() }) }
+                return .Models { service: service.clone(), all, why }
+            }
+        }
         let c = bloodbank.settings.choose(config_dir(), s, "$service/any")?
         if c.provider is .Some(p) {
             for m in bloodbank.models.models(p)? {
@@ -73,6 +78,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     } catch {
         bloodbank.settings.Wrong { why: w } => why = w
         bloodbank.models.Trouble { why: w, .. } => why = w
+        std.sys.IoError { kind, path } => why = "$path: $kind"
     }
     .Models { service: service.clone(), all, why }
 }
@@ -92,7 +98,7 @@ priv fn behind_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, st
         let g = gate_for(o, s, project, true)
         if !o.yes { g.way = .Window }
         let k = kit(s, o.net, mut show)?
-        let r = serve_window(mut o, s, mut g, mut k, mut show, watch)
+        let r = serve_window(mut o, mut s, mut g, mut k, mut show, watch)
         k.stop()
         r
     } catch {
@@ -109,7 +115,7 @@ priv fn no_talk(project: str) -> bloodbank.work.Talk {
     bloodbank.work.Talk { file: "", head: bloodbank.work.Head { started: "", project: project.clone(), model: "", system: "", tools: [], window: 0, longest: 0, mark: "" }, lines: [], items: [] }
 }
 
-priv fn serve_window(mut o: Options, s: bloodbank.settings.Settings, mut g: bloodbank.gate.Gate, mut k: bloodbank.work.Kit, mut show: bloodbank.screen.Screen, watch: std.sys.SignalWatcher) -> u8
+priv fn serve_window(mut o: Options, mut s: bloodbank.settings.Settings, mut g: bloodbank.gate.Gate, mut k: bloodbank.work.Kit, mut show: bloodbank.screen.Screen, watch: std.sys.SignalWatcher) -> u8
 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc } {
     let project = k.host.site.project.clone()
     let ends = std.sync.Atomic.new(0u64)
@@ -151,7 +157,26 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
                 to_window(.Sums { input: t.input, cached: t.cached, output: t.output, before: t.before, after: t.after, used: t.used + t.fresh, window: t.head.window, branch: branch_of(project) })
                 continue
             }
-            .Net => { if !g.rules.contains("net") { g.rules.push("net") }; show.note("Commands and pages may use the internet now, until you leave."); continue }
+            .Shake | .Handover { .. } => {
+                if t.file.is_empty() { continue }
+                let good = provide { bloodbank.gate.Here(watch, ends, g) } { if w is .Handover { words } { hand_over_now(mut t, mut m, k, words, mut show) } else { shake_now(mut t, mut m, k, mut show) } }
+                if ends.load(.Relaxed) > 0 { return 143 }
+                if !good { to_window(.Failed { why: "the conversation could not be kept" }); return 1 }
+                to_window(.Sums { input: t.input, cached: t.cached, output: t.output, before: t.before, after: t.after, used: t.used + t.fresh, window: t.head.window, branch: branch_of(project) })
+                continue
+            }
+            .Net => { o.net = true; g.rules = rules_of(o, s); show.note("Commands and pages may use the internet now, until you leave."); continue }
+            .Settings => { to_window(settings_told(s, "")); continue }
+            .Set { name, value } => {
+                let said = ""
+                try {
+                    let .Some(i) = bloodbank.settings.item(name) else { fail bloodbank.settings.Wrong { why: "there is no setting $name" } }
+                    said = changed(mut s, i, value)?
+                } catch { bloodbank.settings.Wrong { why } => show.note(why), std.sys.IoError { kind, path } => show.note("It could not be kept: $path: $kind") }
+                take_on(s, o, t.head.model, mut k, mut g, mut m)
+                to_window(settings_told(s, said))
+                continue
+            }
             .Talks => { to_window(.Talks { all: talks_here(project) }); continue }
             .Models { service } => { to_window(provide { bloodbank.gate.Here(watch, ends, g) } { models_there(s, service) }); continue }
             .Levels => { levels_told(t, mut m); continue }
@@ -160,14 +185,14 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
                 try { t.think(level)? } catch { bloodbank.work.Lost { why } => { to_window(.Failed { why }); return 1 } }
                 m.engine.frame.effort = level.clone()
                 o.effort = .Some(level.clone())
-                if keep { try { bloodbank.settings.set_one(config_dir(), "effort", level)? } catch { bloodbank.settings.Wrong { why } => show.note("It could not be kept for next time: $why"), std.sys.IoError { kind, path } => show.note("It could not be kept for next time: $path: $kind") } }
+                if keep { try { bloodbank.settings.set_one(config_dir(), "effort", level)?; s = bloodbank.settings.load(config_dir())? } catch { bloodbank.settings.Wrong { why } => show.note("It could not be kept for next time: $why"), std.sys.IoError { kind, path } => show.note("It could not be kept for next time: $path: $kind") } }
                 continue
             }
             .New => { if t.file.is_empty() { continue }; other = t.head.model.clone() }
             .Model { name, keep } => {
                 other = name.clone()
                 if t.lines.len() > 0 && name != t.head.model { was = .Some(t.clone()) }
-                if keep { try { let _ = bloodbank.settings.choose(config_dir(), s, name)?; bloodbank.settings.set_one(config_dir(), "model", name)? } catch { bloodbank.settings.Wrong { why } => { show.note(why); continue }, std.sys.IoError { kind, path } => { show.note("$path: $kind"); continue } } }
+                if keep { try { let _ = bloodbank.settings.choose(config_dir(), s, name)?; bloodbank.settings.set_one(config_dir(), "model", name)?; s = bloodbank.settings.load(config_dir())? } catch { bloodbank.settings.Wrong { why } => { show.note(why); continue }, std.sys.IoError { kind, path } => { show.note("$path: $kind"); continue } } }
                 if name == t.head.model { continue }
             }
             .Resume { file } => {

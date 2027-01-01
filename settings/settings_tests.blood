@@ -1,0 +1,19 @@
+namespace bloodbank.settings
+
+priv fn read(name: str, word: str) -> str { match item(name) { .Some(i) => i.read(word) ?? "no", _ => "unknown" } }
+
+test "words of the user" {
+    assert read("context", "50") == "50" && read("context", "50 %") == "50" && read("context", "50%") == "50" && read("context", "off") == "0"
+    assert read("context", "19") == "no" && read("context", "81") == "no" && read("context", "half") == "no" && read("context", "-45") == "no"
+    assert read("memory", "off") == "false" && read("memory", "ON") == "true" && read("memory", "maybe") == "no"
+    assert read("cells", "Auto") == "\"auto\"" && read("cells", "many") == "no"
+    assert read("cells-at-once", "16") == "16" && read("cells_at_once", "17") == "no" && read("cells_at_once", "off") == "no"
+    assert read("output", "6000 tokens") == "6000" && read("effort", "high") == "\"high\"" && read("think", "wild") == "no"
+    assert read("model", "nano/Some-Model") == "\"nano/Some-Model\"" && read("model", "default") == "" && read("sandbox", "off") == "unknown"
+}
+
+test "what nobody has set is the usual, and fits" {
+    let s = Settings {}
+    assert wrong_in(s) is .None
+    for i in items() { assert i.shown(s).starts_with(i.usual) }
+}

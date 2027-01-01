@@ -3,7 +3,7 @@ empty home. Nothing of the user is touched, nothing leaves this computer.
 
     python3 -I tests/programs.py PATH/TO/bloodbank [claude|codex [WORD IN A TEST'S NAME]]
 """
-import concurrent.futures, json, os, shutil, signal, subprocess, sys, time
+import concurrent.futures, json, os, re, shutil, signal, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent as A
 from service import Service
@@ -20,7 +20,7 @@ class Case(A.Case):
         b = self.dir + "/bin"; os.makedirs(b)
         # Codex learns its service from its settings, so a small script adds that.
         more = "" if program == "claude" else " -c model_provider='\"stand\"' -c 'model_providers.stand={name=\"stand\",base_url=\"%s/v1\",env_key=\"OPENAI_API_KEY\",wire_api=\"responses\",request_max_retries=0,stream_max_retries=0}'" % self.url
-        open(b + "/" + program, "w").write('#!/bin/sh\n' + ('exec "%s" "$@"\n' % have[program] if program == "claude" else 'x=$1; shift; exec "%s" "$x"%s "$@"\n' % (have[program], more)))
+        open(b + "/" + program, "w").write('#!/bin/sh\nprintf "%%s\\n" "cleans at $CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" "$@" >> "%s/started"\n' % self.dir + ('exec "%s" "$@"\n' % have[program] if program == "claude" else 'x=$1; shift; exec "%s" "$x"%s "$@"\n' % (have[program], more)))
         os.chmod(b + "/" + program, 0o755)
         self.env.update(PATH=b + ":" + self.env["PATH"], ANTHROPIC_BASE_URL=self.url, ANTHROPIC_API_KEY="good-key", OPENAI_API_KEY="good-key", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
 
@@ -85,6 +85,26 @@ def t_think(p):
     bad += c.run("run", "-c", "again please").expect(has=["second answer"])
     if last() != "high": bad.append("high was forgotten: %r" % last())
     bad += c.run("run", "--think", "ultra", "hello please").expect(code=2, err=["has no thinking level ultra"])
+    return c, bad
+def t_room(p):
+    """The program is told when to clean, and `/handover` starts a new conversation from its notes."""
+    import window as W
+    c = Case("room", p); t = W.Person(c); bad = []
+    try:
+        t.wait(p); t.ready(); t.ask("hello please"); t.wait("Grüße, 世界 🩸")
+        t.say("/handover"); t.wait("▸ Handover", "2 open todos", "☐ run the tests"); t.ready(); t.ask("hello again"); t.wait("Grüße")
+        now = j(c.service.seen[-1][1], ensure_ascii=False)
+        if "A file with the numbers." not in now or "Write a handover now" in now: bad.append("what it goes on from")
+        t.say("/set context 60"); t.wait("context: 60 %"); t.ready(); t.ask("hello please"); t.wait("Grüße")
+        t.say("/model"); t.wait("with your"); t.type("\r"); t.wait(p + "/"); t.type(W.ESC); t.ready(); t.type(W.CTRL_D)
+        if t.end() != 0: bad.append("the end")
+        t.tidy()
+    except AssertionError as e: bad.append(str(e))
+    said = open(c.dir + "/started").read()
+    for at in (45, 60):
+        if p == "claude" and "cleans at %d\n" % at not in said: bad.append("not told to clean at %d" % at)
+    if p == "codex" and len(set(re.findall("model_auto_compact_token_limit=([0-9]+)", said))) != 2: bad.append("not told when to clean: " + said[-800:])
+    c.out, c.err = t.text(), ""
     return c, bad
 def t_net(p): return simple("net", p, has=["the user did not allow this"])
 def t_net_yes(p):

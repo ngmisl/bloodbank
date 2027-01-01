@@ -1,0 +1,103 @@
+namespace bloodbank
+
+// Changing settings: at the command line, in a conversation, and in the menu of the full screen.
+
+priv fn padded(text: str, width: u64) -> str { let out = text.clone(); while bloodbank.window.wide(out) < width { out.push(" ") }; out }
+
+/// All settings, one under the other.
+priv fn settings_shown(s: bloodbank.settings.Settings) -> str {
+    let rows: Vec<str> = []
+    let wide: u64 = 0
+    for i in bloodbank.settings.items() { wide = std.num.max<u64>(wide, bloodbank.window.wide(i.shown(s))) }
+    for i in bloodbank.settings.items() { rows.push("${padded(i.name, 15)}${padded(i.shown(s), wide + 2)}${i.about}") }
+    std.text.join(rows, "\n")
+}
+
+/// One of them, with all that it can be.
+priv fn setting_shown(s: bloodbank.settings.Settings, i: bloodbank.settings.Item) -> str {
+    let rows: Vec<str> = ["${i.name}: ${i.shown(s)}", i.about.clone(), "It can be ${i.choices()}."]
+    if i.kind is .Words { all } { let _ = try rows.pop(); for (w, about) in all { rows.push("${if w == bloodbank.settings.value_of(s, i.name) { "✓" } else { " " }} ${padded(w, 8)}$about") } }
+    rows.push("Nobody has to set it. Then it is: ${i.usual}")
+    std.text.join(rows, "\n")
+}
+
+/// Changes one, and says how it is now.
+priv fn changed(mut s: bloodbank.settings.Settings, i: bloodbank.settings.Item, word: str) -> str needs { std.sys.Env, std.sys.Fs } fails { bloodbank.settings.Wrong, std.sys.IoError } {
+    // A name with a typo should not be noticed only by the next conversation.
+    if i.kind is .Model { let w = word.trim(); if !w.is_empty() && w != "default" { let _ = bloodbank.settings.choose(config_dir(), s, w)? } }
+    s = bloodbank.settings.change(config_dir(), i, word)?
+    "${i.name}: ${i.shown(s)}${i.when_said()}"
+}
+
+/// What the user wants with `set` and these words, and the answer to it.
+priv fn set_words(mut s: bloodbank.settings.Settings, words: [str]) -> str needs { std.sys.Env, std.sys.Fs } fails { bloodbank.settings.Wrong, std.sys.IoError } {
+    if words.len() == 0 { return settings_shown(s) }
+    // `context=50` is how some would write it.
+    let all: Vec<str> = words.to_vec()
+    if all.len() == 1 && all[0].contains("=") { let at = all[0].find("=") ?? 0; let w = all[0].clone(); all = [w[0..at].clone(), w[at + 1..w.len()].clone()] }
+    if all.len() > 2 && all[1] == "=" { let _ = all.remove(1) ?? "" }
+    let .Some(i) = bloodbank.settings.item(all[0]) else {
+        fail bloodbank.settings.Wrong { why: "there is no setting ${bloodbank.screen.plain(all[0])}. There are: ${std.text.join(bloodbank.settings.items().map({ x => x.name.clone() }), ", ")}" }
+    }
+    if all.len() == 1 { return setting_shown(s, i) }
+    changed(mut s, i, std.text.join(all[1..all.len()].to_vec(), " "))?
+}
+
+/// `bloodbank set [NAME [VALUE]]`
+priv fn set_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    // These two know more about what fits.
+    if args.len() == 2 && args[1] != "default" {
+        if args[0] == "think" || args[0] == "effort" { return think_command(args[1..2]) }
+        if args[0] == "model" { return use_command(args[1..2]) }
+    }
+    try {
+        let s = bloodbank.settings.load(config_dir())?
+        let said = set_words(mut s, args)?
+        std.sys.Stdio.write_out("$said\n")?
+        if args.len() == 0 { std.sys.Stdio.eprintln("\nChange one: bloodbank set NAME VALUE. Back to the usual: bloodbank set NAME default. All of it stands in ${config_dir()}/settings.json") }
+        0
+    } catch {
+        bloodbank.settings.Wrong { why } => { tell(why); 2 }
+        std.sys.IoError { kind, path } => { tell("$path: $kind"); 2 }
+    }
+}
+
+/// Makes the settings count for a conversation that is going on, as far as they can.
+priv fn take_on(s: bloodbank.settings.Settings, o: Options, model: str, mut k: bloodbank.work.Kit, mut g: bloodbank.gate.Gate, mut m: Mind) needs { std.sys.Process } {
+    if m.program is .Some(p) && k.context != s.context { let now = p.clone(); bloodbank.work.cleans_at(mut now, model, s.context); m.program = .Some(move now) }
+    k.host.max = s.output
+    k.context = s.context
+    g.rules = rules_of(o, s)
+}
+
+priv fn rules_of(o: Options, s: bloodbank.settings.Settings) -> Vec<str> {
+    let rules = s.allow.clone()
+    if (o.net || s.net == "always") && !rules.contains("net") { rules.push("net") }
+    rules
+}
+
+/// For the menu on the full screen.
+priv fn settings_told(s: bloodbank.settings.Settings, said: str) -> bloodbank.screen.Told {
+    let all: Vec<bloodbank.screen.Setting> = []
+    for i in bloodbank.settings.items() {
+        let choices: Vec<bloodbank.screen.Choice> = []
+        let kind: str = match i.kind {
+            .Words { all: words } => { for (w, about) in words { choices.push(bloodbank.screen.Choice { name: w.clone(), about: about.clone() }) }; "words" }
+            .Switch => { choices.push(bloodbank.screen.Choice { name: "on" }); choices.push(bloodbank.screen.Choice { name: "off" }); "words" }
+            .Number { unit, some, off, .. } => {
+                for n in some { choices.push(bloodbank.screen.Choice { name: "$n", about: unit.clone() }) }
+                if off { choices.push(bloodbank.screen.Choice { name: "off" }) }
+                "number"
+            }
+            .Model => "model"
+            .Level => {
+                choices.push(bloodbank.screen.Choice { name: "default", about: i.usual.clone() })
+                for l in bloodbank.models.LEVELS { choices.push(bloodbank.screen.Choice { name: l.clone(), about: bloodbank.models.level_about(l) }) }
+                "level"
+            }
+        }
+        for n in 0u64..choices.len() { if choices[n].name == i.usual { choices[n].about = "${choices[n].about}${if choices[n].about.is_empty() { "" } else { ", " }}the usual" } }
+        all.push(bloodbank.screen.Setting { name: i.name.clone(), value: bloodbank.settings.value_of(s, i.name), shown: i.shown(s), about: i.about.clone(), kind: kind.clone(), all: choices, fits: i.choices(), later: i.when_said() })
+    }
+    .Settings { all, said: said.clone() }
+}

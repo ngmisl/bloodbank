@@ -235,6 +235,21 @@ def t_model():
     p = Person(A.Case("wfirst", "chat", {"model": ""})); p.wait("Which"); p.type("stand"); p.type("\r"); p.wait("stand/big"); p.type("big"); p.wait(gone="stand/small"); p.type("\r"); p.wait("stand/big", gone="Which"); p.ready()
     p.say("hello please"); p.wait("Grüße"); p.ready(); p.type(CTRL_D); assert p.end() == 0
 
+def t_set():
+    c = A.Case("wset", "chat").set(window=40000, output=10000); p = Person(c); p.ready(); file = c.home + "/.config/bloodbank/settings.json"
+    def kept(k, v):
+        end = time.time() + 5
+        while time.time() < end and json.load(open(file)).get(k) != v: time.sleep(0.05)
+        assert json.load(open(file)).get(k) == v, open(file).read()
+    p.type("/sett"); p.wait("all that can be set"); p.type("\r"); s = p.wait("Settings", "context", "45 %", "blood cells", "enter changes one")
+    p.type("context"); p.wait(gone="memory"); p.type("\r"); p.wait("or type a number", "● 45"); p.type("55"); p.wait("20 to 80 %"); p.type("\r"); p.wait("context: 55 %", "55 %"); kept("context", 55)
+    p.type("net"); p.wait(gone="memory"); p.type("\r"); p.wait("always"); p.type(DOWN); p.type("\r"); p.wait("net: always"); kept("net", "always")
+    p.type(ESC); p.wait(gone="enter changes one"); p.ready(); p.say("net please"); p.wait("│ out"); p.ready(); assert "BloodBank asks" not in p.text()
+    p.say("/set output 9000"); p.wait("output: 9000 tokens"); kept("output", 9000)
+    c.service.shakes = 1; p.say("grow please"); p.wait("tokens in", "GOT part 1 line 2", seconds=30); p.ready()
+    p.say("/handover"); p.wait("▸ Handover", "2 open todos", "☐ write the file", "☐ run the tests"); p.ready(); p.ask("hello please")
+    p.type(CTRL_D); assert p.end() == 0; p.tidy()
+
 def t_init():
     """Words given at the start are said at once, `/init` too, and the start shows what a project has."""
     def case(name, **k): return A.Case(name, "chat", scripts={"Get": [{"calls": [("write", json.dumps({"path": "AGENTS.md", "text": "The word is MARZIPAN."}))]}, {"text": "I wrote it."}], **A.SCRIPTS}, **k)
@@ -306,7 +321,7 @@ def t_mouse():
             if text in l: x = sum(2 if unicodedata.east_asian_width(k) in "WF" else 1 for k in l[:l.index(text)]); p.type("\x1b[<0;%d;%dM\x1b[<0;%d;%dm" % (x + 1, y + 1, x + 1, y + 1)); return
         raise AssertionError("nothing to click: " + text)
     click("Thought for"); p.wait("Let me see…"); click("Thought for"); p.wait(gone="Let me see…")
-    click("default"); p.wait("How hard should it think?"); click("low "); p.wait("Thinking: low", gone="How hard"); p.ready()
+    click("default"); p.wait("How hard should it think?", "low "); click("low "); p.wait("Thinking: low", gone="How hard"); p.ready()
     click("stand/big"); p.wait("Which"); p.type(ESC); p.wait(gone="Which"); p.type(CTRL_D); assert p.end() == 0
 
 def t_plain():

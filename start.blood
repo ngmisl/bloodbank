@@ -19,6 +19,7 @@ pub const HELP: str = """
     bloodbank models SERVICE [WORD]  the models of a service
     bloodbank use SERVICE/MODEL      the model for next time
     bloodbank think [LEVEL]          how hard it thinks from now on. Without a level: what there is
+    bloodbank set [NAME VALUE]       everything that can be set, and changing it
 
     bloodbank add clojure            let the agent write Clojure scripts: fetches Babashka
     bloodbank doctor                 what works on this computer, and what to do about the rest
@@ -127,9 +128,7 @@ priv fn model_name(o: Options, s: bloodbank.settings.Settings) -> str needs { st
 
 /// Runs something with a Face: a terminal that answers questions, or nobody.
 priv fn gate_for(o: Options, s: bloodbank.settings.Settings, project: str, person: bool) -> bloodbank.gate.Gate needs { std.sys.Env } {
-    let rules = s.allow.clone()
-    if o.net { rules.push("net") }
-    bloodbank.gate.Gate { way: if o.yes { .Always } else if person { .Ask } else { .Never }, rules, file: "${store(project)}/allow.json" }
+    bloodbank.gate.Gate { way: if o.yes { .Always } else if person { .Ask } else { .Never }, rules: rules_of(o, s), file: "${store(project)}/allow.json" }
 }
 
 /// The tools for the project in this folder.
@@ -144,7 +143,10 @@ priv fn kit(s: bloodbank.settings.Settings, net: bool, mut show: bloodbank.scree
         let r = try bloodbank.others.start(name, x)
         match move r { .Ok(o) => others.push_linear(move o), .Err(e) => show.note(e.why) }
     }
-    bloodbank.work.Kit.new(move h, !program("bb").is_empty(), config, searches, move others)
+    h.max = s.output
+    let k = bloodbank.work.Kit.new(move h, !program("bb").is_empty(), config, searches, move others)
+    k.context = s.context
+    k
 }
 
 priv fn place(h: bloodbank.hands.Host, clojure: bool, person: bool) -> bloodbank.work.Place needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
@@ -290,7 +292,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     let name = match old { .Some(t) => if o.model.is_empty() { t.head.model.clone() } else { o.model.clone() }, _ => model_name(o, s)? }
     let c = bloodbank.settings.choose(config_dir(), s, name)?
     let mind = Mind { engine: bloodbank.work.Engine.none() }
-    if c.provider is .None { mind.program = .Some(program_of(c.service, k.searches.len() == 0)?) }
+    if c.provider is .None { let p = program_of(c.service, k.searches.len() == 0)?; bloodbank.work.cleans_at(mut p, name, s.context); mind.program = .Some(move p) }
     if old is .Some(t) {
         // The same service goes on with the very same words. Another one gets notes.
         if t.head.model == name {

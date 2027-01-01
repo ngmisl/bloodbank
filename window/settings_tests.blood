@@ -1,0 +1,104 @@
+namespace bloodbank.window
+
+fn c(name: str, about: str) -> bloodbank.screen.Choice { bloodbank.screen.Choice { name: name.clone(), about: about.clone() } }
+fn told_settings(mut w: Window, context: str, said: str) {
+    let all: Vec<bloodbank.screen.Setting> = [
+        bloodbank.screen.Setting { name: "model", value: "nano/deep-thought", shown: "nano/deep-thought", about: "who answers", kind: "model" }
+        bloodbank.screen.Setting { name: "think", value: "", shown: "default", about: "how hard it thinks", kind: "level" }
+        bloodbank.screen.Setting { name: "context", value: context.clone(), shown: "$context %", about: "how full it gets", kind: "number", all: [c("40", "%"), c("45", "%"), c("50", "%"), c("off", "")], fits: "20 to 80 %, or off" }
+        bloodbank.screen.Setting { name: "memory", value: "on", shown: "on", about: "keeps what matters", kind: "words", all: [c("on", ""), c("off", "")] }
+        bloodbank.screen.Setting { name: "cells_model", value: "", shown: "the same", about: "the model of the cells", kind: "model" }
+    ]
+    let _ = w.told(.Settings { all, said: said.clone() })
+    let _ = w.told(.Ready)
+}
+
+test "the settings menu" {
+    let w = begun()
+    says(mut w, "/settings")
+    assert sent(mut w) == "\"Settings\""
+    told_settings(mut w, "45", "")
+    let page = see(mut w, 100, 34)
+    assert page.contains("45 %") && page.contains("how full it gets") && page.contains("enter changes one")
+    // One that is on or off.
+    for _ in 0u64..3 { let _ = w.press(terminal.KEY_DOWN, 0) }
+    let _ = enter(mut w)
+    assert w.menu == .Setting && see(mut w, 100, 34).contains("● on")
+    let _ = w.press(terminal.KEY_DOWN, 0)
+    let _ = enter(mut w)
+    assert sent(mut w) == "{\"Set\":{\"name\":\"memory\",\"value\":\"off\"}}" && w.menu == .Settings
+    // The list comes again, and stays where it was.
+    told_settings(mut w, "45", "memory: off")
+    assert sent(mut w) == "\"Settings\"" && see(mut w, 100, 34).contains("memory: off")
+    told_settings(mut w, "45", "")
+    assert w.list.at == 3
+    // Esc goes back to the list, and then away.
+    let _ = enter(mut w)
+    let _ = w.press(terminal.KEY_ESCAPE, 0)
+    assert w.menu == .Settings && w.list.at == 3
+    let _ = w.press(terminal.KEY_ESCAPE, 0)
+    assert w.menu == .None && w.setting.is_empty()
+}
+
+test "a number can be typed" {
+    let w = begun()
+    says(mut w, "/settings")
+    told_settings(mut w, "45", "")
+    w.out = []
+    let _ = w.press(terminal.KEY_DOWN, 0)
+    let _ = w.press(terminal.KEY_DOWN, 0)
+    let _ = enter(mut w)
+    assert see(mut w, 100, 34).contains("or type a number") && see(mut w, 100, 34).contains("● 45")
+    types(mut w, "55")
+    assert see(mut w, 100, 34).contains("20 to 80 %, or off")
+    let _ = enter(mut w)
+    assert sent(mut w) == "{\"Set\":{\"name\":\"context\",\"value\":\"55\"}}"
+}
+
+test "models from the settings count for good, and the cells may have their own" {
+    let w = begun()
+    levels(mut w, ["low", "high"], "", true)
+    says(mut w, "/settings")
+    told_settings(mut w, "45", "")
+    w.out = []
+    let _ = enter(mut w)
+    assert sent(mut w) == "{\"Models\":{\"service\":\"\"}}" && see(mut w, 100, 30).contains("model: Which service?")
+    let _ = w.told(.Models { service: "", all: [bloodbank.screen.Choice { name: "nano/..." }, bloodbank.screen.Choice { name: "claude" }] })
+    let _ = w.told(.Ready)
+    let _ = enter(mut w)
+    assert sent(mut w) == "{\"Models\":{\"service\":\"nano\"}}"
+    let _ = w.told(.Models { service: "nano", all: [bloodbank.screen.Choice { name: "nano/other" }] })
+    let _ = w.told(.Ready)
+    let _ = enter(mut w)
+    assert sent(mut w) == "{\"Model\":{\"name\":\"nano/other\",\"keep\":true}}"
+    told_settings(mut w, "45", "")
+    let _ = w.told(.Ready)
+    w.out = []
+    // Thinking, for good too.
+    w.list.at = 1
+    let _ = enter(mut w)
+    assert see(mut w, 100, 30).contains("think: How hard should it think?")
+    let _ = enter(mut w)
+    assert sent(mut w).contains("\"keep\":true")
+    told_settings(mut w, "45", "")
+    let _ = w.told(.Ready)
+    w.out = []
+    // The cells.
+    w.list.at = 4
+    let _ = enter(mut w)
+    let _ = w.told(.Ready)
+    let _ = w.told(.Models { service: "", all: [bloodbank.screen.Choice { name: "nano/..." }] })
+    w.out = []
+    let _ = w.told(.Ready)
+    assert see(mut w, 100, 30).contains("the same as the conversation")
+    let _ = enter(mut w)
+    assert sent(mut w) == "{\"Set\":{\"name\":\"cells_model\",\"value\":\"default\"}}"
+}
+
+test "/set changes one without a menu" {
+    let w = begun()
+    says(mut w, "/set context 60")
+    assert sent(mut w) == "{\"Set\":{\"name\":\"context\",\"value\":\"60\"}}" && w.menu == .None
+    told_settings(mut w, "60", "context: 60 %")
+    assert see(mut w, 100, 30).contains("context: 60 %")
+}

@@ -81,6 +81,18 @@ pub fn Screen.note(mut s: Screen, text: str) needs { std.sys.Stdio } {
     side(s, "${grey(s, plain(text))}\n")
 }
 
+/// The conversation is cleaned to make room. `way` is Shake or Handover, the numbers say how full it was and is, in
+/// percent. Without a text, this only begins.
+pub fn Screen.cleaned(mut s: Screen, way: str, before: u64, after: u64, text: str) needs { std.sys.Stdio } {
+    if s.way == .Nobody { return }
+    if s.way == .Window { s.now = .Start; told(.Cleaned { way: way.clone(), before, after, text: text.clone() }); return }
+    let from = if before == 0 { "" } else { ": $before % of the model's window is full" }
+    if text.is_empty() { s.note("$way$from. The model writes down what matters, and goes on from that."); return }
+    let lines: Vec<str> = []
+    for (done, what) in bloodbank.work.todos_in(text) { if !done { lines.push("\n  ☐ $what") } }
+    if way == "Shake" { s.note("$way, $before % → $after %. $text") } else { s.note("$way${if before == 0 { "" } else { ", $before % → $after %" }}. ${if lines.len() == 0 { "No open todos." } else { "Open todos:" }}${std.text.join(lines, "")}") }
+}
+
 /// A tool starts: in a few words, and as the model called it.
 pub fn Screen.starts(mut s: Screen, text: str, name: str, args: str) needs { std.sys.Stdio } {
     if s.way == .Nobody { return }

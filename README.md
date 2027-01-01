@@ -183,7 +183,24 @@ connects it after your yes. Or write it yourself:
 
 ## Settings
 
-In `~/.config/bloodbank/settings.json`. A project can't change any of it. All parts are optional.
+    bloodbank set                  # everything that can be set, and what it is now
+    bloodbank set context          # one of them: what it does and what it can be
+    bloodbank set context 50
+    bloodbank set context default
+
+In a conversation, `/set` opens the same as a menu: type to find one, Enter changes it. `/set context 50` does it at
+once. Most count from the next message on; where something has to start anew first, it says so.
+
+| | |
+|---|---|
+| `model`, `think` | the model, and how hard it thinks |
+| `context` | how full a conversation may get before it is cleaned, in percent. Usually 45, or `off` |
+| `output` | how many tokens of a command's output the model gets to read. Usually 6000 |
+| `net` | whether commands and pages may use the internet without asking |
+| `look` | dark, light, or as the terminal is |
+
+It is kept in `~/.config/bloodbank/settings.json`, where a few more things have their place. A project can't change any of
+it. All parts are optional.
 
     {
       "model": "nanogpt/some-model",
@@ -201,6 +218,19 @@ In `~/.config/bloodbank/settings.json`. A project can't change any of it. All pa
 
 `api` is `chat`, `responses` or `messages`. MCP servers run outside the sandbox, because they are your programs;
 you are asked before one of their tools is used. What `env` names, commands can see, and so can the model.
+
+## Long conversations
+
+Every message costs all that was said before it, and a model that has to hold too much gets worse at its work. So at 45 %
+of what the model can hold, BloodBank makes room by itself:
+
+1. **Shake.** Old output of tools goes out of the conversation. It stays in files, and the model is told which, so it can
+   look again. This asks no model and costs nothing.
+2. **Handover**, if that is not enough. The model writes down what you want, what was decided and done, and the open
+   todos. The conversation goes on from there, with your last message word for word. You see the todos.
+
+`/shake` and `/handover` do the same when you want it; words after `/handover` go into the notes. The whole conversation
+stays on disk. `claude` and `codex` keep their conversations themselves, so they are told to do it at the same point.
 
 ## Fewer tokens
 
@@ -225,16 +255,16 @@ Short output stays as it is. When something was left out, the agent is told, and
   Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers.
   None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little.
   This is a test, not a proof.
-- **Agent:** 92 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
-  connections, permissions, search, pages, MCP, long conversations, thinking levels, `init` and `install`.
-- **The screen:** 14 tests at a terminal: talking, questions, stopping, menus, mouse, pasting, five sizes from 12 to
-  200 columns, text that tries to steer the terminal, and each side being killed. 9 more line by line, and 5 of the part
+- **Agent:** 104 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+  connections, permissions, search, pages, MCP, long conversations and cleaning them, settings, thinking levels, `init` and `install`.
+- **The screen:** 15 tests at a terminal: talking, questions, stopping, menus, settings, mouse, pasting, five sizes from 12 to
+  200 columns, text that tries to steer the terminal, and each side being killed. 10 more line by line, and 6 of the part
   behind the screen. It was looked at in one terminal program only, xterm.js.
-- **`claude` and `codex`:** 27 tests with the real programs, against the stand-in service and with a made-up key.
+- **`claude` and `codex`:** 29 tests with the real programs, against the stand-in service and with a made-up key.
 - **ARM:** the sandbox, agent, terminal, `claude` and `codex` tests also ran on an ARM computer at GitHub, with
   nothing wrong.
 - **Token counts:** 12,663 texts with 4.2 million tokens, all counted the same as by OpenAI's own tiktoken.
-- **Not tested:** a real plan or key, and so no real model has worked in it yet, nor written an `AGENTS.md` with `init`. The search services, whose formats
+- **Not tested:** a real plan or key, and so no real model has worked in it yet, nor written an `AGENTS.md` with `init` or the notes for a handover. The search services, whose formats
   were taken from published code. Whether it does better work than other agents.
 
 Run them, after `sh build.sh`:

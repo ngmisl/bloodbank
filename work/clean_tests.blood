@@ -1,0 +1,37 @@
+namespace bloodbank.work
+
+fn sample(window: u64, used: u64, base: u64) -> Talk {
+    let t = Talk { file: "", head: Head { started: "", project: "/p", model: "a/b", system: "", tools: [], window, longest: 0, mark: "" }, lines: [], items: [] }
+    t.used = used
+    t.base = base
+    t
+}
+
+test "when there has to be room" {
+    assert due(sample(200000, 91000, 5000), 45) == .Soon && due(sample(200000, 89000, 5000), 45) == .Nothing
+    assert due(sample(200000, 161000, 5000), 0) == .Now && due(sample(200000, 150000, 5000), 0) == .Nothing
+    // The instructions alone fill half of a small window: once it was cleaned, it is not cleaned again at once.
+    assert due(sample(9000, 4600, 4500), 45) == .Nothing && due(sample(9000, 6400, 4500), 45) == .Soon
+    assert sample(200000, 91000, 0).share() == 46
+}
+
+test "the steps in a handover" {
+    let t = todos_in("## Todos\n- [x] one\n- [ ] two `x`\n  - [ ] deeper\n* [X] star\n- [] none\n- [link](x)\n- [ ]\n")
+    assert t == [(true, "one"), (false, "two `x`"), (false, "deeper"), (true, "star")]
+}
+
+test "results go out and in again in every interface" {
+    for w in [bloodbank.models.Wire.Chat, .Responses, .Messages] {
+        let all: Vec<(str, str, bool)> = [("a", "first \"one\"\n", false), ("b", "äö", w == .Messages)]
+        let items = bloodbank.models.answered(w, all)
+        assert bloodbank.models.results_in(w, items) == all
+        assert bloodbank.models.results_in(w, [bloodbank.models.said(w, "hello")]).len() == 0
+    }
+}
+
+test "without thoughts, the rest stays word for word" {
+    let a = r#"{"role":"assistant","content":[{"type":"thinking","thinking":"hm","signature":"s"},{"type":"text","text":"a\u00e4"},{"type":"tool_use","id":"1","name":"x","input":{"n": 1.0}}]}"#
+    let b = r#"{"role":"assistant","content":[{"type":"text","text":"a\u00e4"},{"type":"tool_use","id":"1","name":"x","input":{"n": 1.0}}]}"#
+    assert (bloodbank.models.without_thoughts(a) ?? "") == b && (bloodbank.models.without_thoughts(b) ?? "") == b
+    assert bloodbank.models.without_thoughts(r#"{"role":"assistant","content":[{"type":"redacted_thinking","data":"x"}]}"#) is .None
+}

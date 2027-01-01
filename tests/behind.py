@@ -114,6 +114,24 @@ def t_model():
     b.say("Model", name="stand/big", keep=True); assert of(b.until("Ready"), "Open")[0]["model"] == "stand/big"
     b.say("Say", text="hello please"); assert "Grüße" in text(b.until("Ready")); assert b.end() == 0
 
+def t_room():
+    c = A.Case("broom", "messages").set(window=40000, output=10000, context=50); c.service.shakes = 2; b = Behind(c); b.until("Ready")
+    b.say("Settings"); s = of(b.until("Ready"), "Settings")[0]; x = {y["name"]: y for y in s["all"]}
+    assert x["context"]["value"] == "50" and x["context"]["kind"] == "number" and x["model"]["value"] == "stand/big" and [y["name"] for y in x["memory"]["all"]] == ["on", "off"], s
+    b.say("Say", text="grow please"); got = b.until("Ready", seconds=30); w = of(got, "Cleaned"); assert len(w) == 1 and w[0]["way"] == "Shake" and w[0]["after"] < 34 < 50 <= w[0]["before"], w
+    b.say("Handover"); got = b.until("Ready"); w = of(got, "Cleaned"); assert len(w) == 2 and not w[0].get("text") and "- [ ] run the tests" in w[1]["text"] and w[1]["after"] < w[1]["before"], w
+    assert of(got, "Sums")[0]["used"] < 15000, got[-3:]
+    b.say("Set", name="context", value="off"); got = b.until("Ready"); assert of(got, "Settings")[0]["said"] == "context: off", got
+    b.say("Set", name="context", value="lots"); got = b.until("Ready"); assert "20 to 80 %" in of(got, "Note")[0]["text"], got
+    b.say("Say", text="chatter please"); got = b.until("Ready", seconds=40); w = of(got, "Cleaned"); assert w and w[-1]["before"] >= 80, w
+    # The list shows each conversation once, by how it began.
+    b.say("Talks"); t = of(b.until("Ready"), "Talks")[0]["all"]; assert len(t) == 1 and "grow please" in t[0]["about"], t
+    b.say("Resume", file=t[0]["name"]); got = b.until("Ready"); assert [p["who"] for p in of(got, "Past")][0] == "handover", got
+    # A handover that is stopped changes nothing.
+    c.service.scripts["Write"] = [{"text": "slowly " * 200, "slow": 0.2, "piece": 20}]
+    b.say("Handover"); b.until("Cleaned"); time.sleep(0.5); b.p.send_signal(signal.SIGINT); got = b.until("Ready"); assert "stays as it was" in of(got, "Note")[0]["text"], got
+    assert b.end() == 0
+
 
 if __name__ == "__main__":
     bad = 0; all = [(n, f) for n, f in list(globals().items()) if n.startswith("t_") and word in n]

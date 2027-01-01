@@ -1,20 +1,24 @@
 namespace bloodbank.work
 
-priv const HANDOVER: str = "This conversation is nearly as long as it can be. Another agent will go on with the work and knows only what you write now. Use no tools. Write down for it: what the user wants, in their words where these matter; what is done, with paths and names; what you found out that is hard to find again; what does not work; what is left, and the very next step."
-
 /// Another conversation that knows what matters of this one. The past of a conversation is never changed, because
 /// the services keep it ready at a tenth of the price, and newer models refuse a changed one.
 pub fn Talk.fresh_start(mut t: Talk, w: bloodbank.models.Wire, note: str, stamp: str) needs { std.sys.Fs } fails { Lost } {
     let h = t.head.clone()
     h.mark = stamp.clone()
-    h.started = stamp.clone()
+    h.title = t.title()
     let next = Talk.new(std.path.parent(t.file) ?? ".", move h)?
-    next.take_over(w, note)?
+    next.take_over(w, "$note\n\nGo on with it now.")?
+    t.moved_to(move next)?
+}
+
+/// The conversation goes on in another file. What the turn has cost so far counts on.
+pub fn Talk.moved_to(mut t: Talk, move next: Talk) needs { std.sys.Fs } fails { Lost } {
     next.input = t.input
     next.cached = t.cached
     next.output = t.output
     next.before = t.before
     next.after = t.after
+    t.keep(Line { who: "moved", text: next.head.mark.clone() })?
     t = move next
 }
 
@@ -49,9 +53,6 @@ pub fn new_mark() -> str needs { std.sys.Clock, std.sys.Random } {
     "${std.time.format_civil(std.time.at_offset(now, 0), "%Y%m%d-%H%M%S")}-${part[1..10]}-${std.enc.hex_32(std.hash.blake3(some))[0..6]}"
 }
 
-/// Whether the next question still fits, with room for the answer.
-priv fn is_full(t: Talk) -> bool { t.used + t.fresh > t.head.window / 5 * 4 }
-
 /// Everything until the model has nothing more to do. Gives its last words.
 pub fn turn(mut t: Talk, mut e: Engine, mut k: Kit, text: str, mut show: bloodbank.screen.Screen) -> str
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.models.Trouble, Lost } {
@@ -65,7 +66,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     let same: u64 = 0
     let short: u64 = 0
     loop {
-        if is_full(t) && t.lines.len() > 2 { hand_over(mut t, mut e, k, file, mut show)? }
+        if t.lines.len() > 2 && due(t, k.context) != .Nothing { make_room(mut t, mut e, k, file, mut show)? }
         let r = try { bloodbank.models.ask(mut e.provider, e.frame, t.items, file, mut show)? } catch {
             bloodbank.models.Trouble { why, stopped, code } => {
                 show.rest()
@@ -84,8 +85,8 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
                     short += 1
                     show.note("The conversation got too long for this model. Going on with notes on it.")
                     let tale = tale(t, k.host.table, t.head.window / 4)
-                    t.fresh_start(w, "$tale\n\nGo on where it stops.", new_mark())?
-                    t.fresh = bloodbank.tokens.count(k.host.table, tale)
+                    t.fresh_start(w, tale, new_mark())?
+                    t.fresh = bloodbank.tokens.count(k.host.table, tale) + frame_size(t.head, k.host.table)
                     e.frame.mark = t.head.mark.clone()
                     continue
                 }
@@ -96,7 +97,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
         t.input += r.usage.input
         t.cached += r.usage.cached
         t.output += r.usage.output
-        if r.usage.input > 0 { t.used = r.usage.input + r.usage.output; t.fresh = 0 } else { t.fresh += bloodbank.tokens.count(k.host.table, std.text.join(r.keep, "")) }
+        if r.usage.input > 0 { t.used = r.usage.input + r.usage.output; t.fresh = 0; if t.base == 0 { t.base = t.used } } else { t.fresh += bloodbank.tokens.count(k.host.table, std.text.join(r.keep, "")) }
         if r.end is .Refused { why } {
             show.note("The model does not want to answer this: $why")
             fail bloodbank.models.Trouble { why: "the model declined: $why" }
@@ -155,28 +156,4 @@ priv fn too_long(why: str) -> bool {
     let w = why.lower()
     for x in ["context", "too long", "too many tokens", "maximum", "max_tokens", "token limit"] { if w.contains(x) { return true } }
     false
-}
-
-/// Lets the model write notes, and goes on with a new conversation that starts with them.
-priv fn hand_over(mut t: Talk, mut e: Engine, k: Kit, file: str, mut show: bloodbank.screen.Screen)
-needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.models.Trouble, Lost } {
-    show.note("The conversation has ${t.used + t.fresh} of at most ${t.head.window} tokens. The model writes notes and goes on with them.")
-    let w = e.provider.wire
-    let items = t.items.clone()
-    items.push(bloodbank.models.said(w, HANDOVER))
-    let quiet = bloodbank.screen.Screen.silent()
-    let notes = try {
-        let r = bloodbank.models.ask(mut e.provider, e.frame, items, file, mut quiet)?
-        t.input += r.usage.input
-        t.cached += r.usage.cached
-        t.output += r.usage.output
-        r.text
-    } catch { bloodbank.models.Trouble { why, stopped, code } => { if stopped { fail bloodbank.models.Trouble { why, stopped, code } }; "" } }
-    // The last wish of the user goes along word for word, whatever the notes say.
-    let wish = ""
-    for l in t.lines { if l.who == "user" { wish = l.text.clone() } }
-    if notes.trim().len() < 100 { notes = tale(t, k.host.table, t.head.window / 4) } else { notes = "$notes\n\nThe user's last message, word for word:\n$wish" }
-    t.fresh_start(w, "$notes\n\nGo on with it now.", new_mark())?
-    t.fresh = bloodbank.tokens.count(k.host.table, notes)
-    e.frame.mark = t.head.mark.clone()
 }

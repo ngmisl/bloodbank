@@ -171,6 +171,20 @@ priv fn fit(h: Host, n: u64, all: str) -> Answer needs { std.sys.Fs } fails { st
     Answer { text, before: b.before, after: b.after }
 }
 
+/// Keeps a text for later, unless it was kept already. Gives the file as commands see it.
+pub fn Host.put_away(h: Host, text: str) -> Option<str> needs { std.sys.Fs } {
+    let mark = "All of it: /out/"
+    if text.ends_with(".txt]") && text.contains(mark) {
+        let at = text.rfind(mark) ?? 0
+        return .Some(text[at + 11..text.len() - 1].clone())
+    }
+    try {
+        let n = number(h.out)?
+        std.sys.write_text("${h.out}/$n.txt", text)?
+        .Some("/out/$n.txt")
+    } catch { _ => .None }
+}
+
 /// The same for what came from elsewhere.
 pub fn shorten(h: Host, all: str, bad: bool) -> Answer needs { std.sys.Fs } {
     try { let a = fit(h, number(h.out)?, all)?; a.bad = bad; a } catch { std.sys.IoError { kind, path } => Answer { text: "the answer could not be kept: $path: $kind", bad: true } }

@@ -5,7 +5,11 @@ namespace bloodbank.screen
 
 /// Something to choose from, and what is good to know about it.
 @derive(Eq, std.Json, std.Show)
-pub struct Choice { name: str, about: str = "" }
+pub struct Choice { name: str, about: str = "", value: str = "" }
+
+/// Something that can be set. `kind` is words, number, model or level, `all` are the values to offer.
+@derive(Eq, std.Json, std.Show)
+pub struct Setting { name: str, value: str, shown: str, about: str, kind: str, all: Vec<Choice> = [], fits: str = "", later: str = "" }
 
 /// From the agent to the screen.
 @derive(std.Json, std.Show)
@@ -21,6 +25,8 @@ pub enum Told {
     /// What comes next is no longer part of the text before.
     Rest
     Note { text: str }
+    /// The conversation is cleaned: how full it was and is, in percent, and what it goes on from. Without a text, this only begins.
+    Cleaned { way: str, before: u64, after: u64, text: str = "" }
     Call { name: str, args: str }
     /// How the last call went: `how` in a few words, and what the model got to read.
     Result { how: str = "", text: str = "", bad: bool = false }
@@ -32,6 +38,8 @@ pub enum Told {
     /// The models of a service, or the services if it has no name. `why`: there are none, and this is the reason.
     Models { service: str, all: Vec<Choice>, why: str = "" }
     Talks { all: Vec<Choice> }
+    /// All settings, and how the last change went.
+    Settings { all: Vec<Setting>, said: str = "" }
     /// The last wish is done. Nothing else starts by itself.
     Ready
     /// It can't go on.
@@ -53,6 +61,11 @@ pub enum Wish {
     Models { service: str = "" }
     Talks
     Resume { file: str }
+    /// Make room in the conversation: without old output of tools, or from a summary.
+    Shake
+    Handover { words: str = "" }
+    Settings
+    Set { name: str, value: str }
 }
 
 /// Sends one thing to the screen.

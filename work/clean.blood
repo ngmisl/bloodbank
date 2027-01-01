@@ -1,0 +1,194 @@
+namespace bloodbank.work
+
+// Keeping a conversation small. Every message costs all that was said before it, and a model that has to hold too
+// much gets worse at its work. So at some point, which the user can set, BloodBank makes room by itself:
+// Shake: old output of tools goes out. It stays in files that the model can read again. This asks no model.
+// Handover: if that is not enough, the model writes down what matters and what is left to do, and goes on from there.
+
+priv const HANDOVER: str = """
+    Write a handover now. This conversation gets cleaned to make room: another agent goes on with the work, and knows only what you write here. Use no tools. Use these parts, leave out empty ones, and keep names, paths, commands and numbers exact:
+
+    ## What the user wants
+    In their own words where these matter, with everything they asked you to do or not to do.
+    ## Decided
+    What was decided, and why.
+    ## Done
+    What is finished, and whether it was tested.
+    ## Found out
+    What was hard to find, and what did not work.
+    ## Files
+    Each file that matters, with a few words on why.
+    ## Todos
+    One line for each step, in order: `- [x] ` for what is done, `- [ ] ` for what is open.
+    ## Next step
+    The very next thing to do.
+    """
+
+@derive(Copy, Eq, std.Show)
+enum Due { Nothing, Soon, Now }
+
+/// Whether there has to be room before the next question to the model.
+fn due(t: Talk, percent: u64) -> Due {
+    let full = t.full()
+    // The answer needs some room too.
+    if full > t.head.window / 5 * 4 { return .Now }
+    // In a small window, the instructions alone may fill as much. Cleaning again and again would not help then.
+    if percent > 0 && full > t.head.window * percent / 100 && full > t.base + t.head.window / 5 { .Soon } else { .Nothing }
+}
+
+/// How long the conversation is, in tokens.
+pub fn Talk.full(t: Talk) -> u64 { t.used + t.fresh }
+
+/// The same in percent of what the model can hold.
+pub fn Talk.share(t: Talk) -> u64 { if t.head.window == 0 { 0 } else { (t.full() * 100 + t.head.window / 2) / t.head.window } }
+
+/// What goes along with every question, whatever was said.
+priv fn frame_size(h: Head, table: bloodbank.tokens.Table) -> u64 {
+    let n = bloodbank.tokens.count(table, h.system)
+    for x in h.tools { n += bloodbank.tokens.count(table, x.about) + bloodbank.tokens.count(table, x.schema) + 10 }
+    n
+}
+
+/// Makes room, one way or the other.
+fn make_room(mut t: Talk, mut e: Engine, k: Kit, file: str, mut show: bloodbank.screen.Screen)
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.models.Trouble, Lost } {
+    let limit = if k.context > 0 { t.head.window * k.context / 100 } else { t.head.window / 5 * 4 }
+    // If a shake makes only a little room, the next one would follow soon, and each costs the service's cache.
+    if shake(mut t, mut e, k, limit / 3 * 2, mut show)? { return }
+    hand_over(mut t, mut e, k, file, "", mut show)?
+}
+
+/// Takes old output of tools out of the conversation, if `most` tokens or fewer stay then. False: nothing happened.
+pub fn shake(mut t: Talk, mut e: Engine, k: Kit, most: u64, mut show: bloodbank.screen.Screen) -> bool
+needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Lost } {
+    let w = e.provider.wire
+    let table = k.host.table
+    // What came last is what the model works with.
+    let (out, saved) = old_results(t, w, table, t.head.window / 10)
+    let before = t.share()
+    let full = t.full()
+    if saved == 0 || less_or_none(full, saved) > most { return false }
+    let h = t.head.clone()
+    h.mark = new_mark()
+    h.title = t.title()
+    let next = Talk.new(std.path.parent(t.file) ?? ".", move h)?
+    let gone: u64 = 0
+    for i in 0u64..t.lines.len() {
+        let l = t.lines[i].clone()
+        l.used = 0
+        if l.who == "tools" && !l.items.is_empty() {
+            let results = bloodbank.models.results_in(w, l.items)
+            let any = false
+            for n in 0u64..results.len() {
+                if !out.contains((i, n)) { continue }
+                let (id, text, bad) = results[n].clone()
+                let at = k.host.put_away(text) ?? continue
+                results[n] = (id, "[Shaken out to make room. It began: ${bloodbank.models.first_chars(text.trim().replace("\n", " "), 120)}]\n[${bloodbank.tokens.count(table, text)} tokens. All of it: $at]", bad)
+                any = true
+                gone += 1
+            }
+            if any { l.items = bloodbank.models.answered(w, results) }
+        }
+        // Newer Claude models refuse their own thoughts when what they thought about has changed.
+        if l.who == "assistant" && w == .Messages {
+            let kept: Vec<str> = []
+            for x in l.items { if bloodbank.models.without_thoughts(x) is .Some(y) { kept.push(y) } }
+            l.items = kept
+        }
+        next.add(move l)?
+    }
+    if gone == 0 { let _ = try std.sys.Fs.remove(next.file); return false }
+    next.add(Line { who: "shaken", text: "", used: less_or_none(full, saved) })?
+    next.used = less_or_none(full, saved)
+    next.base = next.used
+    t.moved_to(move next)?
+    e.frame.mark = t.head.mark.clone()
+    show.cleaned("Shake", before, t.share(), "$gone old ${if gone == 1 { "output" } else { "outputs" }} of tools went out of the conversation. The model can read them again in /out.")
+    true
+}
+
+fn less_or_none(a: u64, b: u64) -> u64 { a - std.num.min<u64>(a, b) }
+
+/// Which results are old and long: the line, and the place in it. And how many tokens go with them. The latest
+/// `keep` tokens of results stay, and the last answer of the tools in any case.
+fn old_results(t: Talk, w: bloodbank.models.Wire, table: bloodbank.tokens.Table, keep: u64) -> (Vec<(u64, u64)>, u64) {
+    let out: Vec<(u64, u64)> = []
+    let saved: u64 = 0
+    let after: u64 = 0
+    let last = true
+    loop (i: u64 = t.lines.len()) {
+        if i == 0 { break }
+        let l = t.lines[i - 1]
+        if l.who == "tools" {
+            let results = bloodbank.models.results_in(w, l.items)
+            loop (n: u64 = results.len()) {
+                if n == 0 { break }
+                let size = bloodbank.tokens.count(table, results[n - 1].1)
+                // What stands in its place takes up to a hundred.
+                if !last && after >= keep && size > 200 { out.push((i - 1, n - 1)); saved += size - 100 } else { after += size }
+                continue (n - 1)
+            }
+            last = false
+        }
+        continue (i - 1)
+    }
+    (out, saved)
+}
+
+/// Lets the model write down what matters, and goes on with a new conversation that starts with it.
+pub fn hand_over(mut t: Talk, mut e: Engine, k: Kit, file: str, words: str, mut show: bloodbank.screen.Screen)
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.models.Trouble, Lost } {
+    let before = t.share()
+    show.cleaned("Handover", before, before, "")
+    let w = e.provider.wire
+    let items = t.items.clone()
+    items.push(bloodbank.models.said(w, handover_words(words)))
+    let quiet = bloodbank.screen.Screen.silent()
+    let notes = try {
+        let r = bloodbank.models.ask(mut e.provider, e.frame, items, file, mut quiet)?
+        t.input += r.usage.input
+        t.cached += r.usage.cached
+        t.output += r.usage.output
+        r.text
+    } catch { bloodbank.models.Trouble { why, stopped, code } => { if stopped { fail bloodbank.models.Trouble { why, stopped, code } }; "" } }
+    handed(mut t, w, k, notes, before, mut show)?
+    e.frame.mark = t.head.mark.clone()
+}
+
+/// The same with the program of a maker. It cleans its conversation by itself, so this is only for a user who asks.
+pub fn program_hand_over(mut t: Talk, p: Program, k: Kit, dir: str, words: str, mut show: bloodbank.screen.Screen)
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.models.Trouble, Lost } {
+    show.cleaned("Handover", 0, 0, "")
+    let quiet = bloodbank.screen.Screen.silent()
+    let wish = last_wish(t)
+    let notes = program_turn(mut t, p, dir, handover_words(words), mut quiet)?
+    t.lines.push(Line { who: "user", text: wish })
+    handed(mut t, .Chat, k, notes, 0, mut show)?
+}
+
+fn handover_words(words: str) -> str { if words.trim().is_empty() { HANDOVER.trim().clone() } else { "${HANDOVER.trim()}\n\nThe user says about it: ${words.trim()}" } }
+
+priv fn last_wish(t: Talk) -> str { let wish = ""; for l in t.lines { if l.who == "user" { wish = l.text.clone() } }; wish }
+
+/// The new conversation, from the notes on the old one.
+priv fn handed(mut t: Talk, w: bloodbank.models.Wire, k: Kit, notes: str, before: u64, mut show: bloodbank.screen.Screen)
+needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Lost } {
+    let table = k.host.table
+    // Without notes worth the name, the words themselves. And the last wish of the user goes along word for word.
+    let good = notes.trim().len() >= 100
+    let text = if good { "${notes.trim()}\n\n## The user's last message, word for word\n${meant(last_wish(t))}" } else { tale(t, table, t.head.window / 4) }
+    t.fresh_start(w, text, new_mark())?
+    t.fresh = bloodbank.tokens.count(table, text) + frame_size(t.head, table)
+    show.cleaned("Handover", before, t.share(), if good { notes.trim().clone() } else { "The model wrote no notes, so the next one gets the last part of the conversation itself." })
+}
+
+/// The steps in a handover: whether each is done, and what it is.
+pub fn todos_in(notes: str) -> Vec<(bool, str)> {
+    let out: Vec<(bool, str)> = []
+    for l in notes.lines() {
+        let x = l.trim()
+        if x.len() < 6 || !(x.starts_with("- [") || x.starts_with("* [")) || x[4..5] != "]" { continue }
+        out.push((x[3..4] != " ", x[5..x.len()].trim().clone()))
+    }
+    out
+}

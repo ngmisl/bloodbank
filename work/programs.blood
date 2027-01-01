@@ -16,6 +16,46 @@ pub struct Program {
     searches: bool
     /// Parts of the program that are to be off. Which there are depends on its version.
     off: Vec<str> = []
+    /// How many tokens `codex` lets a conversation have before it sums it up. 0: as it likes.
+    most: u64 = 0
+    /// What `claude` was told about it comes from here, not from the user's own environment.
+    told: bool = false
+}
+
+/// The makers' programs keep their conversations themselves and sum them up when they are nearly full. This tells
+/// them to do it earlier, in percent of what the model can hold.
+pub fn cleans_at(mut p: Program, name: str, percent: u64) needs { std.sys.Process } {
+    if p.name == "claude" {
+        if p.told { p.env = p.env.filter({ e => !e.starts_with("$CLEANS=") }) }
+        for e in p.env { if e.starts_with("$CLEANS=") { return } }
+        p.told = percent > 0
+        if percent > 0 { p.env.push("$CLEANS=$percent") }
+        return
+    }
+    p.most = 0
+    if percent == 0 { return }
+    let o = try { std.sys.run_bytes(std.sys.Command { program: p.path.clone(), args: ["debug", "models"], cwd: "", env: .Some(p.env.clone()), stdout: .Capture, stderr: .Null, timeout_ns: 20000000000 }, 50000000)? } catch { _ => return }
+    let at = name.find("/") ?? name.len()
+    p.most = codex_window(std.text.from_utf8_lossy(o.stdout), name[std.num.min<u64>(at + 1, name.len())..name.len()]) * percent / 100
+}
+
+priv const CLEANS: str = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
+
+/// How much one of codex's models can hold. Zero if it does not say.
+fn codex_window(list: str, model: str) -> u64 {
+    try {
+        let d = std.json.Doc.parse(list)?
+        let root = d.root()
+        let .Some(all) = root.get("models") else { return 0 }
+        let best: u64 = std.u64.MAX
+        let found: u64 = 0
+        let i = all.elems()
+        while i.next(all) is .Some(m) {
+            if model.is_empty() { if word(m, "visibility") == "list" && count(m, "priority") < best { best = count(m, "priority"); found = count(m, "context_window") } }
+            else if word(m, "slug") == model { found = count(m, "context_window") }
+        }
+        found
+    } catch { std.json.Bad { .. } => 0 }
 }
 
 /// What `codex` has beyond talking. It is all turned off, as far as this version knows it.
@@ -40,6 +80,7 @@ pub fn arguments(p: Program, h: Head, session: str, dir: str) -> Vec<str> {
         "-c", "project_doc_max_bytes=0", "-c", "approval_policy=\"never\"",
         "-c", "mcp_servers.bloodbank=$server", "-c", "developer_instructions=${std.json.encode(bloodbank.models.first_chars(h.system, 100000))}"]
     for x in p.off { a.push("--disable"); a.push(x.clone()) }
+    if p.most > 0 { a.push("-c"); a.push("model_auto_compact_token_limit=${p.most}") }
     if !model.is_empty() { a.push("-m"); a.push(model) }
     if !h.effort.is_empty() { a.push("--effort"); a.push(h.effort.clone()) }
     // A conversation that goes on keeps this by itself.
@@ -57,6 +98,41 @@ pub fn program_levels(p: Program, name: str) -> bloodbank.models.Levels needs { 
     let at = name.find("/") ?? name.len()
     let model = name[std.num.min<u64>(at + 1, name.len())..name.len()]
     if p.name == "claude" { claude_levels(text) ?? usual } else { codex_levels(text, model) ?? usual }
+}
+
+/// What can be asked for with a plan: names for `-m`, and what is good to know about each.
+pub fn program_models(p: Program) -> Vec<(str, str)> needs { std.sys.Process } {
+    let out: Vec<(str, str)> = [(p.name.clone(), "what ${p.name} takes by itself")]
+    let args: Vec<str> = if p.name == "claude" { ["--help"] } else { ["debug", "models"] }
+    let o = try { std.sys.run_bytes(std.sys.Command { program: p.path.clone(), args, cwd: "", env: .Some(p.env.clone()), stdout: .Capture, stderr: .Null, timeout_ns: 20000000000 }, 50000000)? } catch { _ => return out }
+    let text = std.text.from_utf8_lossy(o.stdout)
+    for (name, about) in (if p.name == "claude" { claude_models(text) } else { codex_models(text) }) { out.push(("${p.name}/$name", about.clone())) }
+    out
+}
+
+/// `--model <model>  ... Use an alias for the latest model (e.g. 'opus' or 'sonnet') or a model's full name.`
+fn claude_models(help: str) -> Vec<(str, str)> {
+    let from = help.find("--model ") ?? return []
+    let rest = help[from..help.len()]
+    let text = rest[0..rest.find("\n  -") ?? rest.len()].clone()
+    let out: Vec<(str, str)> = []
+    let parts: Vec<str> = text.split("'")
+    // Every second piece stands between two marks.
+    for i in 0u64..parts.len() { if i % 2 == 1 && is_name(parts[i]) && parts[i].len() > 1 { out.push((parts[i].clone(), "the latest ${parts[i]}")) } }
+    out
+}
+
+fn codex_models(list: str) -> Vec<(str, str)> {
+    try {
+        let d = std.json.Doc.parse(list)?
+        let root = d.root()
+        let .Some(all) = root.get("models") else { return [] }
+        let found: Vec<(u64, str, str)> = []
+        let i = all.elems()
+        while i.next(all) is .Some(m) { if word(m, "visibility") == "list" { found.push((count(m, "priority"), word(m, "slug"), word(m, "description"))) } }
+        found.sort_by({ a, b => a.0.cmp(b.0) })
+        found.map({ f => (f.1.clone(), f.2.clone()) })
+    } catch { std.json.Bad { .. } => [] }
 }
 
 /// `--effort <level>  Effort level for the current session (low, medium, high, xhigh, max)`
@@ -218,6 +294,9 @@ fn hear_claude(line: str, mut h: Heard, mut show: bloodbank.screen.Screen) needs
             "system" => if word(n, "subtype") == "api_retry" {
                 // It would go on for minutes, but a login that is not accepted does not get better.
                 if count(n, "error_status") == 401 { if count(n, "attempt") > 2 { h.lost = true } } else { show.note("claude: ${word(n, "error").replace("_", " ")} ${count(n, "error_status")}. Trying again, ${count(n, "attempt")} of ${count(n, "max_retries")}") }
+            } else if word(n, "subtype") == "compact_boundary" {
+                let had = match n.get("compact_metadata") { .Some(m) => count(m, "pre_tokens"), _ => 0 }
+                show.note("claude summed up its conversation to make room${if had > 0 { ". It had $had tokens" } else { "" }}.")
             } else if word(n, "subtype") == "init" {
                 h.session = word(n, "session_id")
                 if n.get("mcp_servers") is .Some(list) {

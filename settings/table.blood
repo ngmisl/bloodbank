@@ -1,0 +1,130 @@
+namespace bloodbank.settings
+
+// What can be set with one word or one number. Everything that shows or changes settings reads this one table: the
+// command `bloodbank set`, `/set`, the menu on the full screen, and the check of a file that was written by hand.
+
+pub enum Kind {
+    /// One of these words, each with what it means.
+    Words { all: Vec<(str, str)> }
+    /// On or off.
+    Switch
+    /// From `from` to `to`. `some` are good ones to offer. With `off`, it can also be off, which the file calls 0.
+    Number { from: u64, to: u64, unit: str, some: Vec<u64>, off: bool }
+    /// A model, as in service/model.
+    Model
+    /// How hard a model thinks.
+    Level
+}
+
+/// When a change counts.
+@derive(Copy, Eq)
+pub enum When { Now, NextTalk, NextStart }
+
+pub struct Item {
+    name: str
+    /// Its name in settings.json.
+    key: str
+    kind: Kind
+    /// What it is when nobody has set it, in words.
+    usual: str
+    about: str
+    when: When = .Now
+}
+
+/// The most that may work at once, whatever is set.
+pub const MOST_CELLS: u64 = 16
+
+pub fn items() -> Vec<Item> {
+    [
+        Item { name: "model", key: "model", kind: .Model, usual: "none", about: "who answers: service/model, claude or codex", when: .NextTalk }
+        Item { name: "think", key: "effort", kind: .Level, usual: "default", about: "how hard it thinks. default: as the model likes", when: .NextTalk }
+        Item { name: "context", key: "context", kind: .Number { from: 20, to: 80, unit: "%", some: [30, 40, 45, 50, 60, 70], off: true }, usual: "45", about: "how full a conversation gets before it is cleaned: old tool output goes first, then the work goes on from a summary with the open todos. off: only when it is nearly full" }
+        Item { name: "memory", key: "memory", kind: .Switch, usual: "on", about: "the agent keeps what matters about a project for later conversations", when: .NextTalk }
+        Item { name: "cells", key: "cells", kind: .Words { all: [("auto", "the agent decides when to split work"), ("ask", "it asks you each time"), ("off", "one agent does everything")] }, usual: "auto", about: "blood cells: several agents that work at the same time", when: .NextTalk }
+        Item { name: "cells_at_once", key: "cells_at_once", kind: .Number { from: 1, to: MOST_CELLS, unit: "", some: [1, 2, 3, 4, 6, 8, 12, 16], off: false }, usual: "4", about: "how many cells work at the same time" }
+        Item { name: "cells_model", key: "cells_model", kind: .Model, usual: "the same", about: "the model of the cells, such as a cheaper one. Else the same as in the conversation" }
+        Item { name: "cells_think", key: "cells_think", kind: .Level, usual: "the same", about: "how hard the cells think. Else the same as in the conversation" }
+        Item { name: "cells_minutes", key: "cells_minutes", kind: .Number { from: 1, to: 240, unit: "min", some: [5, 10, 20, 30, 60, 120], off: false }, usual: "30", about: "how long one cell may take" }
+        Item { name: "output", key: "output", kind: .Number { from: 1000, to: 50000, unit: "tokens", some: [2000, 4000, 6000, 10000, 20000], off: false }, usual: "6000", about: "how much the model reads of one tool's output. The rest stays in a file" }
+        Item { name: "net", key: "net", kind: .Words { all: [("ask", "you are asked"), ("always", "without a question, in every project")] }, usual: "ask", about: "the internet for commands and pages" }
+        Item { name: "look", key: "look", kind: .Words { all: [("auto", "as your terminal is"), ("dark", "for a dark terminal"), ("light", "for a light terminal")] }, usual: "auto", about: "the colours of the full screen", when: .NextStart }
+    ]
+}
+
+/// The setting with this name. Also as people may write it: cells-at-once, effort.
+pub fn item(name: str) -> Option<Item> {
+    let n = name.trim().lower().replace("-", "_").replace(" ", "_")
+    if n == "effort" || n == "thinking" { n = "think" }
+    for i in items() { if i.name == n || i.key == n { return .Some(i.clone()) } }
+    .None
+}
+
+priv fn number(n: u64) -> str { if n == 0 { "off" } else { "$n" } }
+
+/// What it is now, as the user would write it. Empty: nobody has set it.
+pub fn value_of(s: Settings, name: str) -> str {
+    match name {
+        "model" => s.model.clone(), "think" => s.effort.clone(), "context" => number(s.context), "memory" => if s.memory { "on" } else { "off" }
+        "cells" => s.cells.clone(), "cells_at_once" => number(s.cells_at_once), "cells_model" => s.cells_model.clone(), "cells_think" => s.cells_think.clone()
+        "cells_minutes" => number(s.cells_minutes), "output" => number(s.output), "net" => s.net.clone(), "look" => s.look.clone(), _ => ""
+    }
+}
+
+/// The same with its unit, and never empty.
+pub fn Item.shown(i: Item, s: Settings) -> str {
+    let v = value_of(s, i.name)
+    if v.is_empty() { return i.usual.clone() }
+    match i.kind { .Number { unit, .. } => if unit.is_empty() || v == "off" { v } else { "$v $unit" }, _ => v }
+}
+
+/// What there is to choose, in a sentence.
+pub fn Item.choices(i: Item) -> str {
+    match i.kind {
+        .Words { all } => std.text.join(all.map({ a => a.0.clone() }), ", ")
+        .Switch => "on or off"
+        .Number { from, to, unit, off, .. } => "$from to $to${if unit.is_empty() { "" } else { " $unit" }}${if off { ", or off" } else { "" }}"
+        .Model => "service/model, claude or codex, or default"
+        .Level => "low, medium, high and so on, or default"
+    }
+}
+
+/// When a change counts, in words.
+pub fn Item.when_said(i: Item) -> str { match i.when { .Now => "", .NextTalk => ", from the next conversation on", .NextStart => ", from the next start on" } }
+
+/// What a word of the user is in the file. Empty: nothing, so that the usual counts. None: it does not fit.
+pub fn Item.read(i: Item, word: str) -> Option<str> {
+    let w = word.trim()
+    let l = w.lower()
+    if l == "default" || l.is_empty() { return .Some("") }
+    match i.kind {
+        .Words { all } => if all.any({ a => a.0 == l }) { .Some(std.json.encode(l)) } else { .None }
+        .Switch => match l { "on" | "yes" | "true" => .Some("true"), "off" | "no" | "false" => .Some("false"), _ => .None }
+        .Number { from, to, unit, off, .. } => {
+            if l == "off" { return if off { .Some("0") } else { .None } }
+            // 45%, 45 % and 6000 tokens are fine too.
+            if !unit.is_empty() && l.ends_with(unit) { l = l[0..l.len() - unit.len()].trim().clone() }
+            let n = try { std.num.parse_u64(l)? } catch { _ => return .None }
+            if n >= from && n <= to { .Some("$n") } else { .None }
+        }
+        .Model => .Some(std.json.encode(w))
+        .Level => if bloodbank.models.level_rank(l) > 0 { .Some(std.json.encode(l)) } else { .None }
+    }
+}
+
+/// Says what is wrong in a file that was written by hand.
+priv fn wrong_in(s: Settings) -> Option<str> {
+    for i in items() {
+        // Models have levels of their own names, and whether a model exists shows when it is asked.
+        if i.kind is .Model | .Level { continue }
+        let v = value_of(s, i.name)
+        if v.is_empty() || i.read(v) is .None { return .Some("${i.key} must be ${i.choices()}") }
+    }
+    .None
+}
+
+/// Changes one setting, and gives all of them as they are then.
+pub fn change(dir: str, i: Item, word: str) -> Settings needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let .Some(json) = i.read(word) else { fail Wrong { why: "${i.name} must be ${i.choices()}" } }
+    put(dir, i.key, json)?
+    load(dir)?
+}

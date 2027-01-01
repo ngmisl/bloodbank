@@ -10,15 +10,15 @@ priv enum Order { Say { line: str }, Stop, End }
 pub struct Ending { code: u8, why: str, talked: bool }
 
 /// Runs the full screen until the user leaves. `me` with `args` is the agent, `first` is said at once.
-pub fn run(me: str, args: [str], project: str, first: str) -> Ending
+pub fn run(me: str, args: [str], project: str, first: str, look: str) -> Ending
 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
     let all: Vec<str> = ["behind"]
     for a in args { all.push(a.clone()) }
     let command = std.sys.Command { program: me.clone(), args: all, cwd: "", env: .None, stdout: .Capture, stderr: .Capture, timeout_ns: 0 }
     let config = tui.RunConfig { title: "BloodBank · ${bloodbank.screen.plain(project)}" }
-    let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
-    // Shades fit the terminal's own background, dark or light.
-    rt.set_ground_follow(true)
+    let rt = tui.Runtime.new<Msg>(80, 24, if look == "light" { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }, terminal.caps_from_env(), config)
+    // Shades fit the terminal's own background, dark or light, unless the user knows better.
+    rt.set_ground_follow(look == "auto")
     let wake = terminal.WakeChannel.open()
     let waker = wake.waker()
     let inbox = std.sync.Channel.new<Msg>(4096)
