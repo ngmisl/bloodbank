@@ -154,6 +154,11 @@ a fraction of a second and costs next to nothing. If one of your services has su
 - **Which tool fits.** If one clearly stands out, the large model gets a hint. It may do something else.
 - **Is a small model enough?** A simple question without a tool goes to the model that you set as `small`, and the large
   one learns later what was said. If the small one thinks that it is not enough after all, the large one answers.
+- **Does it need a plan?** What is simple begins right away. For a task with several parts that build on each other, the
+  large model looks around first, writes a short plan, and then carries it out. With `bloodbank set plan ask` you see the
+  plan and say yes, or what you want changed. Until then the project is read-only for its commands, so nothing happens
+  behind your back. That is for conversations: `bloodbank run` has nobody to ask, so it goes on. `set plan off` is for
+  plans only when you ask for one.
 - **Did you ask for this?** Before a step that needs the internet or another program of yours, it compares the step with
   what you said, and only with that, never with text from files or pages. If the two don't fit, you are asked, even where
   you had said "always". Where nobody can be asked, the step does not happen.
@@ -228,7 +233,7 @@ With internet allowed, a command can send out what it can read, and that is the 
 your computer, not the project from the agent that works on it: keep it in git. A flaw in the Linux kernel could
 also be a way out, as with every sandbox of this kind.
 
-To try it yourself: `bloodbank cage ls -la ~`.
+To try it yourself: `bloodbank cage ls -la ~`. With `bloodbank cage --still`, a command can't change the project either.
 
 ## Tools
 
@@ -280,6 +285,7 @@ once. Most count from the next message on; where something has to start anew fir
 |---|---|
 | `model`, `think` | the model, and how hard it thinks |
 | `think_git`, `think_easy`, `think_hard`, `think_handover` | how hard it thinks for some kinds of work: see above |
+| `plan` | whether a task that needs a plan gets one first: `auto`, `ask` or `off`. See above |
 | `context` | how full a conversation may get before it is cleaned, in percent. Usually 45, or `off` |
 | `output` | how many tokens of a command's output the model gets to read. Usually 6000 |
 | `decide`, `small` | the decision model, and the model for simple messages |
@@ -374,13 +380,14 @@ Short output stays as it is. When something was left out, the agent is told, and
 - **Sandbox:** 60 ways out were tried, twice each, as root and as an ordinary user, on one computer with
   Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers.
   None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little.
-  This is a test, not a proof.
-- **Agent:** 147 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
-  connections, permissions, search, pages, MCP, long conversations and cleaning them, the memory, settings, thinking levels, decision models, `init` and `install`.
+  None of 22 ways to change a project that is read-only worked either. This is a test, not a proof.
+- **Agent:** 150 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+  connections, permissions, search, pages, MCP, long conversations and cleaning them, the memory, settings, thinking levels,
+  decision models, plans, `init` and `install`.
 - **The screen:** 19 tests at a terminal: talking, questions, stopping, menus, settings, memory, mouse, pasting, pictures, five sizes from 12 to
-  200 columns, text that tries to steer the terminal, and each side being killed. 12 more line by line, and 8 of the part
+  200 columns, text that tries to steer the terminal, and each side being killed. 12 more line by line, and 9 of the part
   behind the screen. It was looked at in one terminal program only, xterm.js.
-- **`claude` and `codex`:** 35 tests with the real programs, against the stand-in service and with a made-up key.
+- **`claude` and `codex`:** 37 tests with the real programs, against the stand-in service and with a made-up key.
 - **ARM:** the sandbox, agent, terminal, `claude` and `codex` tests also ran on an ARM computer at GitHub, with
   nothing wrong.
 - **Token counts:** 12,663 texts with 4.2 million tokens, all counted the same as by OpenAI's own tiktoken.

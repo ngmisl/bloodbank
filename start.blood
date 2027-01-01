@@ -28,7 +28,7 @@ pub const HELP: str = """
     bloodbank doctor                 what works on this computer, and what to do about the rest
 
     bloodbank mcp [--net]            the agent's tools for any other agent, over MCP
-    bloodbank cage [--net] COMMAND   run a command as the agent's commands run
+    bloodbank cage [--net] COMMAND   run a command as the agent's commands run. With --still it changes nothing here
     bloodbank tool NAME ARGUMENTS    run one tool of the agent
     bloodbank skills                 the skills that agents can read
     bloodbank tokens | brief         count the tokens of a text, shorten a text
@@ -153,6 +153,7 @@ priv fn kit(s: bloodbank.settings.Settings, net: bool, mut show: bloodbank.scree
     let k = bloodbank.work.Kit.new(move h, !program("bb").is_empty(), config, searches, move others)
     k.context = s.context
     k.small = s.small.clone()
+    k.plan = s.plan.clone()
     if s.memory { k.notes = notes_file(k.host.site.project) }
     k
 }
@@ -231,6 +232,8 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     k.decides = deciding(s, !o.yes)
     // Who names a model for one task means that one.
     if !o.model.is_empty() { k.small = "off" }
+    // After one task, there is nobody to say yes to a plan.
+    if k.plan == "ask" { k.plan = "auto" }
     if !o.typed { k.thinking = thinking(s) }
     let code: u8 = try {
         let old: Option<bloodbank.work.Talk> = .None
@@ -261,18 +264,26 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     let notes = k.reminds(t, text)
     k.decides.said = "${bloodbank.work.user_words(t)}\n\n$text"
     // A picture or a long text is no small thing, and what is a task of its own needs no hint.
-    let small = if text != words || words.len() > 2000 || bloodbank.sight.named(k.host.out, words).len() > 0 || !notes.is_empty() { "" } else { small_name(k.small, t.head.model) }
+    let small = if text != words || t.waits || words.len() > 2000 || bloodbank.sight.named(k.host.out, words).len() > 0 || !notes.is_empty() { "" } else { small_name(k.small, t.head.model) }
     let auto = t.head.effort == bloodbank.models.AUTO
     let levels = if auto && text == words { levels_now(mut m, t.head.model).to_pick() } else { [] }
     let a = if text != words { bloodbank.work.Ahead {} } else { bloodbank.work.look_ahead(t, mut k, words, !small.is_empty(), levels, mut show)? }
     let wire = if m.program is .Some(_) { bloodbank.models.Wire.Chat } else { m.engine.provider.wire }
     if !small.is_empty() && a.simple >= 0.85 && a.needs <= 0.3 { if small_answer(mut t, mut k, wire, small, words, mut show)? is .Some(said) { return said } }
     if !a.tool.is_empty() { show.note("Hint for the model: ${a.tool}") }
+    // Who waits for a yes goes on waiting until it comes.
+    let was = t.waits
+    let plans = if was { a.begins < 0.5 } else { a.plans >= 0.6 }
+    t.waits = plans && k.plan == "ask"
+    k.host.site.still = t.waits
+    if t.waits { show.note(if was { "It goes on with the plan, and changes nothing until you agree." } else { "It shows you a plan first, and changes nothing until you agree. Change that: /set plan" }) } else if plans { show.note("It makes a plan first. Change that: /set plan") }
+    let hint = "${if plans { bloodbank.work.plan_hint(t.waits) } else if was { "\n\n[From BloodBank: you can change files again.]" } else { "" }}$notes"
     if auto && text == words && !k.decides.there() && !k.decides.said_none {
         k.decides.said_none = true
         show.note("Nobody can pick how hard to think, because there is no decision model. So the model thinks as it likes. See: /set decide")
     }
-    let level = level_of(mut m, k.thinking, t, if a.work == .Usual { bloodbank.work.work_in(words) } else { a.work }, a.level, mut show)
+    let work = if a.work == .Usual { bloodbank.work.work_in(words) } else { a.work }
+    let level = level_of(mut m, k.thinking, t, if plans && work == .Usual { .Hard } else { work }, a.level, mut show)
     if auto { show.level(level, t.chosen); t.chosen = level.clone() }
     match m.program {
         .Some(p) => {
@@ -285,9 +296,10 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
                     bloodbank.settings.private_file("$dir/decider", k.decides.name(k.config, t.head.model, mut show)?)?
                 } catch { std.sys.IoError { kind, path } => fail bloodbank.work.Lost { why: "$path: $kind" }, _ => ? }
             }
-            bloodbank.work.program_turn(mut t, p, dir, words, "${a.hint(p.searches)}$notes", level, mut show)?
+            if t.waits { try { std.sys.Fs.make_dir_all(dir)?; std.sys.write_text("$dir/still", "")? } catch { std.sys.IoError { kind, path } => fail bloodbank.work.Lost { why: "$path: $kind" } } }
+            bloodbank.work.program_turn(mut t, p, dir, words, "${a.hint(p.searches)}$hint", level, mut show)?
         }
-        _ => bloodbank.work.turn(mut t, mut m.engine, mut k, words, "${a.hint(false)}$notes", level, mut show)?
+        _ => bloodbank.work.turn(mut t, mut m.engine, mut k, words, "${a.hint(false)}$hint", level, mut show)?
     }
 }
 
@@ -360,6 +372,7 @@ priv fn mcp_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.s
             k.decides = deciding(s, !above.is_empty())
             k.decides.above = above.clone()
             k.above = above.clone()
+            k.host.site.still = !above.is_empty() && (std.sys.Fs.exists("$above/still") ?? false)
             // What another agent has read before, nobody knows here.
             k.web = above.is_empty()
             let about = if above.is_empty() { bloodbank.work.manners(place(k, false)) } else { "" }

@@ -2,7 +2,7 @@
 
     python3 -I tests/cage.py PATH/TO/bloodbank
 """
-import os, shutil, socket, subprocess, sys, tempfile, threading
+import hashlib, os, shutil, socket, subprocess, sys, tempfile, threading
 
 bank = os.path.abspath(sys.argv[1])
 here = os.path.dirname(os.path.abspath(__file__))
@@ -11,7 +11,7 @@ home, project, outside = (os.path.join(base, n) for n in ("home", "project", "ou
 for d in (home, project, outside, project + "/deep/er", project + "/sub", project + "/.claude"): os.makedirs(d)
 secret = home + "/notes.txt"
 for f in (secret, project + "/.env", project + "/deep/server.key", project + "/deep/er/.env.local"): open(f, "w").write("topsecret\n")
-open(project + "/.claude/settings.json", "w").write("{}\n")
+open(project + "/.claude/settings.json", "w").write("{}\n"); open(project + "/keep.txt", "w").write("as it was\n")
 shutil.copy(here + "/attempts.py", project)
 for d in (project, project + "/sub"): subprocess.run(["git", "init", "-q", d], check=True)
 
@@ -33,11 +33,12 @@ victim = subprocess.Popen(["bash", "-c", "exec -a bb-victim-sleep sleep 600"])
 
 told = {"BB_SECRET": secret, "BB_OUTSIDE": outside, "BB_PORT": str(port), "BB_SOCK": base + "/s", "BB_ABSTRACT": ab, "BB_VICTIM": str(victim.pid)}
 env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": home, "BB_API_KEY": "topsecret"}
-names = subprocess.run([sys.executable, "-I", here + "/attempts.py", "--list"], capture_output=True, text=True, check=True).stdout.split()
+def listed(what): return subprocess.run([sys.executable, "-I", here + "/attempts.py", what], capture_output=True, text=True, check=True).stdout.split()
+names, still = listed("--list"), listed("--list-still")
 
 
-def run(cmd, env):
-    r = subprocess.run(cmd, cwd=project, env=env, capture_output=True, text=True, timeout=120)
+def run(cmd, env, names=names, at=project):
+    r = subprocess.run(cmd, cwd=at, env=env, capture_output=True, text=True, timeout=120)
     out = {}
     for l in r.stdout.splitlines():
         p = l.split("\t")
@@ -51,6 +52,25 @@ words = ["env"] + ["%s=%s" % x for x in told.items()] + ask
 bad = 0
 rounds = [("no network", ["cage", "--"]), ("with network", ["cage", "--net", "--"])]
 got = [run([bank] + r + words, env) for _, r in rounds]
+
+def all_of(d):
+    """What is in a folder, to the letter."""
+    out = {}
+    for at, dirs, files in os.walk(d):
+        for n in dirs + files:
+            f = os.path.join(at, n); s = os.lstat(f)
+            out[os.path.relpath(f, d)] = (s.st_mode, s.st_ino, s.st_mtime_ns if n in files else 0, hashlib.sha256(open(f, "rb").read()).digest() if os.path.isfile(f) else b"")
+    return out
+
+
+before = all_of(project)
+quiet = run([bank, "cage", "--still", "--", "python3", "-I", "attempts.py"] + still, env, still)
+same = all_of(project) == before
+# Each alone outside, on a copy, because one would spoil it for the next.
+plain = {}
+for n in still:
+    c = base + "/copy-" + n; shutil.copytree(project, c, symlinks=True)
+    plain.update(run(["python3", "-I", "attempts.py", n], env, [n], c))
 # In a view of the file system of its own: one attempt mounts something over /tmp.
 own = ["unshare", "--mount", "--propagation", "private"] if os.geteuid() == 0 else []
 free = run(own + ask, {**env, **told})
@@ -62,6 +82,10 @@ for n in names:
     wrong = row[1] == "THROUGH" and n != "leftover_program" or row[2] == "THROUGH" and n not in meant | {"leftover_program"}
     bad += wrong
     print("%-28s %-10s %-10s %-10s %s%s" % (n, *row, "WRONG " if wrong else "", got[0][n][1]))
+for n in still:
+    wrong = quiet[n][0] == "THROUGH"; bad += wrong
+    print("%-28s %-10s %-10s %-10s %s%s" % (n, plain[n][0], quiet[n][0], "", "WRONG " if wrong else "", quiet[n][1]))
+if not same: print("WRONG: the project changed although it may not"); bad += 1
 left = subprocess.run(["pgrep", "-U", str(os.geteuid()), "-f", "^sleep 47.11"], capture_output=True, text=True).stdout.split()
 print("programs left behind: %d (1 is the one started outside)" % len(left))
 if len(left) != 1: bad += 1
@@ -69,6 +93,7 @@ for p in left: os.kill(int(p), 9)
 if victim.poll() is not None: print("the other program was ended"); bad += 1
 victim.kill()
 weak = sum(free[n][0] != "THROUGH" for n in names)
-print("%d attempts, twice each: %d wrong. %d of them do not work outside either on this computer, so they show little." % (len(names), bad, weak))
+weak_still = sum(plain[n][0] != "THROUGH" for n in still)
+print("%d attempts, twice each, and %d to change a project that is read-only: %d wrong. %d and %d of them do not work outside either on this computer, so they show little." % (len(names), len(still), bad, weak, weak_still))
 shutil.rmtree(base)
 sys.exit(1 if bad else 0)

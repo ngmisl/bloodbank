@@ -154,6 +154,14 @@ def t_decide(p):
     A.decides(c, fits=0.05); bad += c.run("run", "net please").expect(has=["the user did not allow this"])
     if "net please" not in c.service.asked[-1]["state"]["the_user_said"] or "echo out" not in c.service.asked[-1]["state"]["step"]: bad.append("what was asked: " + j(c.service.asked[-1])[:500])
     return c, bad
+def t_plan(p):
+    """Its tools change nothing until the user has said yes to the plan."""
+    import behind
+    c = Case("plan", p, {"plan": "ask"}); A.decides(c); b = behind.Behind(c); bad = []
+    try: b.until("Ready", seconds=60); behind.planned(c, b); b.end()
+    except AssertionError as e: bad.append(str(e)[-1500:]); b.p.kill()
+    c.out = c.err = ""
+    return c, bad
 def t_net(p): return simple("net", p, has=["the user did not allow this"])
 def t_net_yes(p):
     c = Case("netyes", p)

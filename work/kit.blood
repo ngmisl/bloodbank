@@ -19,6 +19,8 @@ pub linear struct Kit {
     decides: bloodbank.decide.Deciding = bloodbank.decide.Deciding {}
     /// The model for simple messages: auto, off, or service/model.
     small: str = "off"
+    /// Whether tasks that need a plan get one first: auto, ask (and the user says yes to it), or off.
+    plan: str = "off"
     /// How hard the model thinks for some kinds of work.
     thinking: Thinking = Thinking {}
     /// The file with the notes about this project. Empty: the user wants none.

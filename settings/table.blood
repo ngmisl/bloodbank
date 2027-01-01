@@ -44,6 +44,7 @@ pub fn items() -> Vec<Item> {
         Item { name: "think_easy", key: "think_easy", kind: .Level, usual: "the same", about: "how hard it thinks for a small job: a quick question, a rename, a typo, formatting. The decision model says which these are" }
         Item { name: "think_hard", key: "think_hard", kind: .Level, usual: "the same", about: "how hard it thinks for plans, designs and bugs that are hard to find, or when you write: think hard" }
         Item { name: "think_handover", key: "think_handover", kind: .Level, usual: "the same", about: "how hard it thinks when it writes the summary of a long conversation" }
+        Item { name: "plan", key: "plan", kind: .Words { all: [("auto", "the agent plans first when the decision model says so, and then goes on"), ("ask", "the same, but you see the plan and say yes. Until then it can change nothing"), ("off", "a plan only when you ask for one")] }, usual: "auto", about: "whether a task that needs a plan gets one first. The decision model says which these are. Simple ones begin right away" }
         Item { name: "context", key: "context", kind: .Number { from: 20, to: 80, unit: "%", some: [30, 40, 45, 50, 60, 70], off: true }, usual: "45", about: "how full a conversation gets before it is cleaned: old tool output goes first, then the work goes on from a summary with the open todos. off: only when it is nearly full" }
         Item { name: "memory", key: "memory", kind: .Switch, usual: "on", about: "the agent keeps what matters about a project for later conversations", when: .NextTalk }
         Item { name: "cells", key: "cells", kind: .Words { all: [("auto", "the agent decides when to split work"), ("ask", "it asks you each time"), ("off", "one agent does everything")] }, usual: "auto", about: "blood cells: several agents that work at the same time", when: .NextTalk }
@@ -74,6 +75,7 @@ pub fn value_of(s: Settings, name: str) -> str {
     match name {
         "model" => s.model.clone(), "think" => s.effort.clone(), "context" => number(s.context), "memory" => if s.memory { "on" } else { "off" }
         "think_git" => s.think_git.clone(), "think_easy" => s.think_easy.clone(), "think_hard" => s.think_hard.clone(), "think_handover" => s.think_handover.clone()
+        "plan" => s.plan.clone()
         "cells" => s.cells.clone(), "cells_at_once" => number(s.cells_at_once), "cells_model" => s.cells_model.clone(), "cells_think" => s.cells_think.clone()
         "cells_minutes" => number(s.cells_minutes), "output" => number(s.output), "net" => s.net.clone(), "look" => s.look.clone()
         "decide" => s.decide.clone(), "small" => s.small.clone(), _ => ""

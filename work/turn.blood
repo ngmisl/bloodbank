@@ -21,6 +21,7 @@ pub fn Talk.moved_to(mut t: Talk, move next: Talk) needs { std.sys.Fs } fails { 
     next.before = t.before
     next.after = t.after
     next.chosen = t.chosen.clone()
+    next.waits = t.waits
     if t.web { next.has_read()? }
     t.keep(Line { who: "moved", text: next.head.mark.clone() })?
     t = move next

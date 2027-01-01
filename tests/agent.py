@@ -62,6 +62,7 @@ Write the file."""
 SCRIPTS = {
     "hello": [{"text": "Grüße, 世界 🩸 and \"quotes\" \\ done"}],
     "tools": [{"thought": "Let me see…", "text": "I write a file.", "calls": [("write", j({"path": "a.txt", "text": "äöü\nline 2\n"})), ("shell", j({"command": "wc -l a.txt; pwd"}))]}, echo],
+    "still": [{"calls": [("write", j({"path": "still.txt", "text": "changed\n"})), ("shell", j({"command": "echo changed > still.txt; git log --oneline -1; true"}))]}, echo],
     "whole": [{"way": "whole", "calls": [("shell", j({"command": "echo first"})), ("shell", j({"command": "echo second"}))]}, echo],
     "nameless": [{"way": "nameless", "calls": [("shell", j({"command": "echo first"})), ("shell", j({"command": "echo second"}))]}, echo],
     "broken": [{"calls": [("shell", '{"command": "echo hi')]}, echo],
@@ -473,10 +474,10 @@ def t_think(w):
     bad += c.run("think").expect(); json.dump(dict(s, model="stand/mute"), open(c.home + "/.config/bloodbank/settings.json", "w"))
     bad += c.run("think").expect(has=["xhigh", "does not say which of them"])
     return c, bad
-def decides(c, tool="no_tool", sure=0.9, needs=0.1, simple=0.1, fits=0.9, work="usual", think=("medium", 0.9), models=("jev-1", "eu-jev/eu-jeff-latest"), at="systemone"):
+def decides(c, tool="no_tool", sure=0.9, needs=0.1, simple=0.1, fits=0.9, work="usual", think=("medium", 0.9), plan=0.1, begin=0.9, models=("jev-1", "eu-jev/eu-jeff-latest"), at="systemone"):
     """Lets the stand-in have decision models that answer like this."""
     s = c.service; s.deciders, s.at = list(models), at
-    s.answer = lambda state, name: {"tool": (tool, sure), "needs_tool": needs, "simple": simple, "fits": fits, "work": (work, 0.9), "think": think}[name]
+    s.answer = lambda state, name: {"tool": (tool, sure), "needs_tool": needs, "simple": simple, "fits": fits, "work": (work, 0.9), "think": think, "plan": plan, "begin": begin}[name]
     return c
 def t_think_kinds(w):
     """Git work gets a low level by itself, and the user can set one for other kinds of work."""
@@ -606,6 +607,29 @@ def t_decide_hint(w):
     n = len(c.service.asked); bad += c.run("set", "decide", "off").expect() + c.run("run", "hello please").expect(has=["Grüße"])
     if len(c.service.asked) != n: bad.append("asked although it is off")
     return c, bad
+PLAN = "thinks that this task needs a plan"
+def t_plan(w):
+    """The decision model says whether a task gets a plan first. In a single task nobody can say yes to it, so it goes on."""
+    c = Case("plan", w); c.service.scripts["commit"] = [{"text": "committed"}]; bad = []
+    def says(*args, plan, err=(), hasnt=(), has=("GOT",)):
+        bad.extend(c.run("run", *args).expect(has=list(has), err=list(err), hasnt=list(hasnt)))
+        if (PLAN in j(c.service.seen[-1][1])) != plan: bad.append("%s: %s plan" % (args, "no" if plan else "a"))
+    says("still please", plan=False, hasnt=["plan first"])
+    decides(c, plan=0.9); bad += c.run("decide", "build it").expect(has=["needs a plan       90 %"])
+    says("still please", plan=True, err=["It makes a plan first. Change that: /set plan"])
+    if open(c.project + "/still.txt").read() != "changed\n": bad.append("the file")
+    q = c.service.asked[-1]["questions"]
+    if "plan" not in q or "begin" in q: bad.append("what was asked: " + j(q)[:800])
+    if "needs a plan" in c.run("run", "-c", "again please").err: bad.append("the hint shows")
+    decides(c, plan=0.3); says("still please", plan=False, hasnt=["plan first"])
+    # Git work is never asked about, and whoever wants no plans gets none.
+    decides(c, plan=0.9); says("commit this", plan=False, has=["committed"])
+    if "plan" in c.service.asked[-1]["questions"]: bad.append("asked about git work")
+    bad += c.run("set", "plan", "ask").expect(has=["plan: ask"]); says("still please", plan=True, err=["It makes a plan first"])
+    bad += c.run("set", "think_hard", "xhigh").expect(); says("still please", plan=True, err=["It thinks with high, because this is a hard one"])
+    bad += c.run("set", "plan", "off").expect(has=["plan: off"]); says("still please", plan=False, hasnt=["plan first"])
+    if "plan" in c.service.asked[-1]["questions"]: bad.append("asked although it is off")
+    return c, bad + c.run("set", "plan", "never").expect(code=2, err=["plan must be auto, ask, off"])
 def t_decide_named(w):
     """One with a name, and one that only has the other address."""
     if w != "chat": return None
@@ -626,8 +650,9 @@ def t_decide_fails(w):
         c.service.asked.clear(); c.service.answer = lambda state, name: {"status": status}
         bad += c.run("run", "hello please").expect(has=["Grüße"], err=["goes on without the decision model"] if status < 500 else [])
         if len(c.service.asked) != tries: bad.append("%d: asked %d times" % (status, len(c.service.asked)))
-    c.service.answer = lambda state, name: time.sleep(7) or {"tool": ("fetch", 0.9), "work": ("usual", 0.9)}.get(name, 0.9)
-    t = time.time(); bad += c.run("run", "hello please").expect(has=["Grüße"])
+    c.service.answer = lambda state, name: (time.sleep(6) if name == "tool" else 0) or {"tool": ("fetch", 0.9), "work": ("usual", 0.9)}.get(name, 0.9)
+    # One on this computer may take its time.
+    bad += c.run("run", "hello please").expect(has=["Grüße"], err=["Hint for the model: fetch"])
     return c, bad
 def t_small(w):
     """A simple message goes to a small model, and the large one knows it later."""

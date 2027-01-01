@@ -28,6 +28,8 @@ pub struct Site {
     bank: str = ""
     wishes: Wishes
     net: bool
+    /// Nothing in the project may change.
+    still: bool = false
     /// What programs need to reach the network from here, such as the address of a proxy: `NAME=value`.
     way_out: Vec<str> = []
 }
@@ -74,8 +76,8 @@ pub fn plan(s: Site, run: [str], cwd: str, net: bool) -> Plan needs { std.sys.Fs
         if up == "${s.home}/.cargo" { for x in ["${s.home}/.rustup", "$up/registry"] { if is_folder(x) { read(mut p, x) } } }
     }
     for w in s.wishes.read { if is_there(w) { read(mut p, w) } }
-    for w in s.wishes.write { if is_there(w) { p.binds.push(Bind { from: real(w), at: w.clone(), write: true }) } }
-    p.binds.push(Bind { from: s.project.clone(), at: s.project.clone(), write: true })
+    for w in s.wishes.write { if is_there(w) { p.binds.push(Bind { from: real(w), at: w.clone(), write: !s.still }) } }
+    p.binds.push(Bind { from: s.project.clone(), at: s.project.clone(), write: !s.still })
     guard(mut p, s)
     if !s.bank.is_empty() {
         p.binds.push(Bind { from: real(s.bank), at: BANK })
@@ -105,7 +107,7 @@ priv fn read(mut p: Plan, at: str) needs { std.sys.Fs } { p.binds.push(Bind { fr
 /// Within the project: what would run outside later is read-only, what looks like a secret is empty.
 priv fn guard(mut p: Plan, s: Site) needs { std.sys.Fs } {
     let git = "${s.project}/.git"
-    if is_folder(git) && !is_link(git) { guard_git(mut p, git) } else if is_there(git) {
+    if is_folder(git) && !is_link(git) { guard_git(mut p, git, s.still) } else if is_there(git) {
         // A worktree: its history lives elsewhere. Believed only if that place points back here, because a
         // command could have written this file.
         let to = (std.sys.Fs.read_text(git) ?? "").trim()
@@ -113,7 +115,7 @@ priv fn guard(mut p: Plan, s: Site) needs { std.sys.Fs } {
             let dir = to[8..to.len()]
             let common = std.path.parent(std.path.parent(dir) ?? "/") ?? "/"
             if dir.contains("/worktrees/") && (std.sys.Fs.read_text("$dir/gitdir") ?? "").trim() == git && is_there("$common/HEAD") {
-                guard_git(mut p, common)
+                guard_git(mut p, common, s.still)
             }
         }
         read(mut p, git)
@@ -128,8 +130,8 @@ priv fn guard(mut p: Plan, s: Site) needs { std.sys.Fs } {
 }
 
 /// The folder itself is bound too, so that it can't be moved away and replaced by one with other hooks.
-priv fn guard_git(mut p: Plan, git: str) needs { std.sys.Fs } {
-    p.binds.push(Bind { from: git.clone(), at: git.clone(), write: true })
+priv fn guard_git(mut p: Plan, git: str, still: bool) needs { std.sys.Fs } {
+    p.binds.push(Bind { from: git.clone(), at: git.clone(), write: !still })
     for name in ["hooks", "config", "config.worktree", "modules", "info/attributes"] { if is_there("$git/$name") { read(mut p, "$git/$name") } }
 }
 
@@ -143,7 +145,7 @@ priv fn walk(mut p: Plan, s: Site, dir: str, depth: u64, mut seen: u64) needs { 
         if seen > LOOK_AT || p.hide.len() >= 200 { return }
         let at = "$dir/${e.name}"
         if e.kind is .Dir {
-            if e.name == ".git" { if depth > 0 { guard_git(mut p, at) }; continue }
+            if e.name == ".git" { if depth > 0 { guard_git(mut p, at, s.still) }; continue }
             if one_of(e.name, ["node_modules", "target", ".venv", "venv", "vendor", "dist", "build", "__pycache__", ".cache"]) || depth >= 6 { continue }
             if secret_folder(e.name) && !shown(s, at) { p.hide.push(at) } else { walk(mut p, s, at, depth + 1, mut seen) }
         } else if e.kind is .File && secret_file(e.name) && !shown(s, at) { p.hide.push(at) }

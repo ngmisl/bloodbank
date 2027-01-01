@@ -271,7 +271,7 @@ def picture(kind, data):
     return b if b.startswith(starts[kind]) else "a picture that is not " + kind
 
 
-NUMBERS = itertools.count(1)  # `claude` takes answers with the same id for one answer
+NUMBERS = itertools.count(1)  # `claude` takes answers with the same id for one answer, and calls too
 
 
 def cut(s, n): return [s[i:i + n] for i in range(0, len(s), n)] or [""]
@@ -286,7 +286,7 @@ def as_chat(t):
     for p in cut(t.get("text", ""), 3): yield one({"content": p})
     way = t.get("way", "")
     for i, (name, args) in enumerate(t.get("calls", [])):
-        ident = "call_%s_%d" % (name, i)
+        ident = "call_%s_%d" % (name, next(NUMBERS))
         if way == "whole":  # Ollama and others: no number, or always the same one, arguments as an object
             yield one({"tool_calls": [{"id": ident, "index": 0, "type": "function", "function": {"name": name, "arguments": json.loads(args)}}]}); continue
         if way == "nameless":  # no ids at all
@@ -311,6 +311,7 @@ def as_responses(t):
         yield e("response.output_item.done", item={"type": "message", "id": "m", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": t["text"], "annotations": []}]})
     for i, (name, args) in enumerate(t.get("calls", [])):
         for p in cut(args, 4): yield e("response.function_call_arguments.delta", delta=p)
+        i = next(NUMBERS)
         yield e("response.output_item.done", item={"type": "function_call", "id": "fc_%d" % i, "call_id": "call_%s_%d" % (name, i), "name": name.replace("mcp__bloodbank__", ""), "arguments": args, "status": "completed", **({"namespace": "mcp__bloodbank"} if name.startswith("mcp__") else {})} if name != "exec" else {"type": "custom_tool_call", "id": "ctc_%d" % i, "call_id": "call_exec_%d" % i, "namespace": "functions", "name": "exec", "input": args, "status": "completed"})
     why = {"length": "max_output_tokens", "refusal": "content_filter"}.get(t.get("end"))
     r = {"id": "r", "usage": {"input_tokens": t.get("used", 100), "output_tokens": 10, "total_tokens": t.get("used", 100) + 10, "input_tokens_details": {"cached_tokens": 50}, "output_tokens_details": {"reasoning_tokens": 0}}}
@@ -332,8 +333,8 @@ def as_messages(t):
         yield e("content_block_start", index=i, content_block={"type": "text", "text": ""})
         for p in cut(t["text"], 3): yield e("content_block_delta", index=i, delta={"type": "text_delta", "text": p})
         yield e("content_block_stop", index=i); i += 1
-    for n, (name, args) in enumerate(t.get("calls", [])):
-        yield e("content_block_start", index=i, content_block={"type": "tool_use", "id": "toolu_%s_%d" % (name, n), "name": name, "input": {}})
+    for name, args in t.get("calls", []):
+        yield e("content_block_start", index=i, content_block={"type": "tool_use", "id": "toolu_%s_%d" % (name, next(NUMBERS)), "name": name, "input": {}})
         for p in [""] + cut(args, 4): yield e("content_block_delta", index=i, delta={"type": "input_json_delta", "partial_json": p})
         yield e("content_block_stop", index=i); i += 1
     end = {"length": "max_tokens", "refusal": "refusal", "pause": "pause_turn"}.get(t.get("end"), "tool_use" if t.get("calls") else "end_turn")

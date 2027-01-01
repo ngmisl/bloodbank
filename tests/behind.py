@@ -85,6 +85,26 @@ def t_think():
     assert "reasoning_effort" not in c.service.seen[-1][1]
     assert b.end() == 0
 
+def planned(c, b):
+    """A plan waits for the user's yes, and until then nothing in the project can change."""
+    f = c.project + "/still.txt"
+    def says(text, **k):
+        A.decides(c, **k); b.say("Say", text=text); got = b.until("Ready", seconds=60); return text_of(got)
+    def text_of(got): return text(got), " ".join(w["text"] for w in of(got, "Note")), A.j(of(got, "Result"))
+    said, notes, _ = says("still please", plan=0.9); assert "read-only" in said and "until you agree" in notes, (said, notes)
+    assert not os.path.exists(f) and "wants to see it first" in json.dumps(c.service.seen[-1][1])
+    q = c.service.asked[-1]["questions"]; assert "plan" in q and "begin" not in q, q
+    # An objection is no yes, and a yes is no small talk.
+    said, notes, _ = says("still no, use another name", plan=0.9, begin=0.2, simple=0.99, needs=0.0); assert "read-only" in said and "goes on with the plan" in notes and not os.path.exists(f), (said, notes)
+    q = c.service.asked[-1]["questions"]; assert "begin" in q and "plan" not in q, q
+    said, notes, _ = says("still yes", begin=0.9, simple=0.99, needs=0.0); assert "new: still.txt" in said and open(f).read() == "changed\n", (said, notes)
+    assert "you can change files again" in json.dumps(c.service.seen[-1][1]); os.remove(f)
+    # What is simple begins right away.
+    said, notes, _ = says("still please", plan=0.2); assert os.path.exists(f) and "plan" not in notes, (said, notes)
+
+def t_plan():
+    c = A.Case("bplan", "chat", {"plan": "ask"}); A.decides(c); b = Behind(c); b.until("Ready"); planned(c, b); assert b.end() == 0
+
 def t_ask():
     c = A.Case("bask", "chat"); b = Behind(c); b.until("Ready")
     b.say("Say", text="net please"); a = of(b.until("Ask"), "Ask")[0]; assert a["rule"] == "net" and "echo out" in a["what"], a

@@ -55,6 +55,7 @@ pub struct Settings {
     think_easy: str = ""
     think_hard: str = ""
     think_handover: str = ""
+    plan: str = "auto"
     // What these mean, and what they may be, stands in `items`.
     context: u64 = 45
     memory: bool = true

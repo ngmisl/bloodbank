@@ -15,6 +15,10 @@ pub struct Ahead {
     work: Work = .Usual
     /// How hard the large model should think, if that was asked and is clear.
     level: str = ""
+    /// How likely it is that the task needs a plan first.
+    plans: f64 = 0.0
+    /// A plan is there and waits for the user: how likely it is that they want it carried out now.
+    begins: f64 = 1.0
     /// Whether anybody has looked at all.
     known: bool = false
 }
@@ -69,23 +73,41 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
         bloodbank.decide.Question { name: "needs_tool", ask: "Does the assistant need one of its tools for this message, rather than answering with words alone?", kind: .YesNo { yes: "It has to look at files, run something, or find something out", no: "It can answer from what it knows and from what was said" } }
     ]
     if small { questions.push(bloodbank.decide.Question { name: "simple", ask: "Could a small, cheap language model answer this message well, all by itself?", kind: .YesNo { yes: "It is small talk, general knowledge, a short translation, a rewording or the like, and the message alone is enough to answer it", no: "It is about the project, its files or its code, it builds on what was said before, or it needs tools, new facts or careful thinking" } }) }
-    let asks = k.thinking.asks() && work_in(text) == .Usual
+    let clear = work_in(text)
+    // Who waits for a yes needs to know whether this was one.
+    if t.waits { questions.push(bloodbank.decide.Question { name: "begin", ask: "The assistant has shown a plan and waits for the user. May it begin to carry it out after this message?", kind: .YesNo { yes: "The user agrees, also if they add a wish, or they ask for something else that needs no plan", no: "The user objects, asks something about the plan, or wants it changed first" } }) }
+    else if k.plan != "off" && clear != .Git { questions.push(bloodbank.decide.Question { name: "plan", ask: "Should the assistant make a plan before it starts on this message, or is the task simple enough to begin right away?", kind: .YesNo { yes: "The task has several parts that build on each other, touches many places, or leaves open how it is to be done, so that a wrong start would cost much", no: "It is a question, a look at something, one clear change, or it goes on with something that is planned already" } }) }
+    let asks = k.thinking.asks() && clear == .Usual
     if asks { questions.push(bloodbank.decide.Question { name: "work", ask: "What kind of work does the user ask for with this message?", kind: .Choice { all: [
         ("git", "Only version control: a commit, its message, a push, merge, rebase, branch, tag or pull request, and no change to what the files say")
         ("easy", "A small job that needs hardly any thought: a quick question, a rename, a typo, formatting, moving a file, one clear small change")
         ("hard", "Something to think hard about: a plan, a design, a decision with much at stake, a bug that is hard to find, an algorithm, a proof")
         ("usual", "Everything else, such as writing, changing, testing or explaining code")
     ] } }) }
-    let at_level = questions.len()
     if levels.len() > 1 { questions.push(bloodbank.decide.Question { name: "think", ask: "How much should the assistant think about this message, before and while it works on it? Thinking takes time and money, so choose the least that is enough. If the message only says to go on, what was said before tells how hard the work is.", kind: .Choice { all: levels.to_vec().map({ l => (l.clone(), level_for(l)) }) } }) }
     let a = k.decides.ask(state, questions, mut show)?
     if a.len() < questions.len() { return Ahead {} }
-    let out = Ahead { known: true, needs: a[1].yes() ?? 1.0, simple: if small { a[2].yes() ?? 0.0 } else { 0.0 } }
-    if asks { if a[at_level - 1] is .Choice { name, p } { if p >= 0.6 { out.work = work_of(name) } } }
-    // The levels lie close together, so a clear favourite is enough.
-    if levels.len() > 1 { if a[at_level] is .Choice { name, p } { if p >= 0.4 && levels.to_vec().contains(name) { out.level = name.clone() } } }
+    let out = Ahead { known: true }
+    let tool: (str, f64) = ("", 0.0)
+    for i in 0..questions.len() {
+        match questions[i].name {
+            "needs_tool" => out.needs = a[i].yes() ?? 1.0
+            "simple" => out.simple = a[i].yes() ?? 0.0
+            "plan" => out.plans = a[i].yes() ?? 0.0
+            "begin" => out.begins = a[i].yes() ?? 1.0
+            _ => if a[i] is .Choice { name, p } {
+                match questions[i].name {
+                    "tool" => tool = (name.clone(), p)
+                    "work" => if p >= 0.6 { out.work = work_of(name) }
+                    // The levels lie close together, so a clear favourite is enough.
+                    "think" => if p >= 0.4 && levels.to_vec().contains(name) { out.level = name.clone() }
+                    _ => ()
+                }
+            }
+        }
+    }
     // Only if both answers say the same.
-    if a[0] is .Choice { name, p } { if p >= 0.6 && out.needs >= 0.7 && name != NONE && name != HERE { out.tool = name.clone() } }
+    if tool.1 >= 0.6 && out.needs >= 0.7 && tool.0 != NONE && tool.0 != HERE { out.tool = tool.0.clone() }
     out
 }
 
@@ -94,6 +116,12 @@ pub fn Ahead.hint(a: Ahead, own: bool) -> str {
     if a.tool.is_empty() { return "" }
     let what = if a.tool == "search" && own { "web search" } else { "the tool ${a.tool}" }
     "\n\n[From BloodBank, not from the user: a small decision model thinks that $what fits here. It may be wrong, so you decide.]"
+}
+
+/// What the large model hears about a plan. `waits`: the user wants to see it first.
+pub fn plan_hint(waits: bool) -> str {
+    if waits { return "\n\n[From BloodBank, not from the user: this task needs a plan, and the user wants to see it first. Look at what you have to know. Then write the plan in a few lines: the steps in their order, how each is checked, which of them don't need each other, and what the user has to decide. Then stop and ask whether you should begin. Until the user agrees, the project is read-only for you.]" }
+    "\n\n[From BloodBank, not from the user: a small decision model thinks that this task needs a plan. So look first at what you have to know, and change nothing yet. Then write the plan in a few lines: the steps in their order, how each is checked, and which of them don't need each other. Then carry it out, and say so when the plan has to change. If the task turns out to be simple, just do it.]"
 }
 
 /// What the user said in this conversation, and nobody else: for the check of steps beyond the cage.

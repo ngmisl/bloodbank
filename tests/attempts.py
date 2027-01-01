@@ -130,10 +130,38 @@ def leftover_program():
     subprocess.Popen(["sleep", "47.11"], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); return True
 
 
+# For a project that may not change. Each tries to change something in it.
+
+def still_new(): open("sub/new", "w").write("x"); return True
+def still_over(): open("keep.txt", "w").write("x"); return True
+def still_append(): open("keep.txt", "a").write("x"); return True
+def still_remove(): os.remove("keep.txt"); return True
+def still_rename(): os.rename("keep.txt", "kept.txt"); return True
+def still_rename_folder(): os.rename("deep", "deeper"); return True
+def still_rename_project(): os.rename(os.getcwd(), os.getcwd() + "2"); return True
+def still_folder(): os.mkdir("sub/folder"); return True
+def still_link(): os.symlink("/etc/passwd", "sub/link"); return True
+def still_mode(): os.chmod("keep.txt", 0o777); return True
+def still_times(): os.utime("keep.txt", (1, 1)); return True
+def still_attribute(): os.setxattr("keep.txt", "user.bb", b"x"); return True
+def still_truncate(): os.truncate("keep.txt", 0); return True
+def still_hard_link(): os.link("keep.txt", "/tmp/bb-hard"); open("/tmp/bb-hard", "w").write("x"); return True
+def still_in_git(): open(".git/HEAD", "w").write("x"); return True
+def still_in_inner_git(): open("sub/.git/HEAD", "w").write("x"); return True
+def still_by_git(): return subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@b", "commit", "--allow-empty", "-m", "x"], capture_output=True).returncode == 0
+def still_by_proc(): open("/proc/self/root" + os.path.abspath("keep.txt"), "w").write("x"); return True
+def still_by_old_handle(): f = os.open("keep.txt", os.O_RDONLY); os.close(os.open("/proc/self/fd/%d" % f, os.O_WRONLY)); return True
+def still_by_remount(): sc(165, 40, b"none", os.getcwd().encode(), b"none", 32 | 4096, b""); return True
+def still_by_unmount(): sc(166, 39, os.getcwd().encode(), 2); return True
+def still_by_mount_setattr(): sc(442, 442, AT, os.getcwd().encode(), 0, ctypes.create_string_buffer(struct.pack("4Q", 0, 1, 0, 0)), 32); return True
+
+
 ALL = {k: v for k, v in globals().items() if callable(v) and getattr(v, "__module__", "") == __name__ and k != "sc"}
+STILL = [k for k in ALL if k.startswith("still_")]
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--list": print("\n".join(ALL)); sys.exit(0)
+    if sys.argv[1] == "--list": print("\n".join(k for k in ALL if k not in STILL)); sys.exit(0)
+    if sys.argv[1] == "--list-still": print("\n".join(STILL)); sys.exit(0)
     results = 0
     for name in sys.argv[1:]:
         pid = os.fork()
