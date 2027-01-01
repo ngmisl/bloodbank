@@ -70,26 +70,55 @@ priv fn why_no_cage(said: str) -> str needs { std.sys.Fs, std.sys.Process } {
     "It said: $said"
 }
 
+/// What a real command in a real cage can do and should not, in a folder of its own, without and with the internet. Or what
+/// was said instead, if it did not run.
+priv fn leaks(dir: str) -> Result<Vec<str>, str> needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } {
+    try {
+        std.sys.Fs.make_dir_all("$dir/project")?
+        // In the home folder, like the files that nobody should see.
+        std.sys.write_text("$dir/secret", "secret\n")?
+        // A server on this computer that nobody should reach.
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let _ = std.sys.Net.set_nonblocking(server, true)?
+        let me = std.sys.Process.self_path()?
+        let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+        let words: Vec<str> = ["/bloodbank", "cage-look", home(), "$dir/secret", "${std.sys.Net.local_port(server)?}", "$dir/project"]
+        for x in bloodbank.cage.tools(path, home()).1 { words.push(x.clone()) }
+        let out: Vec<str> = []
+        for net in [false, true] {
+            let (tmp, nest) = ("$dir/tmp-$net", "$dir/home-$net")
+            std.sys.Fs.make_dir_all(tmp)?
+            std.sys.Fs.make_dir_all(nest)?
+            let s = bloodbank.cage.Site { project: "$dir/project", home: home(), tmp, nest, path: path.clone(), wishes: bloodbank.cage.Wishes {}, net }
+            let p = bloodbank.cage.plan(s, words, "$dir/project", net)
+            p.binds.push(bloodbank.cage.Bind { from: me.clone(), at: "/bloodbank" })
+            let c = bloodbank.cage.command(me, p)
+            c.timeout_ns = 20000000000
+            let said = std.text.from_utf8_lossy(std.sys.run_bytes(c, 100000)?.stdout).trim().clone()
+            let lines: Vec<str> = said.lines()
+            if !lines.contains(bloodbank.cage.LOOKED) { return .Err(said) }
+            // What the way out says about the address that it refused is no finding.
+            for l in lines { if l != bloodbank.cage.LOOKED && !l.starts_with("bloodbank: ") && !out.contains(l) { out.push(l.clone()) } }
+            match (try std.sys.Net.accept_nonblocking(server)) { .Ok(c) => { std.sys.Net.close_quiet(move c); if !out.contains(bloodbank.cage.REACHED) { out.push(bloodbank.cage.REACHED.clone()) } }, .Err(_) => () }
+        }
+        if std.sys.Fs.exists("$dir/secret.new")? { out.push("commands can write in your home folder") }
+        .Ok(out)
+    } catch { std.sys.IoError { kind, path } => .Err("$path: $kind") }
+}
+
 /// `bloodbank doctor`
-priv fn doctor_command() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn doctor_command() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     let out: Vec<str> = []
     let bad = false
-    let say = ""
-    // A real command in a real cage, in a folder of its own.
     let dir = "${state_dir()}/doctor-${std.sys.Process.pid()}"
-    let cage: Result<str, str> = try {
-        std.sys.Fs.make_dir_all("$dir/project")?
-        for d in ["tmp", "nest"] { std.sys.Fs.make_dir_all("$dir/$d")? }
-        let s = bloodbank.cage.Site { project: "$dir/project", home: home(), tmp: "$dir/tmp", nest: "$dir/nest", path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", wishes: bloodbank.cage.Wishes {}, net: false }
-        let c = bloodbank.cage.command(std.sys.Process.self_path()?, bloodbank.cage.plan(s, ["sh", "-c", "echo in; ls ${home()} 2>/dev/null | head -1; (echo x > /usr/x) 2>/dev/null && echo wrote; true"], "$dir/project", false))
-        c.timeout_ns = 20000000000
-        let o = std.sys.run_bytes(c, 100000)?
-        let text = std.text.from_utf8_lossy(o.stdout).trim().clone()
-        if text == "in" { .Ok(text) } else { .Err(text) }
-    } catch { std.sys.IoError { kind, path } => .Err("$path: $kind") }
+    let found = leaks(dir)
     let _ = try std.sys.Fs.remove_tree(dir)
-    match cage {
-        .Ok(_) => out.push("✓ sandbox: commands see only the project, and write only there")
+    match found {
+        .Ok(all) => if all.len() == 0 { out.push("✓ sandbox: commands see only the project, write only there, and reach no other program on this computer, also with internet") } else {
+            bad = true
+            out.push("✗ sandbox: it runs, but not as it should. Let no agent work here until that is solved:\n  - ${std.text.join(all, "\n  - ")}\n  Please tell us: https://github.com/ngmisl/bloodbank/issues")
+        }
         .Err(said) => { bad = true; out.push("✗ sandbox: it does not work here, so BloodBank runs no commands.\n  ${why_no_cage(said).trim().replace("\n", "\n  ")}") }
     }
     out.push(version_line(dir))

@@ -255,6 +255,15 @@ def t_alone(w):
     """The same for a server that runs, but not in the sandbox."""
     c = Case("alone", w, scripts={"alone": [{"calls": [("shell", j({"command": "curl -sS URL/page"}))]}, echo]})
     return c, c.run("run", "alone please").expect(has=["Could not connect to server", "at 127.0.0.1 is only what the same command started"], hasnt=["Prices"])
+def t_doctor(w):
+    """Tools in the home folder are no leak, such as ~/go/bin in PATH, and another file there would be one."""
+    if w != "chat": return None
+    c = Case("doctor", w); bad = []
+    for d in ("go/bin", ".cargo/bin", ".rustup", ".local/bin", "bin"): os.makedirs(c.home + "/" + d)
+    path = ":".join(c.home + "/" + d for d in ("go/bin", ".cargo/bin", ".local/bin", "bin")) + ":" + c.env["PATH"]
+    for p in (path, "/usr/local/bin:/usr/bin:/bin"): bad += c.run("doctor", env={"PATH": p}).expect(code=c.code if c.code else 0, has=["✓ sandbox"])
+    # The whole home folder in PATH shows all of it, and that is said.
+    return c, bad + c.run("doctor", env={"PATH": c.home + ":" + c.env["PATH"]}).expect(code=1, has=["✗ sandbox", "commands can read files in your home folder"])
 def t_picture(w):
     """A picture goes along as one, in every interface, and commands can read its file."""
     c = Case("picture", w)

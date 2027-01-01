@@ -8,6 +8,7 @@ pub fn main() -> u8 needs { std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.En
             "cage-door" => bloodbank.cage.door()
             "cage-outer" => bloodbank.cage.outer(if args.len() > 1 { args[1].clone() } else { "" })
             "cage-inner" => bloodbank.cage.inner()
+            "cage-look" => bloodbank.cage.look(args[1..args.len()])
             "behind" => behind_command(args[1..args.len()])
             "cage" => cage_command(args[1..args.len()])
             "tokens" => tokens_command(args[1..args.len()])

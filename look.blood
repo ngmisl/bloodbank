@@ -1,0 +1,52 @@
+namespace bloodbank.cage
+
+// What `bloodbank doctor` lets run in the sandbox, to see from there whether it is tight.
+
+/// The last thing that is said. Without it, nobody looked.
+pub const LOOKED: str = "looked around"
+pub const REACHED: str = "commands can reach programs on this computer"
+priv const NO_WAY: str = "commands have no internet, even where they may"
+
+/// `bloodbank cage-look HOME SECRET PORT OPEN...`: says a line for each thing that commands can do and should not. SECRET is
+/// a file of the home folder, PORT a server on this computer, and OPEN what may be seen of the home folder.
+pub fn look(args: [str]) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+    let out: Vec<str> = []
+    if args.len() < 3 { return 2 }
+    let (home, secret) = (args[0].clone(), args[1].clone())
+    if (try std.sys.Fs.read(secret)) is .Ok(_) { out.push("commands can read files in your home folder") }
+    let seen: Vec<str> = []
+    strangers(home, args[3..args.len()], mut seen)
+    for x in seen { out.push("commands can see ~${x[home.len()..x.len()]}") }
+    if (try std.sys.Fs.write("/usr/bloodbank", [])) is .Ok(_) { let _ = try std.sys.Fs.remove("/usr/bloodbank"); out.push("commands can write in /usr") }
+    // This may work, if the folder is in the sandbox's own /tmp. Outside, `doctor` looks for the file.
+    let _ = try std.sys.Fs.write("$secret.new", [])
+    let port = (std.num.parse_u64(args[2]) ?? 0).to_u16()
+    let here = std.sys.SocketAddr.localhost(port)
+    let second = std.os.Timespec { sec: 1, nsec: 0 }
+    match (try std.sys.Net.connect(here, .Some(second))) { .Ok(s) => { std.sys.Net.close_quiet(move s); out.push(REACHED.clone()) }, .Err(_) => () }
+    if std.sys.Env.var("https_proxy") is .Some(_) {
+        match (try std.sys.Net.connect(std.sys.SocketAddr.localhost(WAY_PORT), .Some(second))) {
+            .Ok(s) => {
+                let said = std.bytes.Bytes.new()
+                let _ = try std.sys.Net.send(s, std.bytes.of_str("CONNECT ${here.text()} HTTP/1.1\r\n\r\n"))
+                let _ = head_of(s, mut said, std.sys.Clock.now() + 2000000000)
+                std.sys.Net.close_quiet(move s)
+                let answer = std.text.from_utf8_lossy(said.view_of())
+                if answer.is_empty() { out.push(NO_WAY.clone()) } else if !answer.starts_with("HTTP/1.1 403 ") { out.push(REACHED.clone()) }
+            }
+            .Err(_) => out.push(NO_WAY.clone())
+        }
+    }
+    out.push(LOOKED.clone())
+    let _ = try std.sys.Stdio.write_out("${std.text.join(out, "\n")}\n")
+    0
+}
+
+/// Whatever is there of a folder, except what is open and the way to it.
+priv fn strangers(dir: str, open: [str], mut out: Vec<str>) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let at = "$dir/${e.name}"
+        if open.any({ o => o == at }) { continue }
+        if e.kind is .Dir && open.any({ o => o.starts_with("$at/") }) { strangers(at, open, mut out) } else if out.len() < 5 { out.push(at) }
+    }
+}
