@@ -135,5 +135,19 @@ pub fn Screen.final(mut s: Screen, text: str) needs { std.sys.Stdio } {
     if s.way == .Program { main(s, if text.ends_with("\n") { text.clone() } else { "$text\n" }) }
 }
 
-/// Nothing has come for a second.
-pub fn Screen.waits(mut s: Screen) { () }
+/// Says now and then that the work goes on. Another program that reads along, or a person without the full screen,
+/// would else see nothing for minutes, and think that it hangs.
+pub struct Pulse { begun: u64, next: u64 = 15 }
+
+/// `came`: the model has said something since then.
+pub fn Pulse.beat(mut p: Pulse, now: u64, came: bool, mut s: Screen) needs { std.sys.Stdio } {
+    let n = (now - p.begun) / 1000000000
+    if n < p.next { return }
+    p.next = if n < 60 { 60 } else { (n / 60 + 1) * 60 }
+    if s.way == .Program || (s.way == .Person && !came) { s.note("${if came { "The model is at work" } else { "Waiting for the model" }}, ${if n < 120 { "$n seconds" } else { "${n / 60} minutes" }} now") }
+}
+
+/// Who works now, and how hard it thinks. Only for a program that reads along: people see it elsewhere.
+pub fn Screen.begins(mut s: Screen, model: str, level: str) needs { std.sys.Stdio } {
+    if s.way == .Program { s.note("Asking $model${if level.is_empty() { "" } else { ", thinking: $level" }}") }
+}

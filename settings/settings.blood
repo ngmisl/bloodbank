@@ -65,6 +65,7 @@ pub struct Settings {
     cells_think: str = ""
     cells_minutes: u64 = 30
     output: u64 = 6000
+    patience: u64 = 300
     net: str = "ask"
     look: str = "auto"
     decide: str = "auto"

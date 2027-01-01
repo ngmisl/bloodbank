@@ -6,6 +6,7 @@ pub const HELP: str = """
     bloodbank                        talk with an agent about the project in this folder
         --plain                      line by line, without the full screen
     bloodbank run "TASK"             one task, then end. What comes in over a pipe is added to it
+        -                            wait for what comes over the pipe, also if it takes long
         -m, --model SERVICE/MODEL    for this time only. claude and codex use their own programs and plans
         -c, --continue               go on with the last conversation here
         --think LEVEL                how hard the model thinks, for this time only
@@ -49,6 +50,8 @@ struct Options {
     plain: bool = false
     /// It works behind the full screen, where the user sits.
     window: bool = false
+    /// Something comes in over the input, and it is worth waiting for.
+    input: bool = false
     /// Files that the first message shows.
     pictures: Vec<str> = []
     /// The folder of a blood cell, which keeps its conversation there.
@@ -74,8 +77,9 @@ priv fn options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
             "--net" => o.net = true
             "--yes" => o.yes = true
             "--plain" => o.plain = true
+            "-" => o.input = true
             "--" => { for w in args[i + 1..args.len()] { o.words.push(w.clone()) }; break }
-            _ => { if a.starts_with("-") && a.len() > 1 { tell("there is no option $a"); return .None }; o.words.push(a) }
+            _ => { if a.starts_with("-") { tell("there is no option $a"); return .None }; o.words.push(a) }
         }
         i += 1
     }
@@ -176,13 +180,13 @@ priv fn place(k: bloodbank.work.Kit, person: bool) -> bloodbank.work.Place needs
 }
 
 /// `bloodbank run`: one task from start to end.
-priv fn run_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+priv fn run_command(args: [str]) -> u8 needs { std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let .Some(o) = options(args) else { return 2 }
     try {
         let words = std.text.join(o.words, " ")
         let marks = match shown_first(o) { .Ok(x) => x, .Err(why) => { tell(why); return 2 } }
-        if !std.sys.Stdio.is_tty(0) {
-            let b = std.sys.Stdio.read_all_bytes(bloodbank.sight.LARGEST)?
+        if o.input || !std.sys.Stdio.is_tty(0) {
+            let b = handed_in(if o.input { "the rest of the task" } else if words.trim().is_empty() && marks.len() == 0 { "the task" } else { "" }, bloodbank.sight.LARGEST)?
             if bloodbank.sight.is_picture(b.view_of()) {
                 match (try bloodbank.sight.keep(picture_dir()?, b.view_of())) { .Ok(n) => marks.push(bloodbank.sight.mark(n)), .Err(e) => { tell(e.why); return 2 } }
                 b.clear()
@@ -245,6 +249,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
         let old: Option<bloodbank.work.Talk> = .None
         if o.again { match last_talk(k.host.site.project) { .Ok(t) => old = .Some(move t), .Err(why) => fail bloodbank.settings.Wrong { why } } }
         let (t, e) = conversation(o, s, k, move old, mut show)?
+        show.begins(t.head.model, t.head.effort)
         let text = speak(mut t, mut e, mut k, words, mut show)?
         show.final(text)
         show.note(sums(t))

@@ -8,6 +8,11 @@ test "the machine in an address" {
     assert is_near("http://127.0.0.1:11434/v1") && is_near("http://localhost") && is_near("http://box.lan:80") && !is_near("https://localhost.example.org") && !is_near("https://127.example.org") && !is_near("https://10.example.org")
 }
 
+test "a service that may not answer in a country says so, and is not asked again" {
+    let p = Provider { name: "x", base: "https://x.example/v1", wire: .Chat }
+    assert explain(p, 451, "not here") == "x does not answer where this computer is: not here"
+}
+
 test "addresses that programs read differently are refused" {
     for u in ["https://example.org", "http://example.org:80/a b".replace(" ", "%20"), "https://xn--mnchen-3ya.de/?q=ü", "http://[::1]/"] { assert is_plain_url(u) }
     for u in ["https://a.org\\@b.org/", "https://a.org@b.org/", "https://a.org%2f@b.org", "file:///etc/passwd", "HTTPS://", "https:///x", "https://a.org/ --next", "https://a.org/\nurl=b", "ftp://a.org", "https://bücher.example/"] { assert !is_plain_url(u) }

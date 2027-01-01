@@ -14,6 +14,11 @@ pub service Face {
 /// The service did not answer, and trying again did not help.
 pub struct Trouble { why: str, stopped: bool = false, code: u64 = 0 }
 
+priv const SECOND: u64 = 1000000000
+
+/// The code of a Trouble when nothing came for too long. Services never send it.
+priv const SILENT: u64 = 2
+
 /// What came back over HTTP.
 struct Head { code: u64, wait: u64 }
 
@@ -46,7 +51,7 @@ priv fn quoted(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"
 
 /// Asks a service once. `each` gets every message of a stream. Without a stream, the whole answer comes back.
 /// The key goes to curl over a pipe, so that no list of processes shows it.
-fn once(url: str, headers: [str], file: str, seconds: u64, mut each: Stream, mut show: bloodbank.screen.Screen) -> (Head, str) needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+fn once(url: str, headers: [str], file: str, seconds: u64, patience: u64, mut each: Stream, mut show: bloodbank.screen.Screen) -> (Head, str) needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
     let set = "url = ${quoted(url)}\nsilent\nshow-error\nno-buffer\ninclude\nsuppress-connect-headers\nconnect-timeout = 20\nproto = \"=http,https\"\nheader = \"Expect:\"\nuser-agent = \"bloodbank\"\n"
     for h in headers {
         if h.contains("\n") || h.contains("\r") { fail Trouble { why: "a header or key has a line break in it" } }
@@ -65,15 +70,30 @@ fn once(url: str, headers: [str], file: str, seconds: u64, mut each: Stream, mut
     let now = Head { code: 0, wait: 0 }
     let body = ""
     let streams = false
-    let quiet: u64 = 0
+    let begun = std.sys.Clock.now()
+    // When something came last, and when a piece of the answer did. Some services only send signs of life.
+    let heard = begun
+    let told = begun
+    let pulse = bloodbank.screen.Pulse { begun }
     loop {
         if Face.stopped() { std.sys.IoChild.abort(move c); fail Trouble { why: "stopped", stopped: true } }
+        let now_is = std.sys.Clock.now()
+        pulse.beat(now_is, told > begun, mut show)
+        // Everything is said, but the line stays open. Some services forget to close it.
+        if each.over && now_is > told + SECOND || (each.closed || !each.trouble.is_empty()) && now_is > told + 5 * SECOND {
+            std.sys.IoChild.abort(move c)
+            return (head ?? now, body)
+        }
+        if patience > 0 && (now_is > heard + patience * SECOND || now_is > told + 3 * patience * SECOND) {
+            std.sys.IoChild.abort(move c)
+            fail Trouble { why: if now_is > heard + patience * SECOND { "nothing came for $patience seconds" } else { "no piece of an answer came for ${3 * patience} seconds, only signs of life" }, code: SILENT }
+        }
         let n = try { std.sys.IoChild.read_stdout_within(mut c, mut r.rest, 200000000)? } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => { quiet += 1; if quiet == 5 { show.waits() }; continue }
+            std.sys.IoError { kind: .TimedOut, .. } => continue
             _ => 0
         }
         if n == 0 { break }
-        quiet = 0
+        heard = std.sys.Clock.now()
         while r.line() is .Some(l) {
             if head is .None {
                 if l.starts_with("HTTP/") { now = Head { code: number_in(l), wait: 0 }; continue }
@@ -92,6 +112,7 @@ fn once(url: str, headers: [str], file: str, seconds: u64, mut each: Stream, mut
                     r.data = ""
                 }
             } else if l.starts_with("data:") {
+                told = heard
                 if !r.data.is_empty() { r.data.push("\n") }
                 r.data.push(l[(if l.starts_with("data: ") { 6 } else { 5 })..l.len()])
             }
@@ -120,7 +141,7 @@ priv fn number_in(line: str) -> u64 {
 pub fn fetch(p: Provider, path: str) -> str needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
     let nothing = Stream.new(.Chat)
     let quiet = bloodbank.screen.Screen.silent()
-    let (h, text) = once("${p.base}$path", headers_of(p), "", 60, mut nothing, mut quiet)?
+    let (h, text) = once("${p.base}$path", headers_of(p), "", 60, 0, mut nothing, mut quiet)?
     if h.code != 200 { fail Trouble { why: "${h.code}: ${complaint(text)}", code: h.code } }
     text
 }
@@ -129,7 +150,7 @@ pub fn fetch(p: Provider, path: str) -> str needs { Face, std.sys.Clock, std.sys
 pub fn plain_ask(url: str, headers: [str], file: str) -> (u64, str) needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
     let nothing = Stream.new(.Chat)
     let quiet = bloodbank.screen.Screen.silent()
-    let (h, text) = once(url, headers, file, 60, mut nothing, mut quiet)?
+    let (h, text) = once(url, headers, file, 60, 0, mut nothing, mut quiet)?
     (h.code, text)
 }
 
@@ -137,7 +158,7 @@ pub fn plain_ask(url: str, headers: [str], file: str) -> (u64, str) needs { Face
 pub fn brief_ask(url: str, headers: [str], file: str, seconds: u64) -> (u64, str) needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
     let nothing = Stream.new(.Chat)
     let quiet = bloodbank.screen.Screen.silent()
-    let (h, text) = once(url, headers, file, seconds, mut nothing, mut quiet)?
+    let (h, text) = once(url, headers, file, seconds, 0, mut nothing, mut quiet)?
     (h.code, text)
 }
 
@@ -145,6 +166,7 @@ pub fn brief_ask(url: str, headers: [str], file: str, seconds: u64) -> (u64, str
 pub fn ask(mut p: Provider, f: Frame, items: [str], file: str, mut show: bloodbank.screen.Screen) -> Reply
 needs { Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
     let tries: u64 = 0
+    let silent: u64 = 0
     let within = turns_in(items)
     let f = f.clone()
     loop {
@@ -159,7 +181,7 @@ needs { Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails 
         let wait: u64 = 0
         let why = ""
         try {
-            let (h, text) = once("${p.base}${path_of(p.wire)}", headers, file, 0, mut s, mut show)?
+            let (h, text) = once("${p.base}${path_of(p.wire)}", headers, file, 0, p.patience, mut s, mut show)?
             if h.code == 200 {
                 if s.trouble.is_empty() && !s.closed && s.parts.len() == 0 && !text.trim().is_empty() { s.trouble = complaint(text) }
                 if s.trouble.is_empty() && s.closed { return s.finish() }
@@ -172,8 +194,10 @@ needs { Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails 
                 why = "${h.code}: $why"
                 wait = h.wait
             }
-        } catch { Trouble { why: w, stopped, code } => { if stopped || code >= 400 { fail Trouble { why: w, stopped, code } }; why = w } }
+        } catch { Trouble { why: w, stopped, code } => { if stopped || code >= 400 { fail Trouble { why: w, stopped, code } }; why = w; if code == SILENT { silent += 1 } } }
         tries += 1
+        // Once may be bad luck. But nobody wants to wait for the same thing six times.
+        if silent == 2 { fail Trouble { why: "${p.name} does not answer: $why, twice. Try another model, or give it more time: bloodbank set patience ${p.patience * 2}" } }
         if tries >= f.tries || wait > 300 { fail Trouble { why } }
         if wait == 0 { wait = 1 << tries }
         show.note("$why. Trying again in $wait seconds")
@@ -198,6 +222,7 @@ priv fn explain(p: Provider, code: u64, why: str) -> str {
         401 => "${p.name} does not accept the key: $why. Set another one with: bloodbank login ${p.name}"
         402 => "${p.name} wants to be paid first: $why"
         404 => "${p.name} does not know this model or address: $why. See: bloodbank models ${p.name}"
+        451 => "${p.name} does not answer where this computer is: $why"
         413 => "the conversation is too long for ${p.name}: $why"
         _ => "${p.name} refused, $code: $why"
     }

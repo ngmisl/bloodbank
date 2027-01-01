@@ -4,7 +4,8 @@ a request that a real one would refuse is refused here, and noted in `wrong`.
 What it answers depends on the user's last message, which starts with the name of a script, and on how many
 answers followed it. A script is a list of turns; a turn is a dict:
     text, thought, calls=[(name, arguments as text)], end="length|pause|refusal", status=(code, body, headers),
-    breaks=True (the connection ends in the middle), slow=seconds between pieces, used=tokens to report
+    breaks=True (the connection ends in the middle), hold="before|middle|comments|after|unsaid" (the line stays open there, and
+    nothing more comes; comments: only signs of life; after: the answer was whole; unsaid: whole, but without the last mark), slow=seconds between pieces, used=tokens to report
 """
 import base64, http.server, itertools, json, threading, time, traceback
 
@@ -242,10 +243,23 @@ class Service:
 
     def thinks(self, said): return any(t.get("thought") for t in self.scripts.get((said.split() or [""])[0], []) if type(t) is dict)
 
+    def holds(self, h, comments=False):
+        """Says nothing more until the other side goes away."""
+        import select
+        h.close_connection = True
+        for _ in range(600):
+            if select.select([h.connection], [], [], 0.2)[0] and not h.connection.recv(1000): return
+            if comments: h.wfile.write(b"e\r\n: still here\n\n\r\n"); h.wfile.flush()
+
     def stream(self, h, wire, t):
+        hold = t.get("hold")
+        if hold == "before": return self.holds(h)
         h.send_response(200); h.send_header("Content-Type", "text/event-stream; charset=utf-8"); h.send_header("Transfer-Encoding", "chunked"); h.end_headers()
         out = b"".join(({"completions": as_chat, "responses": as_responses, "messages": as_messages}[wire])(t))
         if t.get("breaks"): out = out[: len(out) // 2]
+        if hold == "middle": out = out[: len(out) // 2]
+        if hold == "unsaid": out = out.replace(b"data: [DONE]\n\n", b"")
+        if hold == "comments": out = b""
         # In pieces that end anywhere, also in the middle of a letter.
         size = t.get("piece", 37)
         try:
@@ -253,6 +267,7 @@ class Service:
                 p = out[i:i + size]
                 h.wfile.write(b"%x\r\n%s\r\n" % (len(p), p)); h.wfile.flush()
                 if t.get("slow"): time.sleep(t["slow"])
+            if hold: return self.holds(h, hold == "comments")
             if t.get("breaks"): h.close_connection = True; h.connection.close(); return
             h.wfile.write(b"0\r\n\r\n"); h.wfile.flush()
         except OSError: h.close_connection = True

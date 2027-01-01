@@ -54,7 +54,7 @@ pub fn choose(dir: str, s: Settings, name: str) -> Choice needs { std.sys.Env, s
         anthropic = o.anthropic
         if o.extra is .Some(v) { let t = std.json.encode(v); if t.len() > 2 && t.starts_with("{") { extra = t[1..t.len() - 1].clone() } }
     }
-    Choice { service, model, provider: .Some(bloodbank.models.Provider { name: h.name.clone(), base: h.base.clone(), wire: h.wire, key, headers, extra, anthropic }) }
+    Choice { service, model, provider: .Some(bloodbank.models.Provider { name: h.name.clone(), base: h.base.clone(), wire: h.wire, key, headers, extra, anthropic, patience: if bloodbank.models.is_near(h.base) { s.patience * 6 } else { s.patience } }) }
 }
 
 /// `$NAME` in a header or address stands for a variable of the environment, so that no key has to be in the settings.

@@ -939,6 +939,58 @@ def t_install(w):
     left = [f for d in (own, c.home + "/links", c.home + "/other") for f in os.listdir(d)]
     if left != ["bloodbank"] * 3: bad.append("left behind: %s" % left)
     return c, bad
+class Open:
+    """Starts BloodBank as agents start programs: with an input that stays open and never says anything."""
+    def __init__(self, c, *args, kind="pipe", first=b"", env={}):
+        import socket
+        if kind == "pipe": r, w = os.pipe(); self.ends = [w]
+        else: a, b = socket.socketpair(); r, w = a.detach(), b.detach(); self.ends = [w]
+        if first: os.write(w, first)
+        self.at = time.time(); self.p = subprocess.Popen([bank, *args], cwd=c.project, env={**c.env, **env}, stdin=r, stdout=subprocess.PIPE, stderr=subprocess.PIPE); os.close(r); self.c = c
+    def end(self, timeout=20):
+        try: o, e = self.p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired: self.p.kill(); o, e = self.p.communicate(); e += b"\n(it hung)"
+        for w in self.ends: os.close(w)
+        self.ends = []; self.took = time.time() - self.at
+        self.c.out, self.c.err, self.c.code = o.decode(), e.decode(), self.p.returncode; return self.c
+def t_open_input(w):
+    """The input stays open and says nothing. In the first test with a real model, every run hung on that."""
+    if w != "chat": return None
+    c = Case("open-input", w); bad = []
+    for kind in ("pipe", "socket"):
+        o = Open(c, "run", "tools please", kind=kind); bad += o.end().expect(has=["2 a.txt"], err=["starts without it", "bloodbank run - ", "Asking stand/big"])
+        if not 2.5 < o.took < 12: bad.append("it took %.1f seconds" % o.took)
+    c.service.scripts["Get"] = [{"text": "I know it now"}]
+    bad += Open(c, "init").end().expect(err=["starts without it"])
+    # A task that is only in the input, a key, a text: these wait, and say for what.
+    for args, what in ((["run"], "the task"), (["run", "-", "hello"], "the rest of the task"), (["login", "stand"], "the key for stand"), (["tokens"], "a text"), (["brief"], "a text")):
+        o = Open(c, *args); time.sleep(4); alive = o.p.poll() is None; os.write(o.ends[0], b"hello there\n"); os.close(o.ends.pop()); o.end()
+        if not alive or "waiting for %s on the input" % what not in c.err: bad.append("%s: %r %r" % (args, alive, c.err))
+    # Something comes, late or with a break. All of it counts.
+    c.service.scripts["count"] = [lambda b, wire: {"text": "GOT %d" % b["messages"][-1]["content"].count("row")}]
+    o = Open(c, "run", "count"); time.sleep(1.5); os.write(o.ends[0], b"row " * 5); time.sleep(4); os.write(o.ends[0], b"row " * 7); os.close(o.ends.pop()); bad += o.end().expect(has=["GOT 12"], err=["reading the input until it ends. So far: 20 bytes"])
+    # No input at all, an empty one, a file, and much of it.
+    for how in ("<&-", "< /dev/null", "< many"):
+        put(c, "many", "row " * 300000 if how == "< many" else "")
+        at = time.time(); r = subprocess.run(["bash", "-c", 'exec "$0" run count ' + how, bank], cwd=c.project, env=c.env, capture_output=True, text=True, timeout=25); c.out, c.err, c.code = r.stdout, r.stderr, r.returncode
+        bad += c.expect(has=["GOT %d\n" % (300000 if how == "< many" else 0)], hasnt=["over the input"])
+        if time.time() - at > 2.9: bad.append("%s made it wait" % how)
+    return c, bad
+def t_hold(w):
+    """The service keeps the line open and says nothing more. Before, that was for ever."""
+    # A service on this computer gets six times as long: 6 seconds here, and 18 if it only shows signs of life.
+    c = Case("hold", w, {"patience": 1}); ok = {"text": "now it works"}; bad = []
+    c.service.scripts.update({"after": [{"text": "a whole answer", "hold": "after"}], "unsaid": [{"text": "a whole answer", "hold": "unsaid"}], "late": [[{"hold": "before"}, ok]], "half": [[{"text": "half of " + LONG, "hold": "middle"}, ok]],
+        "dead": [{"hold": "before"}], "comments": [[{"hold": "comments"}, ok]]})
+    def go(name, most, **want):
+        d = Case("hold-" + name, w, {"patience": 1}, service=c.service); at = time.time(); b = d.run("run", name, timeout=50).expect(**want); t = time.time() - at
+        return ["%s: %s\n%s" % (name, x, d.err) for x in b] + (["%s took %.1f seconds" % (name, t)] if t > most else [])
+    jobs = [("after", 8, dict(has=["a whole answer"], hasnt=["Trying again"])), ("late", 20, dict(has=["now it works"], err=["nothing came for 6 seconds. Trying again"])), ("half", 20, dict(has=["now it works"], err=["nothing came for 6 seconds"])),
+        ("dead", 30, dict(code=1, err=["stand does not answer: nothing came for 6 seconds, twice", "set patience"]))]
+    if w == "chat": jobs += [("unsaid", 12, dict(has=["a whole answer"], hasnt=["Trying again"])), ("comments", 32, dict(has=["now it works"], err=["only signs of life", "Waiting for the model, 15 seconds now"]))]
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        for b in pool.map(lambda x: go(x[0], x[1], **x[2]), jobs): bad += b
+    return c, bad
 class Releases:
     """A stand-in for the releases at GitHub: what stands under which address."""
     def __init__(self):

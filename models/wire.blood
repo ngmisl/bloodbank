@@ -34,6 +34,8 @@ pub struct Provider {
     no_turns: bool = false
     /// It is Anthropic itself, behind another address.
     anthropic: bool = false
+    /// How many seconds it may say nothing at all before that counts as an error. 0: for ever.
+    patience: u64 = 300
 }
 
 /// What stays the same for the whole conversation.
@@ -292,6 +294,8 @@ pub struct Stream {
     end: End = .Done
     /// The service said that this is all.
     closed: bool = false
+    /// Nothing at all comes after this, not even how many tokens it took.
+    over: bool = false
     /// It said that something went wrong.
     trouble: str = ""
 }
@@ -331,7 +335,7 @@ pub fn Stream.new(w: Wire) -> Stream { Stream { wire: w } }
 
 /// Takes one message of the stream.
 pub fn Stream.take(mut s: Stream, data: str) -> Piece {
-    if data.trim() == "[DONE]" { s.closed = true; return .Nothing }
+    if data.trim() == "[DONE]" { s.closed = true; s.over = true; return .Nothing }
     try {
         let d = std.json.Doc.parse(data)?
         let n = d.root()
@@ -507,6 +511,7 @@ priv fn take_responses(mut s: Stream, n: std.json.DocNode, data: str) -> Piece {
         }
         "response.completed" | "response.incomplete" => {
             s.closed = true
+            s.over = true
             let .Some(r) = n.get("response") else { return .Nothing }
             if r.get("usage") is .Some(u) {
                 s.usage.input = count_of(u, "input_tokens")
@@ -565,7 +570,7 @@ priv fn take_messages(mut s: Stream, n: std.json.DocNode, data: str) -> Piece {
                 _ => ()
             }
         }
-        "message_stop" => s.closed = true
+        "message_stop" => { s.closed = true; s.over = true }
         "error" => s.trouble = complaint(data)
         _ => ()
     }

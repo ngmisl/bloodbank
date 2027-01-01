@@ -55,6 +55,7 @@ pub fn items() -> Vec<Item> {
         Item { name: "decide", key: "decide", kind: .Either { all: [("auto", "the best one that your services have"), ("off", "none")] }, usual: "auto", about: "a small decision model such as Jeff, Nemotron or Jev. It says which tool fits, whether a small model is enough, and whether a step is what you asked for" }
         Item { name: "small", key: "small", kind: .Either { all: [("auto", "claude/haiku while you work with claude, else none"), ("off", "your model answers everything")] }, usual: "auto", about: "the model for simple messages that need no large one. The decision model says which these are" }
         Item { name: "output", key: "output", kind: .Number { from: 1000, to: 50000, unit: "tokens", some: [2000, 4000, 6000, 10000, 20000], off: false }, usual: "6000", about: "how much the model reads of one tool's output. The rest stays in a file" }
+        Item { name: "patience", key: "patience", kind: .Number { from: 1, to: 3600, unit: "seconds", some: [60, 120, 300, 600, 1800], off: true }, usual: "300", about: "how long a service may say nothing at all before BloodBank asks once more, and then gives up. A model on your own computer gets six times as long", when: .NextTalk }
         Item { name: "net", key: "net", kind: .Words { all: [("ask", "you are asked"), ("always", "without a question, in every project")] }, usual: "ask", about: "the internet for commands and pages" }
         Item { name: "look", key: "look", kind: .Words { all: [("auto", "as your terminal is"), ("dark", "for a dark terminal"), ("light", "for a light terminal")] }, usual: "auto", about: "the colours of the full screen", when: .NextStart }
     ]
@@ -77,7 +78,7 @@ pub fn value_of(s: Settings, name: str) -> str {
         "think_git" => s.think_git.clone(), "think_easy" => s.think_easy.clone(), "think_hard" => s.think_hard.clone(), "think_handover" => s.think_handover.clone()
         "plan" => s.plan.clone()
         "cells" => s.cells.clone(), "cells_at_once" => number(s.cells_at_once), "cells_model" => s.cells_model.clone(), "cells_think" => s.cells_think.clone()
-        "cells_minutes" => number(s.cells_minutes), "output" => number(s.output), "net" => s.net.clone(), "look" => s.look.clone()
+        "cells_minutes" => number(s.cells_minutes), "output" => number(s.output), "patience" => number(s.patience), "net" => s.net.clone(), "look" => s.look.clone()
         "decide" => s.decide.clone(), "small" => s.small.clone(), _ => ""
     }
 }

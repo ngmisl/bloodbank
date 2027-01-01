@@ -52,7 +52,7 @@ pub fn of_service(p: bloodbank.models.Provider, own: bool) -> Vec<str> needs { b
     if fixed.len() > 0 { return fixed }
     let out: Vec<str> = []
     if host == "openrouter.ai" { out = ids(listed(p, "/models?output_modalities=decisions")?) }
-    else if host == "nano-gpt.com" { out = ids(listed(p, "/decision-models")?) }
+    else if host == "nano-gpt.com" || host == "api.nano-gpt.com" { out = ids(listed(p, "/decision-models")?) }
     // The user's own: some have a list for it, and the others show it in the names.
     else if own { out = ids(listed(p, "/decision-models")?); if out.len() == 0 { out = ids(listed(p, "/models")?).filter({ x => decides(x) }) } }
     // Of the same kind, the one that stays the latest.

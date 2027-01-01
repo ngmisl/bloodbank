@@ -303,9 +303,11 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
     try { std.sys.IoChild.write_all(mut c, std.bytes.of_str(prompt_of(p, text, pictures)))? } catch { _ => () }
     std.sys.IoChild.close_stdin(mut c)
     let r = bloodbank.models.Reader.new()
-    let quiet: u64 = 0
+    let pulse = bloodbank.screen.Pulse { begun: std.sys.Clock.now() }
+    let came = false
     let cells = ""
     loop {
+        pulse.beat(std.sys.Clock.now(), came, mut show)
         if bloodbank.models.Face.stopped() {
             let at = std.sys.Fs.read_text("$dir/cells.at") ?? ""
             clear(dir)
@@ -327,11 +329,11 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
             if !d.note.is_empty() { show.note(d.note) }
         }
         let n = try { std.sys.IoChild.read_stdout_within(mut c, mut r.rest, 100000000)? } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => { quiet += 1; if quiet == 10 { show.waits() }; continue }
+            std.sys.IoError { kind: .TimedOut, .. } => continue
             _ => 0
         }
         if n == 0 { break }
-        quiet = 0
+        came = true
         while r.line() is .Some(l) { if l.starts_with("{") { if p.name == "claude" { hear_claude(l, mut h, mut show) } else { hear_codex(l, mut h, mut show) } } }
         if h.web { let _ = try std.sys.write_text("$dir/web", "") }
     }

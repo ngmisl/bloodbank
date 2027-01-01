@@ -1,7 +1,7 @@
 namespace bloodbank
 
 /// `bloodbank init [WORDS]`: the agent gets to know the project in this folder and writes down what matters.
-priv fn init_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
+priv fn init_command(args: [str]) -> u8 needs { std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
     let all: Vec<str> = []
     let words: Vec<str> = ["/init"]
     let i: u64 = 0

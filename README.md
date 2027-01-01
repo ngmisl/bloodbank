@@ -48,6 +48,10 @@ Then go to the folder of a project:
 
 `bloodbank help` lists the rest. In a talk, F1 or `/help` does.
 
+**When another agent or a script starts it:** the answer goes to stdout and everything else to stderr, with a sign of
+life at least every minute. If the input is left open and nothing comes for 3 seconds, the task starts without it. Should
+it wait for something slow, say so: `slow-tests | bloodbank run - "fix what fails"`.
+
 `init` is not needed to start. It saves the agent from finding out the same things every time: how to build and
 test, how the parts fit together, which rules and traps there are. That goes into `AGENTS.md`, a file that other
 agents read too, so look at it and change what you like. If there is one already, or a `CLAUDE.md`, the agent is told
@@ -264,7 +268,7 @@ that only you can read. Commands in the sandbox never see them.
 
 Known by name: openai, anthropic, nanogpt, openrouter, gemini, groq, deepseek, mistral, xai, together,
 fireworks, cerebras, moonshot, zai, minimax, nvidia, and on this computer ollama, lmstudio, llamacpp, vllm. Any other
-service that speaks like OpenAI or Anthropic goes into the settings.
+service that speaks like OpenAI or Anthropic goes into the settings, and so does another address for one of these.
 
 ## The sandbox
 
@@ -349,6 +353,7 @@ once. Most count from the next message on; where something has to start anew fir
 | `cells`, `cells_at_once`, `cells_model`, `cells_think`, `cells_minutes` | the blood cells: see above |
 | `context` | how full a conversation may get before it is cleaned, in percent. Usually 45, or `off` |
 | `output` | how many tokens of a command's output the model gets to read. Usually 6000 |
+| `patience` | how many seconds a service may say nothing at all before BloodBank asks once more, and then gives up. Usually 300, or `off`. A model on your own computer gets six times as long |
 | `decide`, `small` | the decision model, and the model for simple messages |
 | `memory` | whether it keeps notes about a project: see below |
 | `net` | whether commands and pages may use the internet without asking |
@@ -442,8 +447,8 @@ Short output stays as it is. When something was left out, the agent is told, and
   Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers.
   None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little.
   None of 22 ways to change a project that is read-only worked either. This is a test, not a proof.
-- **Agent:** 189 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
-  connections, permissions, search, pages, MCP, long conversations and cleaning them, the memory, settings, thinking levels,
+- **Agent:** 193 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+  connections, services that go silent, an input that stays open, permissions, search, pages, MCP, long conversations and cleaning them, the memory, settings, thinking levels,
   decision models, plans, `init`, `install` and `update`. 34 of them are about blood cells: changes that meet, questions, stopping,
   a BloodBank that is killed while they work, and time that runs out. Also 320 small projects with random changes, where the
   project was afterwards the same as if the cell had worked in it directly.

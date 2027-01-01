@@ -1,0 +1,49 @@
+namespace bloodbank
+
+// What another program hands over on the standard input.
+
+/// How long the input may say nothing before a task starts without it.
+priv const INPUT_WAIT: u64 = 3
+
+/// Everything that comes in. Agents and other programs often leave the input of what they start open, and never write
+/// to it. Who waits for its end then waits for ever. So if nothing comes, a task starts without it, unless somebody said
+/// that something will come: then `waits` says what it is for.
+priv fn handed_in(waits: str, most: u64) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let told = false
+    loop {
+        if !told && !input_ready(INPUT_WAIT) {
+            if out.len() == 0 && waits.is_empty() {
+                tell("nothing came in over the input for $INPUT_WAIT seconds, so this starts without it. If something slow writes there, say so with a - before the task: bloodbank run - \"...\"")
+                return out
+            }
+            tell(if out.len() == 0 { "waiting for $waits on the input" } else { "reading the input until it ends. So far: ${out.len()} bytes" })
+            told = true
+        }
+        // Some start programs without any input at all. For a task that has its words, that is fine.
+        let n = try { std.sys.Stdio.read_in_max(mut out, 1000000)? } catch { std.sys.IoError { kind, path } => if waits.is_empty() && out.len() == 0 { 0 } else { fail std.sys.IoError { kind, path } } }
+        if n == 0 { break }
+        if out.len() > most { fail std.sys.IoError { kind: .Invalid, path: "the input has more than $most bytes, and that is too much" } }
+    }
+    out
+}
+
+/// Whether the input has something, or is at its end, within so many seconds.
+priv fn input_ready(seconds: u64) -> bool needs { std.sys.Clock, std.sys.Poll } {
+    let p = try { std.sys.Poll.open()? } catch { _ => return true }
+    let found = true
+    let asked = try { std.sys.Poll.register(mut p, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?; true } catch { _ => false }
+    // A file can't be asked. It never makes anybody wait.
+    if asked {
+        let end = std.sys.Clock.now() + seconds * 1000000000
+        loop {
+            let now = std.sys.Clock.now()
+            if now >= end { found = false; break }
+            let all: Vec<std.sys.PollEvent> = []
+            let n = try { std.sys.Poll.wait(mut p, mut all, .Some(end - now))? } catch { _ => 1 }
+            if n > 0 { break }
+        }
+    }
+    let _ = try std.sys.Poll.close(mut p)
+    found
+}
