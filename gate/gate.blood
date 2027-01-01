@@ -10,6 +10,8 @@ pub enum Way {
     /// Nobody is there to ask.
     Never
     Always
+    /// Ask on the full screen, which is another process.
+    Window
     /// Ask the BloodBank that started this one, through a folder that both know.
     Parent { dir: str }
 }
@@ -38,9 +40,24 @@ pub fn decide(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.
     if g.way is .Always || covers(g.rules, rule) || covers(kept(g.file), rule) { return true }
     match g.way {
         .Ask => ask(g, rule, what)
+        .Window => {
+            bloodbank.screen.told(.Ask { rule: rule.clone(), what: what.clone() })
+            // Until it is answered, nothing else comes. No answer: the screen is gone.
+            let rest = std.bytes.Bytes.new()
+            let word: str = match bloodbank.screen.wished(mut rest) { .Some(.Answer { word }) => word, _ => "no" }
+            if word == "always" && !keep(g, rule) { bloodbank.screen.told(.Note { text: "The yes for next time could not be kept in ${g.file}." }) }
+            word == "always" || word == "yes"
+        }
         .Parent { dir } => pass_on(dir, rule, what)
         _ => false
     }
+}
+
+/// Remembers a yes for good.
+priv fn keep(g: Gate, rule: str) -> bool needs { std.sys.Fs } {
+    let all = kept(g.file)
+    all.push(rule.clone())
+    try { bloodbank.settings.private_file(g.file, std.json.encode(all))?; true } catch { _ => false }
 }
 
 priv fn ask(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
@@ -51,9 +68,7 @@ priv fn ask(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.sy
     let k = key()
     let _ = try std.sys.Stdio.write_err_bytes("${match k { 121 | 89 => "yes", 97 | 65 => "always", _ => "no" }}\n")
     if k == 97 || k == 65 {
-        let all = kept(g.file)
-        all.push(rule.clone())
-        try { bloodbank.settings.private_file(g.file, std.json.encode(all))? } catch { std.sys.IoError { kind, path } => { let _ = try std.sys.Stdio.write_err_bytes("this could not be kept: $path: $kind\n") } }
+        if !keep(g, rule) { let _ = try std.sys.Stdio.write_err_bytes("the yes for next time could not be kept in ${g.file}\n") }
         return true
     }
     k == 121 || k == 89

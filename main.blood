@@ -1,12 +1,13 @@
 namespace bloodbank
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty } {
-    provide { bloodbank.cage.Kernel, std.os.Libc } {
+    provide { bloodbank.cage.Kernel, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks = std.tasks.PoolTasks } {
         let args = std.os.args()
         let what: str = if args.len() > 0 { args[0].clone() } else { "" }
         match what {
             "cage-outer" => bloodbank.cage.outer()
             "cage-inner" => bloodbank.cage.inner()
+            "behind" => behind_command(args[1..args.len()])
             "cage" => cage_command(args[1..args.len()])
             "tokens" => tokens_command(args[1..args.len()])
             "brief" => brief_command(args[1..args.len()])

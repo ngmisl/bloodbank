@@ -1,0 +1,76 @@
+namespace bloodbank.window
+
+fn shown(move c: Card, width: u64) -> Vec<str> { c.laid(width); c.rows.map({ r => r.text().trim_end().clone() }) }
+
+test "two versions of a file, line by line" {
+    let d = compared(["a", "b", "c", "d"], ["a", "x", "c", "d", "e"])
+    let t = d.map({ s => "${match s.0 { .Same => " ", .Gone => "-", .Added => "+" }}${s.1}" })
+    assert t == [" a", "-b", "+x", " c", " d", "+e"]
+    // Whatever it says, the old and the new must come out of it again.
+    let n: u64 = 3
+    for _ in 0u64..200 {
+        let a: Vec<str> = []
+        let b: Vec<str> = []
+        for _ in 0u64..8 { n = (n * 1103515245 + 12345) % 2147483648; if n / 65536 % 3 > 0 { a.push("${n / 65536 % 4}") }; if n / 131072 % 3 > 0 { b.push("${n / 262144 % 4}") } }
+        let (x, y): (Vec<str>, Vec<str>) = ([], [])
+        for (s, l) in compared(a, b) { match s { .Same => { x.push(l.clone()); y.push(l.clone()) }, .Gone => x.push(l.clone()), .Added => y.push(l.clone()) } }
+        assert x == a && y == b
+    }
+}
+
+test "a change shows what went, what came, and little around it" {
+    let old = "one\ntwo\nthree\nfour\nfive\nsix\nseven"
+    let r = changed(old, old.replace("four", "FOUR"), "a.txt", 40).map({ r => r.text().trim_end().clone() })
+    assert r == ["      two", "      three", "    - four", "    + FOUR", "      five", "      six"]
+}
+
+test "cards of tools" {
+    let done = Part.Tool { name: "shell", args: "{\"command\": \"make test\\nmake more\"}", since: 0, how: "(900 → 120 tokens)", text: "1\n2\n3\n4\n5\n6\n7\n8", bad: false, done: true, tenths: 23 }
+    let r = shown(Card.of(done.clone()), 60)
+    assert r[0].starts_with("● run  make test …") && r[0].ends_with("2.3 s · 900 → 120 tokens")
+    assert r[1] == "  │ … 3 lines above" && r[6] == "  │ 8" && r.len() == 7
+    let c = Card.of(done.clone())
+    c.open = true
+    let all = shown(move c, 60)
+    assert all.any({ l => l.trim() == "make more" }) && all[all.len() - 8] == "  │ 1"
+    let e = shown(Card.of(.Tool { name: "edit", args: "{\"path\": \"src/a.py\", \"old\": \"x = 1\", \"new\": \"x = 2\"}", since: 0, text: "changed", done: true }), 50)
+    assert e == ["● edit  src/a.py", "    - x = 1", "    + x = 2"]
+    let w = shown(Card.of(.Tool { name: "write", args: "[1]", since: 0, text: "no path", bad: true, done: true }), 50)
+    assert w == ["✗ write", "  │ no path"]
+    // What a file said is only shown when asked for.
+    assert shown(Card.of(.Tool { name: "read", args: "{\"path\": \"a.txt\"}", since: 0, text: "secret stuff", done: true }), 50) == ["● read  a.txt"]
+}
+
+test "tools of an earlier conversation" {
+    let text = "shell {\"command\":\"wc -l a.txt; pwd\"} => 2 a.txt\n/home/x {\nwrite {\"path\":\"a.txt\",\"text\":\"a long text that was cut o => written\nsearched for blood"
+    assert std.text.join(shown(Card.of(.Did { text }), 60), "|") == std.text.join(["● run  wc -l a.txt; pwd", "● write  a.txt", "● search  blood"], "|")
+}
+
+test "thoughts fold when they are over" {
+    let c = Card.of(.Thought { text: "a\nb\nc\nd", since: 0 })
+    assert shown(move c, 30) == ["▾ Thinking", "│ b", "│ c", "│ d"]
+    let d = Card.of(.Thought { text: "a\nb", since: 0, seconds: 64, done: true })
+    assert shown(move d, 30) == ["▸ Thought for 1 min 4 s"]
+}
+
+test "cards fit in every width and keep their colours clean" {
+    let nasty = "\u{1b}[2J文字 \t| a very long line that goes on and on and on and on and on \u{9b}31m"
+    for w in [20u64, 33, 80] {
+        let q = std.json.encode(nasty)
+        for p in [Part.User { text: nasty.clone() }, .Answer { text: nasty.clone() }, .Note { text: nasty.clone(), bad: true }, .Sums { text: nasty.clone() }, .Did { text: nasty.clone() }, .Thought { text: nasty.clone(), since: 0 }
+            .Tool { name: "shell", args: "{\"command\": $q}", since: 0, how: nasty.clone(), text: nasty.clone(), done: true }
+            .Tool { name: nasty.clone(), args: "{\"path\": $q}", since: 0, text: nasty.clone(), bad: true, done: true }
+            .Tool { name: "write", args: "{\"path\": $q, \"text\": $q}", since: 0, text: nasty.clone(), done: true }
+            .Tool { name: "edit", args: "{\"path\": $q, \"old\": $q, \"new\": \"x\"}", since: 0, text: nasty.clone() }] {
+            for open in [false, true] {
+                let c = Card.of(p.clone())
+                c.open = open
+                c.laid(w)
+                for r in c.rows {
+                    assert !r.text().contains("\u{1b}") && !r.text().contains("\u{9b}")
+                    assert all_wide(r.margin) + all_wide(r.bits) <= w
+                }
+            }
+        }
+    }
+}

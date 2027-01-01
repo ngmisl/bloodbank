@@ -114,9 +114,9 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
             let a = if r.end is .Length { bloodbank.hands.Answer { text: "your answer was too long and broke off here, so this call did not run. Do it in smaller steps", bad: true } }
             else if stopped { bloodbank.hands.Answer { text: "[stopped by the user, did not run]", bad: true } }
             else {
-                show.starts(in_short(c.name, c.args))
+                show.starts(in_short(c.name, c.args), c.name, c.args)
                 let a = k.call(c.name, c.args)
-                show.ends(in_numbers(a))
+                show.ends(in_numbers(a), a.text, a.bad)
                 if !a.note.is_empty() { show.note(a.note) }
                 if a.stopped || bloodbank.models.Face.stopped() { stopped = true }
                 a

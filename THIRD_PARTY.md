@@ -67,8 +67,8 @@ SOFTWARE.
 
 `build.sh` fetches these from their own repositories. None of them is in this one.
 
-- The Blood team's tools and Blood's own skill and guides, from [Blood](https://github.com/anomalyco/blood),
-  Copyright (c) 2026 Anomaly, MIT License.
+- The Blood team's tools, the parts that draw the screen and read Markdown, and Blood's own skill and guides,
+  from [Blood](https://github.com/anomalyco/blood), Copyright (c) 2026 Anomaly, MIT License.
 - [blood-pdf](https://github.com/ngmisl/blood-pdf) and [blood-ocr](https://github.com/ngmisl/blood-ocr), MITNC-1.0.
   blood-ocr contains trained models and methods from Tesseract and Leptonica, see its own THIRD_PARTY.md.
 - The playbook of [Awesome Blood](https://github.com/ngmisl/awesome-blood), MITNC-1.0.

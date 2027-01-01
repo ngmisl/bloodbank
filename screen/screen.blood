@@ -8,6 +8,8 @@ pub enum Way {
     Person
     /// Another program reads the answer: only the last one goes to stdout, notes to stderr.
     Program
+    /// The full screen, in another process. See `Told`.
+    Window
     Nobody
 }
 
@@ -48,12 +50,14 @@ priv fn side(s: Screen, text: str) needs { std.sys.Stdio } {
 /// Ends what stands on the line.
 pub fn Screen.rest(mut s: Screen) needs { std.sys.Stdio } {
     if s.way == .Nobody { return }
+    if s.way == .Window { if s.now != .Start { told(.Rest) }; s.now = .Start; return }
     match s.now { .Text => main(s, "\n"), .Thought | .Work => side(s, "\n"), _ => () }
     s.now = .Start
 }
 
 /// A piece of the answer.
 pub fn Screen.says(mut s: Screen, text: str) needs { std.sys.Stdio } {
+    if s.way == .Window { if !text.is_empty() { s.now = .Text; told(.Text { text: text.clone() }) }; return }
     if s.way != .Person || text.is_empty() { return }
     if s.now == .Thought || s.now == .Work { s.rest() }
     s.now = .Text
@@ -62,6 +66,7 @@ pub fn Screen.says(mut s: Screen, text: str) needs { std.sys.Stdio } {
 
 /// A piece of the model's thoughts.
 pub fn Screen.thinks(mut s: Screen, text: str) needs { std.sys.Stdio } {
+    if s.way == .Window { if !text.is_empty() { s.now = .Thought; told(.Thought { text: text.clone() }) }; return }
     if s.way != .Person || text.is_empty() { return }
     if s.now == .Text || s.now == .Work { s.rest() }
     s.now = .Thought
@@ -71,21 +76,24 @@ pub fn Screen.thinks(mut s: Screen, text: str) needs { std.sys.Stdio } {
 /// A line about what goes on.
 pub fn Screen.note(mut s: Screen, text: str) needs { std.sys.Stdio } {
     if s.way == .Nobody { return }
+    if s.way == .Window { s.now = .Start; told(.Note { text: text.clone() }); return }
     s.rest()
     side(s, "${grey(s, plain(text))}\n")
 }
 
-/// Something starts that may take a while.
-pub fn Screen.starts(mut s: Screen, text: str) needs { std.sys.Stdio } {
+/// A tool starts: in a few words, and as the model called it.
+pub fn Screen.starts(mut s: Screen, text: str, name: str, args: str) needs { std.sys.Stdio } {
     if s.way == .Nobody { return }
+    if s.way == .Window { s.now = .Work; told(.Call { name: name.clone(), args: args.clone() }); return }
     s.rest()
     side(s, grey(s, "· ${plain(text)}"))
     s.now = .Work
 }
 
-/// It is over. `text` says how it went.
-pub fn Screen.ends(mut s: Screen, text: str) needs { std.sys.Stdio } {
+/// It is over. `text` says how it went, `result` is what the model reads.
+pub fn Screen.ends(mut s: Screen, text: str, result: str, bad: bool) needs { std.sys.Stdio } {
     if s.way == .Nobody { return }
+    if s.way == .Window { s.now = .Start; told(.Result { how: text.clone(), text: result.clone(), bad }); return }
     // Something else was shown in between, such as a question.
     let t = if text.is_empty() { "" } else { grey(s, "  ${plain(text)}") }
     if s.now == .Work { side(s, "$t\n") } else if !text.is_empty() { side(s, "$t\n") }

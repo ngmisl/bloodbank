@@ -1,0 +1,294 @@
+namespace bloodbank.window
+
+// What happened, one card after the other: messages, answers, thoughts, tools.
+
+@derive(std.Show)
+pub enum Part {
+    User { text: str }
+    Answer { text: str }
+    Thought { text: str, since: u64, seconds: u64 = 0, done: bool = false }
+    Tool { name: str, args: str, since: u64, how: str = "", text: str = "", bad: bool = false, done: bool = false, tenths: u64 = 0 }
+    /// Tools of an earlier conversation, of which only a line each is known.
+    Did { text: str }
+    Note { text: str, bad: bool = false }
+    /// What a turn cost.
+    Sums { text: str }
+}
+
+pub struct Card {
+    part: Part
+    /// With all its details.
+    open: bool = false
+    /// As it was drawn last, for this width.
+    rows: Vec<Row> = []
+    width: u64 = 0
+}
+
+pub fn Card.of(move part: Part) -> Card { Card { part: move part } }
+/// It changed: draw it anew.
+pub fn Card.stale(mut c: Card) { c.width = 0 }
+
+/// The rows of a card. They are made once and kept until it changes or the window gets another width.
+pub fn Card.laid(mut c: Card, width: u64) {
+    if c.width == width { return }
+    c.rows = match c.part {
+        .User { text } => user_rows(text, width)
+        .Answer { text } => page(closed(text), width)
+        .Thought { text, seconds, done, .. } => thought_rows(text, seconds, done, c.open, width)
+        .Tool { name, args, how, text, bad, done, tenths, .. } => tool_rows(name, args, how, text, bad, done, tenths, c.open, width)
+        .Did { text } => {
+            let out: Vec<Row> = []
+            for l in text.split("\n") { if did(l) is .Some((word, what)) { out.push(row(cut_bits([bit("● ", .Faint), bit("$word  ", .Quiet, true), bit(what, .Faint)], width))) } }
+            out
+        }
+        .Note { text, bad } => note_rows(text, bad, width)
+        .Sums { text } => [row([bit(cut(text, width), .Faint)])]
+    }
+    c.width = width
+}
+
+/// Can it be opened and closed?
+pub fn Card.folds(c: Card) -> bool { c.part is .Thought { .. } | .Tool { .. } }
+pub fn Card.runs(c: Card) -> bool { c.part is .Tool { done: false, .. } }
+
+priv fn user_rows(text: str, width: u64) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let bar = Bit { text: "▌", pen: Pen { ink: .Accent } }
+    for r in wrap([bit(text, .Title)], width - 3) {
+        let line: Vec<Bit> = [Bit { text: " " }]
+        for b in r { line.push(b.clone()) }
+        out.push(Row { bits: move line, margin: [bar.clone()], ground: .User })
+    }
+    out
+}
+
+priv fn note_rows(text: str, bad: bool, width: u64) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let first = true
+    for r in wrap([bit(text, if bad { .Warn } else { .Quiet })], width - 2) {
+        out.push(Row { bits: r.clone(), margin: [Bit { text: if first { "! " } else { "  " }, pen: Pen { ink: if bad { .Bad } else { .Warn } } }] })
+        first = false
+    }
+    out
+}
+
+priv fn thought_rows(text: str, seconds: u64, done: bool, open: bool, width: u64) -> Vec<Row> {
+    let all: Vec<Vec<Bit>> = []
+    for l in wrap([Bit { text: bloodbank.screen.plain(text.trim()), pen: Pen { ink: .Faint, italic: true } }], width - 2) { all.push(l.clone()) }
+    let head: str = if done { "Thought for ${time(seconds)}" } else { "Thinking" }
+    let out: Vec<Row> = [Row { bits: [bit(if open || !done { "▾ " } else { "▸ " }, .Faint), bit(head, .Quiet)] }]
+    if done && !open { return out }
+    // While it thinks, its last lines are enough.
+    let from = if open || all.len() <= 3 { 0 } else { all.len() - 3 }
+    for i in from..all.len() { out.push(Row { bits: all[i].clone(), margin: [bit("│ ", .Faint)] }) }
+    out
+}
+
+/// 4 s, 2 min 5 s.
+pub fn time(seconds: u64) -> str { if seconds < 60 { "$seconds s" } else { "${seconds / 60} min${if seconds % 60 > 0 { " ${seconds % 60} s" } else { "" }}" } }
+
+/// The first of these that a tool was called with. The makers' programs have names of their own.
+priv fn arg(args: str, names: [str]) -> str {
+    try {
+        let d = std.json.Doc.parse(args)?
+        let n = d.root()
+        for k in names { if n.get(k) is .Some(v) { if v.as_str() is .Some(s) { return s } } }
+        ""
+    } catch { _ => "" }
+}
+
+/// What a tool does, and with what: one word and one line.
+priv fn title(name: str, args: str) -> (str, str) {
+    match name {
+        "shell" | "Bash" => ("run", arg(args, ["command"]))
+        "read" | "Read" => {
+            let what = arg(args, ["path", "file_path"])
+            let (pages, find) = (arg(args, ["pages"]), arg(args, ["find"]))
+            if !pages.is_empty() { what = "$what  pages $pages" }
+            if !find.is_empty() { what = "$what  find $find" }
+            ("read", what)
+        }
+        "write" | "Write" => ("write", arg(args, ["path", "file_path"]))
+        "edit" | "Edit" => ("edit", arg(args, ["path", "file_path"]))
+        "fetch" | "WebFetch" => ("open", arg(args, ["url"]))
+        "search" | "WebSearch" => ("search", arg(args, ["query"]))
+        "clojure" => ("clojure", arg(args, ["script"]))
+        _ => (name.clone(), arg(args, ["command", "path", "file_path", "url", "query", "pattern", "description", "script", "name"]))
+    }
+}
+
+/// A line of what an earlier conversation remembers of a tool: its name, how it was called, what came back.
+/// Lines that belong to a result give nothing.
+priv fn did(line: str) -> Option<(str, str)> {
+    let at = line.find(" {") ?? 0
+    // The name of a tool, not a line of what one said.
+    let named = std.bytes.of_str(line)[0..at].all({ b => b == '_' || b == '-' || (b | 32 >= 'a' && b | 32 <= 'z') || (b >= '0' && b <= '9') })
+    if at == 0 || at > 64 || !named { return if line.starts_with("searched for ") { .Some(("search", line[13..line.len()].clone())) } else { .None } }
+    let args = line[at + 1..line.len()].clone()
+    let stop = args.find(" => ") ?? args.len()
+    args = args[0..stop].clone()
+    let name = line[0..at].clone()
+    let (word, what) = title(name, args)
+    if what.is_empty() && args.contains("\":\"") {
+        // Cut off, so it is no JSON any more. Then as it stands there.
+        let from = (args.find("\":\"") ?? 0) + 3
+        let end = args[from..args.len()].clone()
+        // Up to the next name.
+        end = end[0..end.find("\",\"") ?? end.len()].clone()
+        what = end.replace("\\n", " ").replace("\\\"", "\"")
+    }
+    .Some((word, if what.contains("\n") { "${what[0..what.find("\n") ?? 0]} …" } else { what }))
+}
+
+const FEW: u64 = 5
+const DIFF: u64 = 14
+
+priv fn tool_rows(name: str, args: str, how: str, text: str, bad: bool, done: bool, tenths: u64, open: bool, width: u64) -> Vec<Row> {
+    let (word, what) = title(name, args)
+    let lines: Vec<str> = what.trim().split("\n")
+    let first = if lines.len() > 0 { lines[0].clone() } else { "" }
+    let way = if how.starts_with("(") && how.ends_with(")") { how[1..how.len() - 1].trim().clone() } else { how.trim().clone() }
+    let end = ""
+    if done {
+        end = way.clone()
+        if tenths >= 10 { end = "${if tenths < 100 { "${tenths / 10}.${tenths % 10} s" } else { time(tenths / 10) }}${if end.is_empty() { "" } else { " · $end" }}" }
+    }
+    let ink: Ink = if !done { .Accent } else if bad { .Bad } else { .Good }
+    let head = Row { bits: [bit(if bad { "✗ " } else { "● " }, ink), Bit { text: bloodbank.screen.plain(word), pen: Pen { ink: .Title, bold: true } }, bit("  ", .Text)], end: if end.is_empty() { [] } else { [bit(end, if bad { .Bad } else { .Faint })] } }
+    let used = all_wide(head.bits) + all_wide(head.end) + 2
+    let room = if width > used + 8 { width - used } else { 8 }
+    let command = word == "run"
+    let more = lines.len() > 1
+    if command && !open {
+        // A command reads better in colours. Of a long one, the first line.
+        let c = coloured(first, "bash", 100000)
+        if c.len() > 0 { for b in cut_bits(c[0], room) { head.bits.push(b.clone()) } }
+    } else { head.bits.push(bit(cut(first, room), if command { .Text } else { .Quiet })) }
+    if more && !open { head.bits.push(bit(" …", .Faint)) }
+    head.bits = cut_bits(head.bits, width)
+    let out: Vec<Row> = [move head]
+    let inner = width - 4
+    if open && (more || wide(first) > room) {
+        for r in coloured(what.trim(), if name == "clojure" { "clojure" } else { "bash" }, inner - 1) { let l: Vec<Bit> = [Bit { text: " " }]; for b in r { l.push(b.clone()) }; out.push(Row { bits: move l, margin: [bit("    ", .Faint)], ground: .Code }) }
+    }
+    let shown: Vec<Row> = match word {
+        "edit" => changed(arg(args, ["old", "old_string"]), arg(args, ["new", "new_string"]), what, inner)
+        "write" => written(arg(args, ["text", "content"]), what, inner)
+        _ => []
+    }
+    let files = shown.len() > 0
+    if files && !bad {
+        let most = if open { shown.len() } else { std.num.min<u64>(shown.len(), DIFF) }
+        for i in 0u64..most { out.push(shown[i].clone()) }
+        if most < shown.len() { out.push(row([bit("    … ${shown.len() - most} more lines", .Faint)])) }
+    }
+    if !done || (files && !bad) { return out }
+    // What came back. For a file that was read, only when asked for.
+    let quiet = !bad && (word == "read" || word == "open" || word == "search")
+    let answer = text.trim_end()
+    // How it ended stands in the first row already.
+    let last = "[$way]"
+    if last.len() > 2 && answer.ends_with(last) { answer = answer[0..answer.len() - last.len()].trim_end() }
+    if answer.trim().is_empty() || (quiet && !open) { return out }
+    let all: Vec<Vec<Bit>> = []
+    for r in wrap([bit(answer, .Quiet)], inner - 2, true) { all.push(r.clone()) }
+    // The end of an output says how it went.
+    let from = if open || all.len() <= FEW + 1 { 0 } else { all.len() - FEW }
+    if from > 0 { out.push(row([bit("  │ … $from lines above", .Faint)])) }
+    for i in from..all.len() { out.push(Row { bits: all[i].clone(), margin: [bit("  │ ", .Faint)] }) }
+    out
+}
+
+/// The kind of a file, for its colours.
+pub fn kind_of(path: str) -> str {
+    let p = path.trim()
+    let from: u64 = 0
+    for i in 0u64..p.len() { let b = p.byte(i); if b == '/' || b == '.' { from = i + 1 } }
+    let end = p[from..p.len()].lower()
+    match end { "blood" => "blood", "py" => "python", "js" | "mjs" | "cjs" | "jsx" => "javascript", "ts" | "tsx" => "typescript", "rs" => "rust", "go" => "go", "sh" | "bash" => "bash", "yml" | "yaml" => "yaml", "clj" | "edn" => "clojure", "md" => "markdown", "h" | "c" => "c", "cc" | "cpp" | "hpp" => "cpp", _ => end.clone() }
+}
+
+priv fn line_of(sign: str, move bits: Vec<Bit>, ground: Ground) -> Row {
+    let l: Vec<Bit> = [bit(sign, if ground == .Added { .Added } else if ground == .Gone { .Gone } else { .Faint })]
+    for b in bits { l.push(b.clone()) }
+    Row { bits: move l, margin: [bit("    ", .Faint)], ground }
+}
+
+priv fn written(text: str, path: str, width: u64) -> Vec<Row> {
+    if text.is_empty() { return [] }
+    let out: Vec<Row> = []
+    for r in coloured(text.trim_end(), kind_of(path), width - 2) { out.push(line_of("+ ", r.clone(), .Added)) }
+    out
+}
+
+priv fn lines_in(text: str) -> Vec<str> {
+    let t = bloodbank.screen.plain(text)
+    let out: Vec<str> = []
+    for l in t.split("\n") { out.push(l.clone()) }
+    if t.ends_with("\n") { let _ = try out.pop() }
+    out
+}
+
+/// Two versions of a piece of a file: what went, what came, and up to two lines around it that stayed.
+pub fn changed(old: str, new: str, path: str, width: u64) -> Vec<Row> {
+    let a: Vec<str> = lines_in(old)
+    let b: Vec<str> = lines_in(new)
+    let steps = compared(a, b)
+    let kind = kind_of(path)
+    let near: Vec<bool> = Vec.filled(steps.len(), false)
+    for i in 0u64..steps.len() {
+        if steps[i].0 is .Same { continue }
+        let from = if i < 2 { 0 } else { i - 2 }
+        for k in from..std.num.min<u64>(i + 3, steps.len()) { near[k] = true }
+    }
+    let out: Vec<Row> = []
+    let gap = false
+    for i in 0u64..steps.len() {
+        if !near[i] { gap = true; continue }
+        if gap && out.len() > 0 { out.push(row([bit("    ⋯", .Faint)])) }
+        gap = false
+        let (sign, ground): (str, Ground) = match steps[i].0 { .Same => ("  ", .None), .Gone => ("- ", .Gone), .Added => ("+ ", .Added) }
+        for r in coloured(steps[i].1, kind, width - 2) { out.push(line_of(sign, r.clone(), ground)) }
+    }
+    out
+}
+
+@derive(Copy, Eq, std.Show)
+pub enum Step { Same, Gone, Added }
+
+/// The longest run of lines that both have stays. For very long pieces, all goes and all comes.
+pub fn compared(a: [str], b: [str]) -> Vec<(Step, str)> {
+    let out: Vec<(Step, str)> = []
+    let start: u64 = 0
+    while start < a.len() && start < b.len() && a[start] == b[start] { out.push((.Same, a[start].clone())); start += 1 }
+    let end: u64 = 0
+    while end < a.len() - start && end < b.len() - start && a[a.len() - 1 - end] == b[b.len() - 1 - end] { end += 1 }
+    let n = a.len() - start - end
+    let m = b.len() - start - end
+    if n * m <= 250000 {
+        // best[i][k]: how many lines the rest from i and the rest from k have in common.
+        let best: Vec<u32> = Vec.filled((n + 1) * (m + 1), 0u32)
+        loop (i: u64 = n) {
+            if i == 0 { break }
+            loop (k: u64 = m) {
+                if k == 0 { break }
+                let at = (i - 1) * (m + 1) + k - 1
+                best[at] = if a[start + i - 1] == b[start + k - 1] { best[i * (m + 1) + k] + 1 } else { std.num.max<u32>(best[at + m + 1], best[at + 1]) }
+                continue (k - 1)
+            }
+            continue (i - 1)
+        }
+        let i: u64 = 0
+        let k: u64 = 0
+        while i < n || k < m {
+            if i < n && k < m && a[start + i] == b[start + k] { out.push((.Same, a[start + i].clone())); i += 1; k += 1 }
+            else if i < n && (k == m || best[(i + 1) * (m + 1) + k] >= best[i * (m + 1) + k + 1]) { out.push((.Gone, a[start + i].clone())); i += 1 }
+            else { out.push((.Added, b[start + k].clone())); k += 1 }
+        }
+    } else {
+        for i in 0u64..n { out.push((.Gone, a[start + i].clone())) }
+        for k in 0u64..m { out.push((.Added, b[start + k].clone())) }
+    }
+    for i in 0u64..end { out.push((.Same, a[a.len() - end + i].clone())) }
+    out
+}

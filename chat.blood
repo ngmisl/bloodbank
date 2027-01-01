@@ -17,9 +17,10 @@ priv const IN_CHAT: str = """
 @derive(Eq)
 enum Ended { Left, Stopped, Failed }
 
-priv fn chat_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+priv fn chat_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
     let .Some(o) = options(args) else { return 2 }
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { tell("a conversation needs a terminal. For one task: bloodbank run \"...\". All commands: bloodbank help"); return 2 }
+    if !o.plain && (std.sys.Env.var("TERM") ?? "dumb") != "dumb" { return window_command(args) }
     try {
         let s = bloodbank.settings.load(config_dir())?
         let project = std.sys.Fs.resolve(".")?
@@ -33,6 +34,16 @@ priv fn chat_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.
         bloodbank.settings.Wrong { why } => { tell(why); 2 }
         std.sys.IoError { kind, path } => { tell("$path: $kind"); 2 }
     }
+}
+
+/// The conversation on the full screen.
+priv fn window_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
+    let me = try { std.sys.Process.self_path()? } catch { _ => { tell("this program does not find itself. Try: bloodbank --plain"); return 2 } }
+    let project = try { std.sys.Fs.resolve(".")? } catch { _ => { tell("this folder is gone"); return 2 } }
+    let e = bloodbank.window.run(me, args, project)
+    if !e.why.is_empty() { tell(e.why) }
+    if e.talked { let _ = try std.sys.Stdio.write_out("To go on with this conversation: bloodbank -c\n") }
+    e.code
 }
 
 /// What the user said here before, in the last few conversations, the latest last.
@@ -150,7 +161,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     t.output = 0
     t.before = 0
     t.after = 0
-    try { let _ = speak(mut t, mut m, mut k, text, mut show)?; show.rest(); show.note(sums(t)); true } catch {
+    try { let _ = speak(mut t, mut m, mut k, text, mut show)?; show.rest(); if show.way != .Window { show.note(sums(t)) }; true } catch {
         bloodbank.models.Trouble { why, stopped, .. } => { show.rest(); show.note(if stopped { "Stopped. Say what to do instead." } else { "$why" }); true }
         bloodbank.work.Lost { why } => { show.rest(); tell(why); false }
     }

@@ -1,0 +1,546 @@
+namespace bloodbank.window
+
+// What the screen knows, and what every key and every word from the agent does to it. Nothing here touches the
+// terminal or the agent: what is meant for them stands in `out`, `stop` and `copy`, and the loop takes it from there.
+
+const SECOND: u64 = 1000000000
+
+/// Something on the screen that can be clicked.
+@derive(Eq, std.Show)
+pub enum Hit { Fold { card: u64 }, Models, Levels, Pick { at: u64 }, Close, Newest, Answer { word: str } }
+
+/// What the loop hands on.
+@derive(std.Show)
+pub enum Msg { Told { t: bloodbank.screen.Told }, Tick, Gone { code: u8, why: str }, Hit { what: Hit } }
+
+@derive(Copy, Eq, std.Show)
+pub enum Do { Nothing, Draw, Leave }
+
+@derive(Copy, Eq, std.Show)
+pub enum Menu { None, Levels, Models, Talks, Help }
+
+/// A list to choose from, with a line to narrow it down.
+pub struct List { all: Vec<bloodbank.screen.Choice> = [], words: str = "", at: u64 = 0, note: str = "", waits: bool = false, service: str = "" }
+
+/// A question that waits for a yes or no.
+pub struct Asked { rule: str, what: str, since: u64, from: u64 = 0 }
+
+pub fn commands() -> Vec<bloodbank.screen.Choice> {
+    let all: Vec<bloodbank.screen.Choice> = []
+    for (name, about) in [
+        ("/think", "how hard the model thinks"), ("/model", "another model"), ("/new", "a new conversation"), ("/open", "an earlier conversation")
+        ("/net", "let commands and pages use the internet"), ("/copy", "copy the last answer"), ("/details", "open or close all details")
+        ("/help", "all keys and commands"), ("/quit", "leave")
+    ] { all.push(bloodbank.screen.Choice { name: name.clone(), about: about.clone() }) }
+    all
+}
+
+pub struct Window {
+    /// The time now, as the loop tells it.
+    pub now: u64 = 0
+    // The conversation.
+    pub model: str = ""
+    pub effort: str = ""
+    pub project: str = ""
+    pub branch: str = ""
+    pub window: u64 = 0
+    pub used: u64 = 0
+    pub net: bool = false
+    pub yes: bool = false
+    pub tools: u64 = 0
+    pub cards: Vec<Card> = []
+    /// The next text belongs to a new answer.
+    fresh: bool = true
+    // The agent.
+    /// It takes the next wish.
+    ready: bool = false
+    /// It has answered at least once.
+    met: bool = false
+    pub working: bool = false
+    pub since: u64 = 0
+    pub frame: u64 = 0
+    calls: u64 = 0
+    pub queue: Vec<bloodbank.screen.Wish> = []
+    pub ask: Option<Asked> = .None
+    pub levels: Option<(str, Vec<bloodbank.screen.Choice>, str, bool)> = .None
+    /// The model whose levels were looked up without being asked.
+    looked: str = ""
+    /// Shift-Tab was pressed before the levels were known: so many steps.
+    steps: u64 = 0
+    // The user.
+    pub line: bloodbank.screen.Line
+    typed: u64 = 0
+    pub menu: Menu = .None
+    pub list: List
+    /// Until then, the same key again leaves.
+    leaving: u64 = 0
+    /// Which command is chosen while one is typed.
+    pub command: u64 = 0
+    /// The first row that is seen, when it does not follow the end.
+    pub top: u64 = 0
+    pub follow: bool = true
+    /// How many rows there are, and how many are seen. The drawing sets them.
+    pub total: u64 = 0
+    pub seen: u64 = 1
+    /// All details open.
+    details: bool = false
+    /// A word at the bottom that goes away again.
+    pub hint: (str, u64)
+    // For the loop.
+    pub out: Vec<bloodbank.screen.Wish> = []
+    pub stop: bool = false
+    pub copy: Option<str> = .None
+    /// It is over, and this is to be said about it in the terminal.
+    pub left: str = ""
+    pub code: u8 = 0
+}
+
+pub fn Window.new() -> Window { Window { line: bloodbank.screen.Line.new([]), list: List {}, hint: ("", 0) } }
+
+/// Says something short at the bottom for a few seconds.
+pub fn Window.say(mut w: Window, text: str) { w.hint = (text.clone(), w.now + 4 * SECOND) }
+
+priv fn Window.add(mut w: Window, move p: Part) { let c = Card.of(move p); c.open = w.details; w.cards.push(move c) }
+priv fn Window.last(w: Window) -> u64 { w.cards.len() - 1 }
+
+/// A thought is over as soon as something else comes.
+priv fn Window.settle(mut w: Window) {
+    let n = w.cards.len()
+    if n == 0 { return }
+    let now = w.now
+    if w.cards[n - 1].part is .Thought { text, since, done: false, .. } {
+        w.cards[n - 1].part = .Thought { text: text.clone(), since, seconds: std.num.max<u64>((now - std.num.min<u64>(since, now) + SECOND / 2) / SECOND, 1), done: true }
+        w.cards[n - 1].stale()
+    }
+}
+
+/// Wishes go to the agent one after the other, when it is ready.
+pub fn Window.wish(mut w: Window, move x: bloodbank.screen.Wish) { w.queue.push(move x); w.pump() }
+
+priv fn Window.pump(mut w: Window) {
+    if !w.ready || w.queue.len() == 0 { return }
+    let x = w.queue.remove(0) ?? return
+    w.ready = false
+    if x is .Say { text } {
+        w.add(.User { text: text.clone() })
+        w.working = true
+        w.since = w.now
+        w.calls = 0
+        w.follow = true
+    }
+    w.fresh = true
+    w.out.push(move x)
+}
+
+priv fn thousands(n: u64) -> str { if n < 1000 { "$n" } else if n < 100000 { "${n / 1000}.${n % 1000 / 100}k" } else if n < 1000000 { "${n / 1000}k" } else { "${n / 1000000}.${n % 1000000 / 100000}M" } }
+pub fn short_number(n: u64) -> str { thousands(n) }
+
+/// Something came from the agent.
+pub fn Window.told(mut w: Window, move t: bloodbank.screen.Told) -> Do {
+    match t {
+        .Open { model, effort, project, branch, window, used, net, yes, on, tools } => {
+            w.model = model; w.effort = effort; w.project = project; w.branch = branch
+            w.window = window; w.used = used; w.net = net; w.yes = yes; w.tools = tools
+            w.cards = []
+            w.fresh = true
+            w.follow = true
+            w.levels = .None
+            if on { w.say("Going on where you stopped") }
+        }
+        .Before { texts } => { let old = w.line.text.clone(); w.line = bloodbank.screen.Line.new(texts.clone()); if !old.is_empty() { let _ = w.line.press(.Text { text: old }) } }
+        .Past { who, text } => {
+            match who {
+                "user" => w.add(.User { text: text.clone() })
+                "assistant" => w.add(.Answer { text: text.clone() })
+                "tools" => w.add(.Did { text: text.clone() })
+                "handover" => w.add(.Note { text: "The conversation went on from notes." })
+                _ => ()
+            }
+        }
+        .Text { text } => {
+            w.settle()
+            let n = w.cards.len()
+            if !w.fresh && n > 0 && w.cards[n - 1].part is .Answer { text: old } { w.cards[n - 1].part = .Answer { text: "$old$text" }; w.cards[n - 1].stale() } else { w.add(.Answer { text: text.clone() }) }
+            w.fresh = false
+        }
+        .Thought { text } => {
+            let n = w.cards.len()
+            if n > 0 && w.cards[n - 1].part is .Thought { text: old, since, done: false, .. } { w.cards[n - 1].part = .Thought { text: "$old$text", since }; w.cards[n - 1].stale() } else { w.add(.Thought { text: text.clone(), since: w.now }) }
+            w.fresh = true
+        }
+        .Rest => { w.settle(); w.fresh = true }
+        .Note { text } => { w.settle(); w.fresh = true; w.add(.Note { text: text.clone(), bad: text.contains("not ") || text.starts_with("Stopped") }) }
+        .Call { name, args } => { w.settle(); w.fresh = true; w.calls += 1; w.add(.Tool { name: name.clone(), args: args.clone(), since: w.now }) }
+        .Result { how, text, bad } => {
+            // The makers' programs may start several at once. The first that runs is the first that ends.
+            for i in 0u64..w.cards.len() {
+                if w.cards[i].part is .Tool { name, args, since, done: false, .. } {
+                    w.cards[i].part = .Tool { name: name.clone(), args: args.clone(), since, how: how.clone(), text: text.clone(), bad, done: true, tenths: (w.now - std.num.min<u64>(since, w.now)) / (SECOND / 10) }
+                    w.cards[i].stale()
+                    break
+                }
+            }
+        }
+        .Sums { input, cached, output, before, after, used, window, branch } => {
+            w.used = used
+            w.window = window
+            w.branch = branch.clone()
+            if input + output > 0 {
+                let took = (w.now - std.num.min<u64>(w.since, w.now)) / SECOND
+                let line = "${if took > 0 { "${time(took)} · " } else { "" }}${thousands(input)} tokens in${if cached > 0 { ", ${thousands(cached)} from the cache" } else { "" }} · ${thousands(output)} out"
+                if before > after { line.push(" · tools ${thousands(before)} → ${thousands(after)}") }
+                w.add(.Sums { text: line })
+            }
+        }
+        .Ask { rule, what } => { w.ask = .Some(Asked { rule: rule.clone(), what: what.clone(), since: w.now }); w.menu = .None }
+        .Levels { model, now, all, usual, known } => {
+            w.effort = now.clone()
+            w.model = model.clone()
+            w.levels = .Some((model.clone(), all.clone(), usual.clone(), known))
+            if w.menu == .Levels { w.show_levels() }
+            let n = w.steps
+            w.steps = 0
+            if n > 0 { w.next_level(n) }
+        }
+        .Models { service, all, why } => {
+            // Without a model, choosing one is the first thing to do.
+            if w.model.is_empty() && w.menu == .None { w.menu = .Models }
+            if w.menu == .Models {
+                // With only one service, its models are what the user wants to see.
+                if service.is_empty() && all.len() == 1 { w.ask_models(service_of(all[0].name)); return .Draw }
+                w.list = List { all: all.clone(), note: why.clone(), service: service.clone() }
+                for i in 0u64..all.len() { if all[i].name == w.model { w.list.at = i } }
+            }
+        }
+        .Talks { all } => if w.menu == .Talks { w.list = List { all: all.clone(), note: if all.len() == 0 { "There is no earlier conversation in this folder." } else { "" } } }
+        .Ready => {
+            w.settle()
+            w.ready = true
+            w.met = true
+            w.working = false
+            w.ask = .None
+            // So that the levels are there when they are wanted, also while the agent works.
+            if w.queue.len() == 0 && w.levels is .None && w.looked != w.model { w.looked = w.model.clone(); w.queue.push(.Levels) }
+            w.pump()
+        }
+        .Failed { why } => { w.left = why.clone(); w.code = if w.met { 1 } else { 2 }; return .Leave }
+    }
+    .Draw
+}
+
+priv fn service_of(name: str) -> str { name[0..name.find("/") ?? name.len()].clone() }
+
+/// The agent has ended, though nobody left.
+pub fn Window.gone(mut w: Window, code: u8, why: str) -> Do {
+    if w.left.is_empty() { w.left = "the agent behind the screen ended${if why.is_empty() { "" } else { ":\n$why" }}"; w.code = if code == 0 { 1 } else { code } }
+    .Leave
+}
+
+/// Time goes by.
+pub fn Window.tick(mut w: Window) -> Do {
+    w.frame += 1
+    if !w.hint.0.is_empty() && w.now > w.hint.1 { w.hint = ("", 0); return .Draw }
+    if w.working || !w.ready { .Draw } else { .Nothing }
+}
+/// The level that counts: the chosen one, or what the service takes by itself, if that is known.
+pub fn Window.level(w: Window) -> str { if !w.effort.is_empty() { w.effort.clone() } else if w.levels is .Some((m, _, usual, _)) && m == w.model { usual.clone() } else { "" } }
+
+pub fn Window.busy(w: Window) -> bool { w.working || !w.ready || !w.hint.0.is_empty() }
+
+// Levels.
+
+/// How the choices of the menu stand: first the usual, then from much to little.
+priv fn Window.show_levels(mut w: Window) {
+    let all: Vec<bloodbank.screen.Choice> = []
+    let note = ""
+    let at: u64 = 0
+    if w.levels is .Some((_, names, usual, known)) {
+        loop (i: u64 = names.len()) {
+            if i == 0 { break }
+            let c = names[i - 1]
+            if c.name == w.effort { at = all.len() }
+            all.push(bloodbank.screen.Choice { name: c.name.clone(), about: if c.name == usual { "${c.about}${if c.about.is_empty() { "" } else { ", " }}the usual" } else { c.about.clone() } })
+            continue (i - 1)
+        }
+        if w.effort.is_empty() { at = all.len() }
+        if names.len() > 0 { all.push(bloodbank.screen.Choice { name: "default", about: "as the service sets it" }) }
+        note = if names.len() == 0 { "This model has no levels to choose from." } else if !known { "The service does not say which levels this model has. These are the usual ones. If it refuses one, the nearest that it has is taken." } else { "" }
+    }
+    w.list = List { all, at, note }
+}
+
+pub fn Window.set_level(mut w: Window, name: str, keep: bool) {
+    let level = if name == "default" { "" } else { name }
+    w.effort = level.clone()
+    w.say("Thinking: ${if level.is_empty() { "default" } else { level }}${if keep { ", from now on" } else { "" }}${if w.working { ", from the next message" } else { "" }}")
+    // Only the last one counts.
+    w.queue = w.queue.filter({ x => !(x is .Think { keep: false, .. }) })
+    w.wish(.Think { level: level.clone(), keep })
+}
+
+/// Shift-Tab: the next one up, and from the top to the bottom.
+priv fn Window.next_level(mut w: Window, steps: u64) {
+    let names: Vec<str> = match w.levels { .Some((m, all, _, _)) => if m == w.model { all.map({ c => c.name.clone() }) } else { [] }, _ => [] }
+    let known = w.levels is .Some((m, _, _, _)) && m == w.model
+    if !known { w.steps += steps; if w.steps == 1 { w.say("Looking up the levels of this model"); w.wish(.Levels) }; return }
+    if names.len() == 0 { w.say("This model has no levels to choose from"); return }
+    let at: Option<u64> = .None
+    for i in 0u64..names.len() { if names[i] == w.effort { at = .Some(i) } }
+    let usual = if w.levels is .Some((_, _, u, _)) { u.clone() } else { "" }
+    let from: u64 = match at { .Some(i) => i, _ => { let k: u64 = 0; for i in 0u64..names.len() { if names[i] == usual { k = i } }; k } }
+    w.set_level(names[(from + steps) % names.len()], false)
+}
+
+pub fn Window.open_levels(mut w: Window) {
+    if w.model.is_empty() { w.say("Choose a model first"); return }
+    w.menu = .Levels
+    if w.levels is .Some((m, _, _, _)) && m == w.model { w.show_levels() } else { w.list = List { waits: true }; w.wish(.Levels) }
+}
+
+// Models and conversations.
+
+priv fn Window.ask_models(mut w: Window, service: str) { w.menu = .Models; w.list = List { waits: true, service: service.clone() }; w.wish(.Models { service: service.clone() }) }
+pub fn Window.open_models(mut w: Window) { w.ask_models("") }
+pub fn Window.open_talks(mut w: Window) { w.menu = .Talks; w.list = List { waits: true }; w.wish(.Talks) }
+
+/// What of the list fits the typed words, the best first.
+pub fn List.fitting(l: List) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let words = l.words.trim().lower()
+    if words.is_empty() { for i in 0u64..l.all.len() { out.push(i) }; return out }
+    let scored: Vec<(i32, u64)> = []
+    for i in 0u64..l.all.len() {
+        let c = l.all[i]
+        // Words as they stand count more than letters here and there.
+        let both = "${c.name} ${c.about}".lower()
+        let good = true
+        for x in words.split(" ") { if !both.contains(x) { good = false } }
+        if good { scored.push((if c.name.lower().contains(words) { 2 } else { 1 }, i)) }
+    }
+    if scored.len() == 0 { for i in 0u64..l.all.len() { if tui.fuzzy_score(words, l.all[i].name) is .Some(_) { scored.push((0, i)) } } }
+    for want in [2i32, 1, 0] { for (s, i) in scored { if s == want { out.push(i) } } }
+    out
+}
+
+/// Takes what is chosen in the open menu.
+priv fn Window.pick(mut w: Window, keep: bool) {
+    let fit = w.list.fitting()
+    if w.list.waits || fit.len() == 0 || w.list.at >= fit.len() { return }
+    let name = w.list.all[fit[w.list.at]].name.clone()
+    match w.menu {
+        .Levels => { w.menu = .None; w.set_level(name, keep) }
+        .Models => {
+            if w.list.service.is_empty() { w.ask_models(service_of(name)); return }
+            w.menu = .None
+            if name == w.model && !keep { return }
+            w.say("Changing to $name${if keep { ", from now on" } else { "" }}")
+            w.wish(.Model { name, keep })
+        }
+        .Talks => { w.menu = .None; w.wish(.Resume { file: name }) }
+        _ => ()
+    }
+}
+
+// What the user does.
+
+/// The commands that fit what is typed, while only a command is typed.
+pub fn Window.offered(w: Window) -> Vec<bloodbank.screen.Choice> {
+    let t = w.line.text
+    if !t.starts_with("/") || t.contains(" ") || t.contains("\n") || w.ask is .Some(_) || w.menu != .None { return [] }
+    commands().filter({ c => c.name.starts_with(t.lower()) })
+}
+
+/// A message or a command.
+pub fn Window.send(mut w: Window, text: str) -> Do {
+    let t = text.trim().clone()
+    w.line.sent(t)
+    if !t.starts_with("/") || t.starts_with("//") || (t.contains("/") && t[1..t.len()].contains("/") && !t.starts_with("/model")) { w.wish(.Say { text: t }); w.follow = true; return .Draw }
+    let at = t.find(" ") ?? t.len()
+    let name = t[0..at].lower()
+    let rest = t[at..t.len()].trim().clone()
+    match name {
+        "/quit" | "/exit" | "/q" => return .Leave
+        "/new" | "/clear" => w.wish(.New)
+        "/think" | "/effort" => if rest.is_empty() { w.open_levels() } else {
+            let (level, keep) = if rest.ends_with(" always") { (rest[0..rest.len() - 7].trim().lower(), true) } else { (rest.lower(), false) }
+            w.set_level(level, keep)
+        }
+        "/model" => if rest.is_empty() { w.open_models() } else if !rest.contains("/") { w.ask_models(rest) } else { w.say("Changing to $rest"); w.wish(.Model { name: rest }) }
+        "/open" => w.open_talks()
+        "/net" => { w.net = true; w.wish(.Net) }
+        "/copy" => w.copy_last()
+        "/details" => w.all_details()
+        "/help" | "/?" => w.menu = .Help
+        _ => { w.say("There is no $name. All commands: /help"); w.line.set(t) }
+    }
+    .Draw
+}
+
+pub fn Window.copy_last(mut w: Window) {
+    loop (i: u64 = w.cards.len()) {
+        if i == 0 { w.say("There is no answer to copy yet"); return }
+        if w.cards[i - 1].part is .Answer { text } { w.copy = .Some(text.trim().clone()); w.say("Copied, if your terminal lets programs copy"); return }
+        continue (i - 1)
+    }
+}
+
+pub fn Window.all_details(mut w: Window) {
+    w.details = !w.details
+    for i in 0u64..w.cards.len() { if w.cards[i].folds() && w.cards[i].open != w.details { w.cards[i].open = w.details; w.cards[i].stale() } }
+}
+
+pub fn Window.halt(mut w: Window) {
+    if w.ask is .Some(_) { w.answer("no") }
+    if w.working { w.stop = true; w.say("Stopping") }
+}
+
+pub fn Window.answer(mut w: Window, word: str) {
+    if w.ask is .None { return }
+    w.ask = .None
+    w.out.push(.Answer { word: word.clone() })
+}
+
+/// Scrolls by so many rows.
+pub fn Window.scroll(mut w: Window, up: bool, n: u64) {
+    if w.ask is .Some(a) && a.from > 0 && up { let b = Asked { rule: a.rule.clone(), what: a.what.clone(), since: a.since, from: a.from - std.num.min<u64>(n, a.from) }; w.ask = .Some(b); return }
+    let end = if w.total > w.seen { w.total - w.seen } else { 0 }
+    let at = if w.follow { end } else { std.num.min<u64>(w.top, end) }
+    w.top = if up { at - std.num.min<u64>(n, at) } else { std.num.min<u64>(at + n, end) }
+    w.follow = w.top == end
+}
+
+pub fn Window.hit(mut w: Window, h: Hit) -> Do {
+    match h {
+        .Fold { card } => if card < w.cards.len() && w.cards[card].folds() { w.cards[card].open = !w.cards[card].open; w.cards[card].stale(); w.stay() }
+        .Models => w.open_models()
+        .Levels => w.open_levels()
+        .Pick { at } => {
+            if w.menu == .None { let all = w.offered(); if at < all.len() { let c = all[at].name.clone(); w.line.empty(); return w.send(c) } }
+            else { w.list.at = at; w.pick(false) }
+        }
+        .Close => w.menu = .None
+        .Newest => w.follow = true
+        .Answer { word } => w.answer(word)
+    }
+    .Draw
+}
+
+/// What is seen stays where it is when a card above the end changes its size.
+priv fn Window.stay(mut w: Window) { if w.follow && w.total > w.seen { w.top = w.total - w.seen; w.follow = false } }
+
+pub fn Window.paste(mut w: Window, text: str) -> Do {
+    let t = bloodbank.screen.plain(text.replace("\r\n", "\n").replace("\r", "\n"))
+    if w.menu is .Models | .Talks { w.list.words.push(t.replace("\n", " ")); w.list.at = 0; return .Draw }
+    w.typed = w.now
+    let _ = w.line.press(.Text { text: t })
+    .Draw
+}
+
+/// Leaving takes two presses, unless nothing would be lost.
+priv fn Window.leave(mut w: Window, key: str) -> Do {
+    if w.now < w.leaving { return .Leave }
+    w.leaving = w.now + 3 * SECOND
+    w.say(if w.working { "The agent still works. $key again leaves and stops it" } else { "$key again leaves" })
+    .Draw
+}
+
+/// A key: the character it types or its number, and what is held down with it.
+pub fn Window.press(mut w: Window, code: u32, mods: u8) -> Do {
+    let ctrl = mods & terminal.MOD_CTRL != 0
+    let alt = mods & terminal.MOD_ALT != 0
+    let shift = mods & terminal.MOD_SHIFT != 0
+    // Keys that type nothing have numbers in a block of their own.
+    let types = code >= 32 && code != 127 && !(code >= 0xE000 && code <= 0xF8FF) && !ctrl && !alt
+    let letter: u8 = if code < 128 { std.num.min<u32>(code | 32, 127).to_u8() } else { 0 }
+
+    if ctrl && letter == 'c' {
+        if w.working { w.halt(); return .Draw }
+        if w.menu != .None { w.menu = .None; return .Draw }
+        if !w.line.text.is_empty() { w.line.empty(); return .Draw }
+        return w.leave("Ctrl-C")
+    }
+    if ctrl && letter == 'd' && w.line.text.is_empty() { return if w.working { w.leave("Ctrl-D") } else { .Leave } }
+
+    if w.ask is .Some(a) {
+        let since = a.since
+        if code == terminal.KEY_ESCAPE { w.answer("no"); return .Draw }
+        let step: u64 = if code == terminal.KEY_PAGE_DOWN || code == terminal.KEY_PAGE_UP { 8 } else { 1 }
+        if code == terminal.KEY_UP || code == terminal.KEY_PAGE_UP { w.ask = .Some(Asked { rule: a.rule.clone(), what: a.what.clone(), since, from: a.from - std.num.min<u64>(step, a.from) }); return .Draw }
+        if code == terminal.KEY_DOWN || code == terminal.KEY_PAGE_DOWN { w.ask = .Some(Asked { rule: a.rule.clone(), what: a.what.clone(), since, from: a.from + step }); return .Draw }
+        // Only a key that was meant for the question answers it, not the rest of a word that was being typed when it came.
+        if types && w.now >= since + SECOND / 2 && w.now >= w.typed + SECOND * 8 / 10 && (letter == 'y' || letter == 'a' || letter == 'n') { w.answer(if letter == 'y' { "yes" } else if letter == 'a' { "always" } else { "no" }); return .Draw }
+    }
+
+    if w.menu == .Help { w.menu = .None; return .Draw }
+    if w.menu != .None { return w.press_list(code, letter, types, ctrl, shift) }
+
+    if code == terminal.KEY_TAB && shift { w.next_level(1); return .Draw }
+    if ctrl && letter == 't' { w.open_levels(); return .Draw }
+    if ctrl && letter == 'o' { w.all_details(); return .Draw }
+    if ctrl && letter == 'l' { return .Draw }
+    if code == terminal.KEY_F1 { w.menu = .Help; return .Draw }
+    let page = if w.seen > 3 { w.seen - 2 } else { 1 }
+    if code == terminal.KEY_PAGE_UP { w.scroll(true, page); return .Draw }
+    if code == terminal.KEY_PAGE_DOWN { w.scroll(false, page); return .Draw }
+    if (shift || ctrl) && code == terminal.KEY_UP { w.scroll(true, 1); return .Draw }
+    if (shift || ctrl) && code == terminal.KEY_DOWN { w.scroll(false, 1); return .Draw }
+    if ctrl && code == terminal.KEY_HOME { w.follow = false; w.top = 0; return .Draw }
+    if ctrl && code == terminal.KEY_END { w.follow = true; return .Draw }
+
+    let all = w.offered()
+    if code == terminal.KEY_ESCAPE {
+        if all.len() > 0 { w.line.empty() } else if w.working { w.halt() } else { w.follow = true }
+        return .Draw
+    }
+    if all.len() > 0 {
+        let at = std.num.min<u64>(w.command, all.len() - 1)
+        if code == terminal.KEY_UP { w.command = if at == 0 { all.len() - 1 } else { at - 1 }; return .Draw }
+        if code == terminal.KEY_DOWN { w.command = (at + 1) % all.len(); return .Draw }
+        if code == terminal.KEY_TAB { w.line.set("${all[at].name} "); return .Draw }
+        if code == terminal.KEY_ENTER && !shift && !alt { let name = all[at].name.clone(); w.command = 0; return w.send(name) }
+    }
+    // A message that still waits can be taken back.
+    if code == terminal.KEY_UP && w.line.text.is_empty() && w.queue.len() > 0 {
+        if w.queue[w.queue.len() - 1] is .Say { text } { let t = text.clone(); let _ = try w.queue.pop(); w.line.set(t); return .Draw }
+    }
+
+    let word = ctrl || alt
+    let k: bloodbank.screen.Key = if types { .Text { text: letter_of(code) } } else {
+        match code {
+            13 => if shift || alt || ctrl { .NewLine } else { .Enter }
+            27 | 9 => .Nothing
+            127 | 8 => if word { .CutWord } else { .Back }
+            _ => if code == terminal.KEY_DELETE { .Delete } else if code == terminal.KEY_LEFT { if word { .WordLeft } else { .Left } } else if code == terminal.KEY_RIGHT { if word { .WordRight } else { .Right } }
+                else if code == terminal.KEY_UP { .Up } else if code == terminal.KEY_DOWN { .Down } else if code == terminal.KEY_HOME { .Home } else if code == terminal.KEY_END { .End }
+                else if ctrl { match letter { 'j' => .NewLine, 'a' => .Home, 'e' => .End, 'b' => .Left, 'f' => .Right, 'p' => .Up, 'n' => .Down, 'k' => .CutEnd, 'u' => .CutStart, 'w' => .CutWord, 'd' => .Delete, 'h' => .Back, _ => .Nothing } }
+                else if alt { match letter { 'b' => .WordLeft, 'f' => .WordRight, _ => .Nothing } }
+                else { .Nothing }
+        }
+    }
+    if k is .Nothing { return .Nothing }
+    if types || code == 127 || code == 8 { w.typed = w.now; w.command = 0 }
+    let act = w.line.press(k)
+    if act is .Send { let text = w.line.text.clone(); return w.send(text) }
+    .Draw
+}
+
+priv fn letter_of(code: u32) -> str { let s = ""; std.text.push_char(mut s, std.text.Char(code)); s }
+
+/// Keys while a list is open.
+priv fn Window.press_list(mut w: Window, code: u32, letter: u8, types: bool, ctrl: bool, shift: bool) -> Do {
+    let n = w.list.fitting().len()
+    let at = w.list.at
+    let end = if n == 0 { 0 } else { n - 1 }
+    if code == terminal.KEY_ESCAPE { w.menu = .None; return .Draw }
+    if code == terminal.KEY_ENTER { w.pick(false); return .Draw }
+    if ctrl && letter == 's' { if w.menu != .Talks { w.pick(true) }; return .Draw }
+    if code == terminal.KEY_UP || (ctrl && letter == 'p') || (code == terminal.KEY_TAB && shift) { w.list.at = if at == 0 { end } else { at - 1 }; return .Draw }
+    if code == terminal.KEY_DOWN || (ctrl && letter == 'n') || code == terminal.KEY_TAB { w.list.at = if at >= end { 0 } else { at + 1 }; return .Draw }
+    if code == terminal.KEY_PAGE_UP || code == terminal.KEY_HOME { w.list.at = if code == terminal.KEY_HOME { 0 } else { at - std.num.min<u64>(at, 8) }; return .Draw }
+    if code == terminal.KEY_PAGE_DOWN || code == terminal.KEY_END { w.list.at = if code == terminal.KEY_END { end } else { std.num.min<u64>(at + 8, end) }; return .Draw }
+    if w.menu == .Levels { return .Nothing }
+    if code == 127 || code == 8 { if !w.list.words.is_empty() { let to = std.text.prev_grapheme(w.list.words, w.list.words.len()); w.list.words = w.list.words[0..to].clone(); w.list.at = 0 }; return .Draw }
+    if ctrl && letter == 'u' { w.list.words = ""; w.list.at = 0; return .Draw }
+    if types { w.list.words.push(letter_of(code)); w.list.at = 0; return .Draw }
+    .Nothing
+}

@@ -1,0 +1,286 @@
+namespace bloodbank.window
+
+// Markdown, which models write, as rows. The Blood team's own package finds out what is what.
+
+/// What stands in front of every row of a quote or a list: once the first, then the others.
+struct Frame { first: Bit, next: Bit, fresh: bool = true, item: bool = false }
+
+struct Page {
+    rows: Vec<Row>
+    frames: Vec<Frame>
+    /// Numbers of the lists that are open. 0: dots.
+    lists: Vec<u64>
+    width: u64
+    /// Nothing stands before, or an item has just begun: no empty row.
+    close: bool = true
+}
+
+priv fn Page.margin(mut p: Page) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    for i in 0u64..p.frames.len() {
+        out.push(if p.frames[i].fresh { p.frames[i].first.clone() } else { p.frames[i].next.clone() })
+        p.frames[i].fresh = false
+    }
+    out
+}
+priv fn Page.room(p: Page) -> u64 {
+    let n = p.width
+    for f in p.frames { n -= std.num.min<u64>(n, wide(f.next.text)) }
+    std.num.max<u64>(n, 12)
+}
+priv fn Page.gap(mut p: Page) {
+    if p.close { p.close = false; return }
+    // Bars of quotes go on through the empty row.
+    let m: Vec<Bit> = []
+    for f in p.frames { m.push(f.next.clone()) }
+    p.rows.push(Row { bits: [], margin: move m })
+}
+priv fn Page.put(mut p: Page, move bits: Vec<Bit>, ground: Ground = .None, move end: Vec<Bit> = []) { let margin = p.margin(); p.rows.push(Row { bits: move bits, margin: move margin, ground, end: move end }) }
+
+priv fn bytes_text(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+/// A line of text while it is read.
+struct Inner { out: Vec<Bit> = [], base: Pen, bold: u64 = 0, slant: u64 = 0, gone: u64 = 0, links: Vec<str> = [], starts: Vec<u64> = [] }
+
+priv fn Inner.take(mut n: Inner, i: md.Inline) {
+    let on = n.links.len() > 0
+    let pen = Pen { ink: if on { Ink.Link } else { n.base.ink }, bold: n.base.bold || n.bold > 0, italic: n.base.italic || n.slant > 0, under: on, strike: n.gone > 0 }
+    let to = if on { n.links[n.links.len() - 1].clone() } else { "" }
+    match i {
+        .Text { text } => n.out.push(Bit { text: bloodbank.screen.plain(bytes_text(text)), pen, to })
+        .Code { text } => { pen.ink = .Code; n.out.push(Bit { text: bloodbank.screen.plain(bytes_text(text)), pen, to }) }
+        .Html { text } => {
+            let t = bloodbank.screen.plain(bytes_text(text))
+            if t.lower().starts_with("<br") { n.out.push(Bit { text: "\n" }) } else { pen.ink = .Faint; n.out.push(Bit { text: t, pen }) }
+        }
+        .Autolink { kind, text, safe } => {
+            let t = bloodbank.screen.plain(bytes_text(text))
+            pen.ink = .Link
+            pen.under = true
+            let where: str = if !safe { "" } else { match kind { .Email => "mailto:$t", .Www => "http://$t", _ => t.clone() } }
+            n.out.push(Bit { text: t, pen, to: where })
+        }
+        .Open { tag } => match tag { .Em => n.slant += 1, .Strong => n.bold += 1, .Del => n.gone += 1 }
+        .Close { tag } => match tag { .Em => n.slant -= 1, .Strong => n.bold -= 1, .Del => n.gone -= 1 }
+        .Link { dest, safe, .. } | .Image { dest, safe, .. } => { n.links.push(if safe { bloodbank.screen.plain(bytes_text(dest)) } else { "" }); n.starts.push(n.out.len()) }
+        .EndLink | .EndImage => {
+            let where = n.links.pop() ?? ""
+            let from = n.starts.pop() ?? 0
+            // Where it leads stands behind it, unless it says so itself.
+            let said = ""
+            for b in n.out[from..n.out.len()] { said.push(b.text) }
+            if !where.is_empty() && said != where && !where.starts_with("#") { n.out.push(Bit { text: " ($where)", pen: Pen { ink: .Faint } }) }
+        }
+        .Break { kind } => n.out.push(Bit { text: if kind is .Hard { "\n" } else { " " }, pen: Pen { ink: n.base.ink } })
+    }
+}
+
+/// What stands in a line of text, with its bold and slanted parts.
+priv fn inline_bits(mut inlines: md.Inlines, text: [u8], cell: bool, base: Pen) -> Vec<Bit> {
+    let n = Inner { base }
+    if cell { inlines.parse_cell(text, { i => n.take(i) }) } else { inlines.parse(text, { i => n.take(i) }) }
+    n.out
+}
+
+/// A text that is still being written, with an end for what is open in its last line. So nobody sees the marks of
+/// `**bold**` or code before their end has come.
+pub fn closed(text: str) -> str {
+    let lines: Vec<str> = text.split("\n")
+    if lines.filter({ l => l.trim_start().starts_with("```") }).len() % 2 == 1 { return text.clone() }
+    let last = lines[lines.len() - 1].clone()
+    let ticks: Vec<str> = last.split("`")
+    if ticks.len() % 2 == 0 { return if ticks[ticks.len() - 1].is_empty() { text[0..text.len() - 1].clone() } else { "$text`" } }
+    let stars: Vec<str> = last.split("**")
+    if stars.len() % 2 == 1 { return text.clone() }
+    let (before, after) = (stars[stars.len() - 2].clone(), stars[stars.len() - 1].clone())
+    // `2**3` opens nothing.
+    if !before.is_empty() && ![" ", "(", "|", "\"", ">"].any({ x => before.ends_with(x) }) || after.starts_with(" ") { return text.clone() }
+    if after.is_empty() { text[0..text.len() - 2].clone() } else { "${text.trim_end()}**" }
+}
+
+/// A whole answer as rows of this width.
+pub fn page(text: str, width: u64) -> Vec<Row> {
+    let p = Page { rows: [], frames: [], lists: [], width }
+    md.parse_events(text, .Gfm, { batch, mut inlines =>
+        let tight: Vec<bool> = []
+        for n in 0u64..batch.events.len() {
+            match batch.events[n] {
+                .Quote { count } => {
+                    p.gap()
+                    for _ in 0u64..count { p.frames.push(Frame { first: Bit { text: "▎ ", pen: Pen { ink: .Faint } }, next: Bit { text: "▎ ", pen: Pen { ink: .Faint } } }) }
+                    p.close = true
+                }
+                .EndQuote { count } => { for _ in 0u64..count { let _ = try p.frames.pop() }; p.close = false }
+                .Item { kind, position, task } => {
+                    let fit = position is .First { fit: .Tight }
+                    if position is .First {
+                        let inner = tight.len() > 0 && tight[tight.len() - 1]
+                        tight.push(fit)
+                        p.lists.push(match kind { .Ordered { start } => start, _ => 0 })
+                        if inner { p.close = false } else { p.gap() }
+                    } else {
+                        let l = p.lists.len()
+                        if l > 0 && p.lists[l - 1] > 0 { p.lists[l - 1] += 1 }
+                        if tight.len() > 0 && tight[tight.len() - 1] { p.close = false } else { p.gap() }
+                    }
+                    let number = kind is .Ordered
+                    let sign = if number { "${if p.lists.len() > 0 { p.lists[p.lists.len() - 1] } else { 1 }}. " } else { match task { .Checked => "☑ ", .Unchecked => "☐ ", _ => if p.lists.len() % 2 == 1 { "• " } else { "◦ " } } }
+                    let same = ""
+                    for _ in 0u64..wide(sign) { same.push(" ") }
+                    p.frames.push(Frame { first: Bit { text: sign, pen: Pen { ink: if task is .Checked { Ink.Good } else { Ink.Accent } } }, next: Bit { text: same }, item: true })
+                    p.close = true
+                }
+                .EndItem => { if p.frames.len() > 0 { p.item_over() }; p.close = false }
+                .EndList { count, .. } => { for _ in 0u64..count { p.item_over(); let _ = try p.lists.pop(); let _ = try tight.pop() }; p.close = false }
+                .Heading { level, text: at } => {
+                    p.gap()
+                    let bits = inline_bits(mut inlines, at.slice(batch.text), false, Pen { ink: if level < 3 { .Accent } else { .Title }, bold: true })
+                    let room = p.room()
+                    for r in wrap(bits, room) { p.put(r.clone()) }
+                }
+                .Para { text: at, .. } => {
+                    if md.is_tight_para(batch.events, n) { p.close = false } else { p.gap() }
+                    let bits = inline_bits(mut inlines, at.slice(batch.text), false, Pen {})
+                    let room = p.room()
+                    for r in wrap(bits, room) { p.put(r.clone()) }
+                }
+                .Rule => { p.gap(); let line = ""; for _ in 0u64..p.room() { line.push("─") }; p.put([Bit { text: line, pen: Pen { ink: .Faint } }]) }
+                .Code { info, text: at } => {
+                    p.gap()
+                    let room = p.room()
+                    let known = bytes_text(info.slice(batch.text)).trim().clone()
+                    let language = known[0..known.find(" ") ?? known.len()].clone()
+                    let code = bytes_text(at.slice(batch.text))
+                    let all = coloured(code.trim_end(), language, room - 2)
+                    for i in 0u64..all.len() {
+                        let r = all[i]
+                        let line: Vec<Bit> = [Bit { text: " " }]
+                        for b in r { line.push(b.clone()) }
+                        // The name of the language stands in the corner, where there is room.
+                        let name: Vec<Bit> = if i == 0 && !language.is_empty() && all_wide(r) + wide(language) + 5 < room { [bit("$language ", .Faint)] } else { [] }
+                        p.put(move line, .Code, move name)
+                    }
+                }
+                .Raw { text: at } => { p.gap(); let room = p.room(); for r in wrap([bit(bytes_text(at.slice(batch.text)).trim_end(), .Faint)], room) { p.put(r.clone()) } }
+                .Table { text: at, layout } => { p.gap(); table(mut p, mut inlines, at.slice(batch.text), batch.columns[layout.start..layout.end], layout.body) }
+            }
+        }
+    })
+    p.rows
+}
+
+/// The innermost item ends, and with it what it had inside.
+priv fn Page.item_over(mut p: Page) {
+    while p.frames.len() > 0 {
+        let item = p.frames[p.frames.len() - 1].item
+        // An item without text still shows its dot.
+        if item && p.frames[p.frames.len() - 1].fresh { p.put([]) }
+        let _ = try p.frames.pop()
+        if item { return }
+    }
+}
+
+/// Code in rows of at most `room` columns, in colours if the language is known.
+pub fn coloured(code: str, language: str, room: u64) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = []
+    let lexer = syntax.start(language)
+    let shell = language == "bash" || language == "sh" || language == "shell" || language == "zsh" || language == "console"
+    let spans: Vec<syntax.Span> = []
+    for l in bloodbank.screen.plain(code).split("\n") {
+        // A line that is longer than any screen, such as data, needs no colours.
+        if l.len() > 4000 { for r in wrap([bit(bloodbank.models.first_chars(l, 4000), .Text)], room, true) { out.push(r.clone()) }; continue }
+        syntax.lex_line(mut lexer, l, mut spans)
+        let bits: Vec<Bit> = []
+        let from: u64 = 0
+        for s in spans {
+            let to = std.num.min<u64>(s.end, l.len())
+            if to > from {
+                let t = l[from..to].clone()
+                // In a shell, these belong to the words: they are paths and flags.
+                let plain = shell && s.tone is .Operator && std.bytes.of_str(t).all({ b => b == '-' || b == '/' || b == '.' || b == '=' || b == ':' })
+                bits.push(Bit { text: t, pen: if plain { Pen {} } else { pen_of(s.tone) } })
+            }
+            from = std.num.max<u64>(from, to)
+        }
+        if from < l.len() { bits.push(Bit { text: l[from..l.len()].clone() }) }
+        for r in wrap(bits, room, true) { out.push(r.clone()) }
+    }
+    out
+}
+
+priv fn pen_of(t: syntax.Tone) -> Pen {
+    match t {
+        .Keyword | .Operator => Pen { ink: .Word }
+        .StringLit => Pen { ink: .Str }
+        .Comment => Pen { ink: .Comment, italic: true }
+        .Number | .Constant => Pen { ink: .Number }
+        .Type => Pen { ink: .Type }
+        .Function => Pen { ink: .Function }
+        .Addition => Pen { ink: .Added }
+        .Deletion => Pen { ink: .Gone }
+        .Info => Pen { ink: .Link }
+        .Punctuation => Pen { ink: .Quiet }
+        _ => Pen {}
+    }
+}
+
+/// A table. Columns share the room if they want more than there is.
+priv fn table(mut p: Page, mut inlines: md.Inlines, text: [u8], columns: [md.TableColumn], body: u64) {
+    let n = columns.len()
+    if n == 0 { return }
+    let rows: Vec<Vec<Vec<Bit>>> = []
+    let head: Vec<Vec<Bit>> = []
+    for c in columns { head.push(inline_bits(mut inlines, c.cell.slice(text), true, Pen { ink: .Title, bold: true })) }
+    rows.push(move head)
+    let at = body
+    while at < text.len() {
+        let end = at
+        while end < text.len() && text[end] != 10 { end += 1 }
+        let line = text[at..end]
+        let spans: Vec<md.Span> = []
+        md.split_table_row(line, mut spans)
+        let r: Vec<Vec<Bit>> = []
+        for i in 0u64..n { r.push(if i < spans.len() { inline_bits(mut inlines, spans[i].slice(line), true, Pen {}) } else { [] }) }
+        rows.push(move r)
+        at = end + 1
+    }
+    let wants: Vec<u64> = Vec.filled(n, 1)
+    for r in rows { for i in 0u64..n { for l in wrap(r[i], 10000) { wants[i] = std.num.max<u64>(wants[i], all_wide(l)) } } }
+    let room = p.room()
+    let left = room - std.num.min<u64>(room, 3 * (n - 1))
+    // The widest one gives until all fit.
+    loop {
+        let sum: u64 = 0
+        let most: u64 = 0
+        for i in 0u64..n { sum += wants[i]; if wants[i] > wants[most] { most = i } }
+        if sum <= left || wants[most] <= 3 { break }
+        wants[most] -= 1
+    }
+    for y in 0u64..rows.len() {
+        let r = rows[y]
+        let laid: Vec<Vec<Vec<Bit>>> = []
+        let high: u64 = 1
+        for i in 0u64..n { let w = wrap(r[i], wants[i]); high = std.num.max<u64>(high, w.len()); laid.push(move w) }
+        for k in 0u64..high {
+            let line: Vec<Bit> = []
+            for i in 0u64..n {
+                if i > 0 { line.push(Bit { text: " │ ", pen: Pen { ink: .Faint } }) }
+                let have = if k < laid[i].len() { all_wide(laid[i][k]) } else { 0 }
+                let free = wants[i] - std.num.min<u64>(have, wants[i])
+                let before: u64 = match columns[i].align { .Right => free, .Center => free / 2, _ => 0 }
+                if before > 0 { line.push(Bit { text: spaces(before) }) }
+                if k < laid[i].len() { for b in laid[i][k] { line.push(b.clone()) } }
+                if i + 1 < n && free > before { line.push(Bit { text: spaces(free - before) }) }
+            }
+            // With more columns than there is room for, the last ones are cut.
+            p.put(cut_bits(line, room))
+        }
+        if y == 0 {
+            let line = ""
+            for i in 0u64..n { if i > 0 { line.push("─┼─") }; for _ in 0u64..wants[i] { line.push("─") } }
+            p.put(cut_bits([Bit { text: line, pen: Pen { ink: .Faint } }], room))
+        }
+    }
+}
+
+pub fn spaces(n: u64) -> str { let s = ""; for _ in 0u64..n { s.push(" ") }; s }

@@ -1,0 +1,76 @@
+namespace bloodbank.screen
+
+// What the full screen and the agent behind it say to each other: one line of JSON for each thing. The agent works
+// in a process of its own, so the screen answers every key at once, whatever the agent waits for.
+
+/// Something to choose from, and what is good to know about it.
+@derive(Eq, std.Json, std.Show)
+pub struct Choice { name: str, about: str = "" }
+
+/// From the agent to the screen.
+@derive(std.Json, std.Show)
+pub enum Told {
+    /// A conversation is there. Without a model, the user has to choose one first.
+    Open { model: str, effort: str = "", project: str, branch: str = "", window: u64 = 0, used: u64 = 0, net: bool = false, yes: bool = false, on: bool = false, tools: u64 = 0 }
+    /// What was said earlier in it.
+    Past { who: str, text: str }
+    /// What the user wrote here before, for the up arrow.
+    Before { texts: Vec<str> }
+    Text { text: str }
+    Thought { text: str }
+    /// What comes next is no longer part of the text before.
+    Rest
+    Note { text: str }
+    Call { name: str, args: str }
+    /// How the last call went: `how` in a few words, and what the model got to read.
+    Result { how: str = "", text: str = "", bad: bool = false }
+    Sums { input: u64, cached: u64, output: u64, before: u64, after: u64, used: u64, window: u64, branch: str = "" }
+    /// It waits for a yes or no.
+    Ask { rule: str, what: str }
+    /// How hard the model can think. `known`: the service says so itself.
+    Levels { model: str, now: str, all: Vec<Choice>, usual: str = "", known: bool = false }
+    /// The models of a service, or the services if it has no name. `why`: there are none, and this is the reason.
+    Models { service: str, all: Vec<Choice>, why: str = "" }
+    Talks { all: Vec<Choice> }
+    /// The last wish is done. Nothing else starts by itself.
+    Ready
+    /// It can't go on.
+    Failed { why: str }
+}
+
+/// From the screen to the agent. It takes one after the other and answers each with `Ready` at the end.
+@derive(Eq, std.Json, std.Show)
+pub enum Wish {
+    Say { text: str }
+    /// To a question: `yes`, `always`, or anything else for no.
+    Answer { word: str }
+    New
+    /// For this conversation, or with `keep` also for the next ones.
+    Model { name: str, keep: bool = false }
+    Think { level: str, keep: bool = false }
+    Net
+    Levels
+    Models { service: str = "" }
+    Talks
+    Resume { file: str }
+}
+
+/// Sends one thing to the screen.
+pub fn told(t: Told) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("${std.json.encode(t)}\n") }
+
+/// The next line from the screen. Nothing when the screen is gone.
+pub fn wished(mut rest: std.bytes.Bytes) -> Option<Wish> needs { std.sys.Stdio } {
+    loop {
+        let b = rest.view_of()
+        let end: Option<u64> = .None
+        for i in 0u64..b.len() { if b[i] == 10 { end = .Some(i); break } }
+        if end is .Some(n) {
+            let line = std.text.from_utf8_lossy(b[0..n])
+            rest.consume(n + 1)
+            let w = try { std.json.decode<Wish>(line)? } catch { _ => continue }
+            return .Some(w)
+        }
+        let n = try { std.sys.Stdio.read_in_max(mut rest, 65536)? } catch { _ => 0 }
+        if n == 0 { return .None }
+    }
+}

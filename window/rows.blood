@@ -1,0 +1,143 @@
+namespace bloodbank.window
+
+// Text as it stands on the screen: rows of pieces, each with its own ink. The screen shows as many of them as fit.
+
+@derive(Copy, Eq, std.Show)
+pub struct Pen { ink: Ink = .Text, bold: bool = false, italic: bool = false, under: bool = false, strike: bool = false }
+
+/// A piece of a row. A link leads to `to`.
+@derive(Eq, std.Show)
+pub struct Bit { text: str, pen: Pen = Pen {}, to: str = "" }
+
+@derive(Eq, std.Show)
+pub struct Row {
+    bits: Vec<Bit>
+    /// In front of the ground: how the row is moved in, bars of quotes, dots of lists.
+    margin: Vec<Bit> = []
+    ground: Ground = .None
+    /// Stands at the right end, if there is room.
+    end: Vec<Bit> = []
+}
+
+/// Text from a model, a page or a file: nothing in it may steer the terminal.
+pub fn bit(text: str, ink: Ink, bold: bool = false) -> Bit { Bit { text: bloodbank.screen.plain(text), pen: Pen { ink, bold } } }
+pub fn row(move bits: Vec<Bit>) -> Row { Row { bits: move bits } }
+pub fn blank() -> Row { Row { bits: [] } }
+
+/// What is in a row, for tests and for copying.
+pub fn Row.text(r: Row) -> str {
+    let out = ""
+    for b in r.margin { out.push(b.text) }
+    for b in r.bits { out.push(b.text) }
+    if r.end.len() > 0 { out.push("  ") }
+    for b in r.end { out.push(b.text) }
+    out
+}
+
+pub fn wide(text: str) -> u64 { ui.tokens.str_width_with(text, .Unicode) }
+pub fn all_wide(bits: [Bit]) -> u64 { let n: u64 = 0; for b in bits { n += wide(b.text) }; n }
+
+/// One character as it is seen: which piece it belongs to, from where to where, how wide.
+@derive(Copy)
+struct Cell { of: u64, from: u64, to: u64, wide: u64, space: bool, ends: bool }
+
+priv fn cells(bits: [Bit]) -> Vec<Cell> {
+    let out: Vec<Cell> = []
+    for n in 0u64..bits.len() {
+        let t = bits[n].text
+        let b = std.bytes.of_str(t)
+        let i: u64 = 0
+        while i < b.len() {
+            let c = b[i]
+            // Most text is this. The rest needs to know which characters belong together. Nothing joins a space or a tab.
+            if c < 33 || (c < 128 && (i + 1 == b.len() || b[i + 1] < 128)) { out.push(Cell { of: n, from: i, to: i + 1, wide: if c == 10 { 0 } else if c == 9 { 4 } else { 1 }, space: c == 32 || c == 9, ends: c == 10 }); i += 1; continue }
+            let to = std.text.next_grapheme(t, i)
+            out.push(Cell { of: n, from: i, to, wide: ui.tokens.cluster_width_with(t, i, to, .Unicode), space: false, ends: t[i..to] == "\r\n" })
+            i = to
+        }
+    }
+    out
+}
+
+/// Cells next to each other as pieces again.
+priv fn joined(bits: [Bit], c: [Cell], from: u64, to: u64) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    let i = from
+    while i < to {
+        let k = i + 1
+        while k < to && c[k].of == c[i].of { k += 1 }
+        let b = bits[c[i].of]
+        let text = b.text[c[i].from..c[k - 1].to].clone()
+        if text.contains("\t") { text = text.replace("\t", "    ") }
+        out.push(Bit { text, pen: b.pen, to: b.to.clone() })
+        i = k
+    }
+    out
+}
+
+/// Breaks text into rows of at most `width` columns: at spaces, and inside a word only if it is longer than a row.
+/// `hard`: as code, where every column counts and nothing is left out.
+pub fn wrap(bits: [Bit], width: u64, hard: bool = false) -> Vec<Vec<Bit>> {
+    let c = cells(bits)
+    let room = std.num.max<u64>(width, 1)
+    let out: Vec<Vec<Bit>> = []
+    let from: u64 = 0
+    let used: u64 = 0
+    // Where the row can end: after this cell.
+    let last: Option<u64> = .None
+    let i: u64 = 0
+    while i < c.len() {
+        if c[i].ends {
+            out.push(joined(bits, c, from, i))
+            i += 1
+            from = i; used = 0; last = .None
+            continue
+        }
+        if used + c[i].wide > room && i > from {
+            if c[i].space && !hard {
+                // Spaces at the end of a row are not seen.
+                out.push(joined(bits, c, from, i))
+                while i < c.len() && c[i].space && !c[i].ends { i += 1 }
+                from = i; used = 0; last = .None
+                if i < c.len() && c[i].ends { from = i + 1; i += 1 }
+                continue
+            }
+            let at = if hard { i } else { match last { .Some(l) => l + 1, _ => i } }
+            let end = at
+            while !hard && end > from && c[end - 1].space { end -= 1 }
+            out.push(joined(bits, c, from, end))
+            from = at; used = 0; last = .None
+            for k in at..i { used += c[k].wide }
+            continue
+        }
+        used += c[i].wide
+        if c[i].space || c[i].wide == 2 || (c[i].to == c[i].from + 1 && breaks_after(bits[c[i].of].text, c[i].from)) { last = .Some(i) }
+        i += 1
+    }
+    if from < c.len() || out.len() == 0 { out.push(joined(bits, c, from, c.len())) }
+    out
+}
+
+/// Long paths and names may break after these.
+priv fn breaks_after(t: str, i: u64) -> bool { let b = t.byte(i); b == '/' || b == '-' || b == ',' || b == '&' || b == '?' }
+
+/// The start of a text that is no wider than this, with a sign that there is more.
+pub fn cut(text: str, width: u64) -> str {
+    if wide(text) <= width { return text.clone() }
+    ui.tokens.fit(text, width, .Right)
+}
+
+/// The same for a row of pieces.
+pub fn cut_bits(bits: [Bit], width: u64) -> Vec<Bit> {
+    if all_wide(bits) <= width { return bits.to_vec() }
+    let out: Vec<Bit> = []
+    let left = width
+    for b in bits {
+        let w = wide(b.text)
+        if w < left { out.push(b.clone()); left -= w; continue }
+        // One more than fits, so that the end shows that something is missing.
+        if left > 0 { out.push(Bit { text: cut("${b.text}  ", left), pen: b.pen, to: b.to.clone() }) }
+        break
+    }
+    out
+}

@@ -4,6 +4,7 @@ namespace bloodbank
 
 pub const HELP: str = """
     bloodbank                        talk with an agent about the project in this folder
+        --plain                      line by line, without the full screen
     bloodbank run "TASK"             one task, then end. What comes in over a pipe is added to it
         -m, --model SERVICE/MODEL    for this time only. claude and codex use their own programs and plans
         -c, --continue               go on with the last conversation here
@@ -37,6 +38,8 @@ struct Options {
     net: bool = false, yes: bool = false, words: Vec<str> = []
     /// A conversation line by line, not on the whole screen.
     plain: bool = false
+    /// It works behind the full screen, where the user sits.
+    window: bool = false
 }
 
 priv fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bloodbank: $text") }
@@ -300,7 +303,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
             return (move same, move mind)
         }
     }
-    let person = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2)
+    let person = o.window || (std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2))
     let mark = bloodbank.work.new_mark()
     let head = bloodbank.work.Head {
         started: mark.clone(), project: k.host.site.project.clone(), model: name.clone()

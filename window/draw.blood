@@ -1,0 +1,396 @@
+namespace bloodbank.window
+
+// The screen, from top to bottom: whose conversation this is, what happened, what the agent does right now, the line
+// to write in, and the keys. Everything is made of rows of text, so a test can read it like a page.
+
+priv fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+priv fn cells_of(n: u64) -> tui.Sizing { .Fixed(std.num.min<u64>(n, 60000).to_u16()) }
+
+priv fn span(mut v: tui.View<Msg>, l: Look, b: Bit, g: Ground) {
+    let s = tui.Style { foreground: l.ink(b.pen.ink), background: l.ground(g), bold: b.pen.bold, italic: b.pen.italic, underline: b.pen.under, strike: b.pen.strike }
+    if b.to.is_empty() { v.span(b.text, s) } else { v.link_span(b.text, b.to, s) }
+}
+
+/// One row of the screen: moved in by `indent`, its ground `width` wide, then what stands behind it.
+priv fn put(mut v: tui.View<Msg>, l: Look, r: Row, indent: u64, width: u64, move after: Vec<Bit>, whole: u64) {
+    v.rich(tui.TextOptions { width: cells_of(whole), height: .Fixed(1) }) { mut v =>
+        if indent > 0 { v.span(spaces(indent)) }
+        let used: u64 = 0
+        for b in r.margin { span(mut v, l, b, .None); used += wide(b.text) }
+        for b in r.bits { span(mut v, l, b, r.ground); used += wide(b.text) }
+        let end = all_wide(r.end)
+        let free = less(width, used + end)
+        if free > 0 && (end > 0 || r.ground != .None || after.len() > 0) { span(mut v, l, Bit { text: spaces(free) }, r.ground) }
+        if end > 0 && used + end <= width { for b in r.end { span(mut v, l, b, r.ground) } }
+        for b in after { span(mut v, l, b, .None) }
+    }
+}
+
+/// A row between the two sides of a frame.
+priv fn framed(mut v: tui.View<Msg>, l: Look, r: Row, width: u64, indent: u64, side: Ink) {
+    v.rich(tui.TextOptions { width: cells_of(indent + width), height: .Fixed(1) }) { mut v =>
+        let edge = tui.Style { foreground: if side == .Faint { l.line } else { l.ink(side) } }
+        if indent > 0 { v.span(spaces(indent)) }
+        v.span("│", edge)
+        let used: u64 = 1
+        if r.ground == .Chosen { span(mut v, l, Bit { text: "▌", pen: Pen { ink: .Accent } }, .Chosen) } else { v.span(" ") }
+        for b in cut_bits(r.margin, less(width, 4)) { span(mut v, l, b, .None); used += wide(b.text) }
+        for b in cut_bits(r.bits, less(width, 3 + used)) { span(mut v, l, b, r.ground); used += wide(b.text) }
+        let end = all_wide(r.end)
+        let room = less(width, used + 3)
+        if end > 0 && end < room { span(mut v, l, Bit { text: spaces(room - end) }, r.ground); for b in r.end { span(mut v, l, b, r.ground) } } else { span(mut v, l, Bit { text: spaces(room) }, r.ground) }
+        span(mut v, l, Bit { text: " " }, r.ground)
+        v.span("│", edge)
+    }
+}
+priv fn edge(mut v: tui.View<Msg>, l: Look, title: str, width: u64, indent: u64, top: bool, side: Ink) {
+    v.rich(tui.TextOptions { width: cells_of(indent + width), height: .Fixed(1) }) { mut v =>
+        let s = tui.Style { foreground: if side == .Faint { l.line } else { l.ink(side) } }
+        if indent > 0 { v.span(spaces(indent)) }
+        let t = cut(title, less(width, 8))
+        let used: u64 = 2
+        v.span(if top { "╭" } else { "╰" }, s)
+        let n = wide(t)
+        if n > 0 { v.span("─ ", s); span(mut v, l, Bit { text: t, pen: Pen { ink: if top { Ink.Title } else { Ink.Faint }, bold: top } }, .None); v.span(" ", s); used += 3 + n }
+        let line = ""
+        for _ in 0u64..less(width, used) { line.push("─") }
+        v.span("$line${if top { "╮" } else { "╯" }}", s)
+    }
+}
+
+/// How hard the model thinks, as bars.
+pub fn bars(level: str) -> Vec<Bit> {
+    let all: [str; 6] = ["▁", "▂", "▃", "▅", "▆", "█"]
+    let n = less(bloodbank.models.level_rank(level), 1)
+    let (on, off) = ("", "")
+    for i in 0u64..6 { if i < n { on.push(all[i]) } else { off.push(all[i]) } }
+    let out: Vec<Bit> = []
+    if !on.is_empty() { out.push(Bit { text: on, pen: Pen { ink: .Accent } }) }
+    if !off.is_empty() { out.push(Bit { text: off, pen: Pen { ink: .Faint } }) }
+    out
+}
+
+priv fn base(path: str) -> str { let from: u64 = 0; for i in 0u64..path.len() { if path.byte(i) == '/' && i + 1 < path.len() { from = i + 1 } }; path[from..path.len()].clone() }
+
+/// The end of a path says more than its start.
+priv fn tail(path: str, width: u64) -> str {
+    if wide(path) <= width { return path.clone() }
+    let from: u64 = 0
+    while from < path.len() && wide(path[from..path.len()]) + 1 > width { from = std.text.next_grapheme(path, from) }
+    "…${path[from..path.len()]}"
+}
+
+/// Draws everything.
+pub fn draw(mut w: Window, mut v: tui.View<Msg>) {
+    let l = Look.of(v.theme())
+    let wide_ = v.width().to_u64()
+    let high = v.height().to_u64()
+    if wide_ < 24 || high < 8 { v.text("Too small"); return }
+    let all = w.offered()
+    let laid_ = bloodbank.screen.laid(w.line.text, w.line.at, wide_ - 6)
+    // What gets how many rows, the most important first. The title takes two, the state one, the keys one.
+    let hints: u64 = if high < 12 { 0 } else { 1 }
+    let left = high - 3 - hints
+    let lines = std.num.min<u64>(laid_.rows.len(), std.num.max<u64>(std.num.min<u64>(high / 3, 10), 1))
+    // Where there is no room for both, a question comes first.
+    let writes = w.ask is .None || left >= lines + 7
+    if writes { left -= lines + 2 }
+    let asked = w.asked_rows(less(wide_, 8), std.num.max<u64>(std.num.min<u64>(high / 3, less(left, 2)), 2))
+    if asked.len() > 0 { left = less(left, asked.len() + 2) }
+    let waiting = std.num.min<u64>(std.num.min<u64>(w.queue.filter({ x => x is .Say { .. } }).len(), 3), left)
+    left -= waiting
+    let offered = std.num.min<u64>(all.len(), left)
+    left -= offered
+    let air: u64 = if left >= 9 { 1 } else { 0 }
+    let room = left - air
+    v.col(tui.Box { width: cells_of(wide_), height: cells_of(high), clip: true }) { mut v =>
+        head(w, mut v, l, wide_)
+        let rule = ""
+        for _ in 0u64..wide_ { rule.push("─") }
+        v.text(rule, tui.TextOptions { foreground: l.line, height: .Fixed(1) })
+        v.col(tui.Box { width: cells_of(wide_), height: cells_of(room), clip: true }) { mut v => if w.cards.len() == 0 { w.seen = room; w.total = 0; welcome(w, mut v, l, wide_, room) } else { past(mut w, mut v, l, wide_, room) } }
+        if air > 0 { put(mut v, l, blank(), 0, 1, [], wide_) }
+        if asked.len() > 0 { question(w, mut v, l, asked, wide_ - 4) }
+        let shown: u64 = 0
+        for i in 0u64..w.queue.len() {
+            if w.queue[i] is .Say { text } { if shown < waiting { put(mut v, l, row([bit("↳ next: ", .Faint), bit(cut(text.replace("\n", " "), less(wide_, 16)), .Quiet)]), 2, wide_ - 4, [], wide_) }; shown += 1 }
+        }
+        for i in 0u64..offered {
+            let on = i == std.num.min<u64>(w.command, all.len() - 1)
+            put(mut v, l, Row { bits: [bit(if on { "▌ " } else { "  " }, .Accent), bit(all[i].name, if on { .Title } else { .Text }, on), bit(spaces(less(12, wide(all[i].name))), .Text), bit(all[i].about, .Quiet)], ground: if on { .Chosen } else { .None } }, 2, std.num.min<u64>(wide_ - 4, 64), [], wide_)
+            v.on_click(.Hit { what: .Pick { at: i } })
+        }
+        state(w, mut v, l, wide_)
+        if writes { write(w, mut v, l, laid_, lines, wide_) }
+        if hints > 0 { keys(w, mut v, l, wide_) }
+    }
+    if w.menu == .Help { help(mut v, l, wide_, high) } else if w.menu != .None { list(mut w, mut v, l, wide_, high) }
+}
+
+priv fn head(w: Window, mut v: tui.View<Msg>, l: Look, width: u64) {
+    let model = if w.model.is_empty() { if w.met { "no model yet" } else { "" } } else { cut(w.model, std.num.max<u64>(width / 3, 12)) }
+    let level = if w.model.is_empty() { "" } else if w.effort.is_empty() { "default" } else { w.effort }
+    let right = wide(model) + (if level.is_empty() { 1 } else { 10 + wide(level) })
+    let left = less(width, right)
+    v.row(tui.Box { width: cells_of(width), height: .Fixed(1) }) { mut v =>
+        v.rich(tui.TextOptions { width: cells_of(left), height: .Fixed(1) }) { mut v =>
+            let bits: Vec<Bit> = [bit(" ▍", .Accent), bit("BloodBank", .Accent, true), bit("  ${base(w.project)}", .Title)]
+            if !w.branch.is_empty() { bits.push(bit(" on ${w.branch}", .Faint)) }
+            if w.net { bits.push(bit("  internet on", .Warn)) }
+            if w.yes { bits.push(bit("  asks nothing", .Warn)) }
+            for b in cut_bits(bits, less(left, 2)) { span(mut v, l, b, .None) }
+        }
+        if !model.is_empty() {
+            v.rich(tui.TextOptions { width: cells_of(wide(model) + 1), height: .Fixed(1) }) { mut v => span(mut v, l, bit(model, .Text), .None) }
+            v.on_click(.Hit { what: .Models })
+        }
+        if !level.is_empty() {
+            v.rich(tui.TextOptions { width: cells_of(9 + wide(level)), height: .Fixed(1) }) { mut v => v.span(" "); for b in bars(w.level()) { span(mut v, l, b, .None) }; span(mut v, l, bit(" $level ", .Quiet), .None) }
+            v.on_click(.Hit { what: .Levels })
+        }
+    }
+}
+
+/// An empty row in front of a card? Tools of one row each stay close together.
+priv fn gap(w: Window, i: u64) -> u64 {
+    if i == 0 { return 1 }
+    let short = w.cards[i - 1].rows.len() <= 1 && w.cards[i].folds() && w.cards[i - 1].folds()
+    if short { 0 } else { 1 }
+}
+
+priv fn past(mut w: Window, mut v: tui.View<Msg>, l: Look, width: u64, room: u64) {
+    let text = std.num.min<u64>(width - 5, 116)
+    let total: u64 = 0
+    for i in 0u64..w.cards.len() { w.cards[i].laid(text); total += w.cards[i].rows.len() + gap(w, i) }
+    w.total = total
+    w.seen = std.num.max<u64>(room, 1)
+    let end = less(total, room)
+    if w.follow || w.top > end { w.top = end }
+    let top = w.top
+    // The bar at the right shows which part of it all is seen.
+    let long = if total > room && room > 0 { std.num.max<u64>(room * room / total, 1) } else { 0 }
+    let from = if end > 0 { top * (room - long) / end } else { 0 }
+    let y: u64 = 0
+    let drawn: u64 = 0
+    let blank_ = blank()
+    for i in 0u64..w.cards.len() {
+        let before = gap(w, i)
+        let high = w.cards[i].rows.len() + before
+        if y + high <= top { y += high; continue }
+        for k in 0u64..high {
+            if y >= top && drawn < room {
+                let bar: Vec<Bit> = if long > 0 && drawn >= from && drawn < from + long { [Bit { text: "${spaces(less(width, text + 3))}▐", pen: Pen { ink: .Faint } }] } else { [] }
+                if k < before { put(mut v, l, blank_, 2, text, bar, width) } else {
+                    let n = k - before
+                    if n == 0 && w.cards[i].runs() {
+                        // What runs turns.
+                        let r = w.cards[i].rows[0].clone()
+                        r.bits[0] = Bit { text: "${tui.kit.spinner_glyph(w.frame)} ", pen: Pen { ink: .Accent } }
+                        put(mut v, l, r, 2, text, bar, width)
+                    } else { put(mut v, l, w.cards[i].rows[n], 2, text, bar, width) }
+                    if w.cards[i].folds() { v.on_click(.Hit { what: .Fold { card: i } }) }
+                }
+                drawn += 1
+            }
+            y += 1
+        }
+        if drawn >= room { break }
+    }
+}
+
+const DROP: [str; 8] = ["     ▄     ", "    ▟█▙    ", "   ▟███▙   ", "  ▟█████▙  ", " ▟███████▙ ", " █████████ ", " ▜███████▛ ", "   ▀▀▀▀▀   "]
+
+priv fn welcome(w: Window, mut v: tui.View<Msg>, l: Look, width: u64, room: u64) {
+    let text = std.num.min<u64>(width - 5, 116)
+    let facts: Vec<Row> = [row([bit("BloodBank", .Title, true)]), row([bit("Your own agent, in Blood", .Quiet)]), blank()]
+    if w.met || !w.model.is_empty() {
+        facts.push(row([bit("model     ", .Faint), bit(if w.model.is_empty() { "none yet" } else { w.model }, .Text), bit("   /model", .Faint)]))
+        let think: Vec<Bit> = [bit("thinking  ", .Faint)]
+        for b in bars(w.level()) { think.push(b.clone()) }
+        think.push(bit(" ${if w.effort.is_empty() { "default" } else { w.effort }}", .Text))
+        think.push(bit("   shift-tab", .Faint))
+        facts.push(row(move think))
+        facts.push(row([bit("project   ", .Faint), bit(tail(w.project, less(text, 12)), .Text)]))
+        facts.push(row([bit("sandbox   ", .Faint), bit("on", .Good), bit(if w.net { ", with internet" } else { ", without internet" }, .Text)]))
+    } else { facts.push(row([bit("Opening ...", .Faint)])) }
+    let logo = width >= 64 && room >= DROP.len() + 1
+    let high = if logo { std.num.max<u64>(DROP.len(), facts.len() + 1) } else { facts.len() }
+    for _ in 0u64..std.num.min<u64>(less(room, high) / 3, 4) { put(mut v, l, blank(), 0, 1, [], width) }
+    for i in 0u64..high {
+        let line: Vec<Bit> = []
+        if logo { line.push(bit(if i < DROP.len() { DROP[i] } else { spaces(11) }, .Accent)); line.push(bit("    ", .Text)) }
+        let k = if logo { less(i, 1) } else { i }
+        if (!logo || i > 0) && k < facts.len() { for b in facts[k].bits { line.push(b.clone()) } }
+        put(mut v, l, row(cut_bits(line, less(width, 3))), 2, text, [], width)
+    }
+}
+
+/// The rows of an open question, as many as fit.
+priv fn Window.asked_rows(w: Window, width: u64, most: u64) -> Vec<Row> {
+    let .Some(a) = w.ask else { return [] }
+    let all: Vec<Row> = []
+    let what = bloodbank.screen.plain(a.what.trim())
+    let at = what.find("\n") ?? what.len()
+    for r in wrap([bit("May it ${what[0..at]}${if what[0..at].ends_with("?") { "" } else { "?" }}", .Text)], width) { all.push(row(r.clone())) }
+    let more = if at < what.len() { what[at + 1..what.len()].clone() } else { "" }
+    if !more.is_empty() { for l in more.split("\n") { for r in wrap([bit(l, .Code)], width, true) { all.push(row(r.clone())) } } }
+    if all.len() <= most { return all }
+    // All of it can be read before saying yes.
+    let from = std.num.min<u64>(a.from, all.len() - most + 1)
+    let out: Vec<Row> = []
+    for i in from..std.num.min<u64>(from + most - 1, all.len()) { out.push(all[i].clone()) }
+    let left = less(all.len(), from + most - 1)
+    out.push(row([bit(if left > 0 { "↓ $left more lines: arrow keys" } else { "↑ the start: arrow keys" }, .Warn)]))
+    out
+}
+
+priv fn question(w: Window, mut v: tui.View<Msg>, l: Look, asked: [Row], width: u64) {
+    let .Some(a) = w.ask else { return }
+    edge(mut v, l, "BloodBank asks", width, 2, true, .Warn)
+    for r in asked { framed(mut v, l, r, width, 2, .Warn) }
+    // The answers can be clicked too.
+    v.row(tui.Box { height: .Fixed(1), width: cells_of(width + 2) }) { mut v =>
+        let s = tui.Style { foreground: l.ink(.Warn) }
+        v.rich(tui.TextOptions { width: .Fixed(5), height: .Fixed(1) }) { mut v => v.span("  ╰─ ", s) }
+        let used: u64 = 3
+        for (key, word) in [("y", "yes"), ("a", "always"), ("n", "no")] {
+            let rule = cut(bloodbank.screen.plain(a.rule), less(width, 56))
+            let text: str = if width >= 48 { match word { "yes" => " yes, once ", "always" => if width >= 70 { " always in this project ($rule) " } else { " always here " }, _ => " no " } } else if width >= 26 { " $word " } else { " " }
+            let tail = if word == "no" || width < 48 { "" } else { "── " }
+            let n = 1 + wide(text) + wide(tail)
+            v.rich(tui.TextOptions { width: cells_of(n), height: .Fixed(1) }) { mut v => span(mut v, l, bit(key, .Warn, true), .None); span(mut v, l, bit(text, .Text), .None); v.span(tail, s) }
+            v.on_click(.Hit { what: .Answer { word: word.clone() } })
+            used += n
+        }
+        let line = ""
+        for _ in 0u64..less(width, used + 1) { line.push("─") }
+        v.rich(tui.TextOptions { width: cells_of(less(width, used)), height: .Fixed(1) }) { mut v => v.span("$line╯", s) }
+    }
+}
+
+/// What the agent does right now.
+priv fn state(w: Window, mut v: tui.View<Msg>, l: Look, width: u64) {
+    let bits: Vec<Bit> = []
+    if w.ask is .Some(_) { bits.push(bit("Waiting for your answer", .Warn)) }
+    else if w.working {
+        let does = "Working"
+        if w.cards.len() > 0 { does = match w.cards[w.cards.len() - 1].part { .Thought { done: false, .. } => "Thinking", .Answer { .. } => "Writing", .Tool { done: false, .. } => "Running", _ => "Working" } }
+        bits.push(bit("${tui.kit.spinner_glyph(w.frame)} ", .Accent))
+        bits.push(bit(does, .Text))
+        bits.push(bit("  ${time(less(w.now, w.since) / SECOND)}", .Quiet))
+        bits.push(bit(if w.hint.0.is_empty() { "  esc stops" } else { "  ${w.hint.0}" }, .Faint))
+    } else if !w.hint.0.is_empty() { bits.push(bit(w.hint.0, .Quiet)) }
+    else if !w.ready { bits.push(bit("${tui.kit.spinner_glyph(w.frame)} One moment", .Faint)) }
+    let below = w.total > w.top + w.seen && w.cards.len() > 0
+    put(mut v, l, Row { bits: cut_bits(bits, less(width, 24)), end: if below { [bit("↓ more below", .Accent)] } else { [] } }, 2, width - 4, [], width)
+    if below { v.on_click(.Hit { what: .Newest }) }
+}
+
+/// The line to write in.
+priv fn write(w: Window, mut v: tui.View<Msg>, l: Look, a: bloodbank.screen.Laid, lines: u64, width: u64) {
+    let from = if a.row + 1 > lines { a.row + 1 - lines } else { 0 }
+    let text = ""
+    for i in from..std.num.min<u64>(from + lines, a.rows.len()) { if i > from { text.push("\n") }; text.push(a.rows[i]) }
+    let empty = w.line.text.is_empty()
+    v.row(tui.Box { width: cells_of(width), height: cells_of(lines + 2), border: .Rounded, border_color: if w.menu == .None && w.ask is .None { l.accent } else { l.line }, padding: tui.Insets.x(1) }) { mut v =>
+        v.text("› ", tui.TextOptions { foreground: l.accent, bold: true, width: .Fixed(2), height: .Fixed(1) })
+        v.input_box("line", if empty { if w.working { "Say more. It is sent when this is done" } else { "Ask anything, or / for commands" } } else { text }, tui.InputOptions {
+            foreground: l.text, placeholder_color: l.faint, is_placeholder: empty, multiline: true, width: cells_of(less(width, 6)), height: cells_of(lines)
+            cursor_col: a.column.to_u32(), cursor_row: (a.row - from).to_u32()
+        })
+    }
+}
+
+priv fn keys(w: Window, mut v: tui.View<Msg>, l: Look, width: u64) {
+    // How full the model's memory of this conversation is.
+    let full = if w.window > 0 { std.num.min<u64>(w.used * 100 / w.window, 100) } else { 0 }
+    let end: Vec<Bit> = []
+    if w.window > 0 && w.cards.len() > 0 {
+        let n = std.num.min<u64>((full + 9) / 10, 10)
+        let (on, off) = ("", "")
+        for i in 0u64..10 { if i < n { on.push("━") } else { off.push("━") } }
+        end.push(bit(on, if full >= 80 { .Warn } else { .Accent }))
+        end.push(Bit { text: off, pen: Pen { ink: .Faint } })
+        end.push(bit(" $full% of ${short_number(w.window)}", .Faint))
+    }
+    let bits: Vec<Bit> = []
+    let left = less(width, all_wide(end) + 6)
+    let used: u64 = 0
+    for (k, what) in [("enter", "send"), ("shift-tab", "thinking"), ("/", "commands"), ("ctrl-o", "details"), ("f1", "help")] {
+        let n = wide(k) + wide(what) + 4
+        if used + n > left { break }
+        bits.push(bit("$k ", .Quiet))
+        bits.push(bit("$what   ", .Faint))
+        used += n
+    }
+    put(mut v, l, Row { bits: move bits, end: move end }, 2, width - 4, [], width)
+}
+
+priv fn over(l: Look, width: u64) -> tui.Overlay { tui.Overlay { background: l.over, width: cells_of(width), backdrop_alpha: if l.dark { 110 } else { 0 } } }
+
+priv fn list(mut w: Window, mut v: tui.View<Msg>, l: Look, wide_: u64, high: u64) {
+    let width = std.num.min<u64>(wide_ - 2, 76)
+    let inner = width - 4
+    let fit = w.list.fitting()
+    if fit.len() > 0 && w.list.at >= fit.len() { w.list.at = fit.len() - 1 }
+    let at = w.list.at
+    let rows: Vec<Row> = []
+    let (title, keys_): (str, str) = match w.menu {
+        .Levels => ("How hard should it think?", "enter this conversation   ctrl-s always   esc close")
+        .Models => if w.list.service.is_empty() { ("Which service?", "enter shows its models   esc close") } else { ("Which model? ${w.list.service}", "enter this conversation   ctrl-s always   esc close") }
+        _ => ("Earlier conversations here", "enter opens   esc close")
+    }
+    if w.menu == .Levels { rows.push(row([bit(w.model, .Quiet)])); rows.push(blank()) }
+    else { rows.push(row([bit("› ", .Accent, true), bit(w.list.words, .Text), bit("▏", .Accent), bit(if w.list.words.is_empty() { "type to find" } else { "" }, .Faint)])); rows.push(blank()) }
+    if !w.list.note.is_empty() { for r in wrap([bit(w.list.note, .Warn)], inner) { rows.push(row(r.clone())) }; if w.list.all.len() > 0 { rows.push(blank()) } }
+    if w.list.waits { rows.push(row([bit("${tui.kit.spinner_glyph(w.frame)} ", .Accent), bit(if w.working { "As soon as this answer is done" } else { "One moment" }, .Quiet)])) }
+    else if fit.len() == 0 && w.list.all.len() > 0 { rows.push(row([bit("Nothing fits these words.", .Quiet)])) }
+    let most = std.num.max<u64>(less(high, rows.len() + 6), 1)
+    let seen = std.num.min<u64>(fit.len(), std.num.min<u64>(most, 16))
+    let from = if at + 1 > seen { at + 1 - seen } else { 0 }
+    let names: u64 = 0
+    for i in fit { names = std.num.max<u64>(names, wide(w.list.all[i].name)) }
+    names = std.num.min<u64>(names, inner * 6 / 10)
+    v.overlay("menu", over(l, width)) { mut v =>
+        edge(mut v, l, title, width, 0, true, .Faint)
+        for r in rows { framed(mut v, l, r, width, 0, .Faint) }
+        for i in from..from + seen {
+            let c = w.list.all[fit[i]]
+            let on = i == at
+            let bits: Vec<Bit> = []
+            let mark: str = if w.menu == .Levels { if (if c.name == "default" { w.effort.is_empty() } else { c.name == w.effort }) { "● " } else { "  " } } else if w.menu == .Models && !w.list.service.is_empty() { if c.name == w.model { "● " } else { "  " } } else { "" }
+            if !mark.is_empty() { bits.push(bit(mark, .Good)) }
+            if w.menu == .Levels { for b in bars(c.name) { bits.push(b.clone()) }; bits.push(bit("  ", .Text)) }
+            if w.menu == .Talks { bits.push(bit(cut(c.about, inner), if on { .Title } else { .Text }, on)) } else {
+                let name = cut(c.name, names)
+                bits.push(bit(name, if on { .Title } else { .Text }, on))
+                bits.push(bit(spaces(names - wide(name) + 2), .Text))
+                bits.push(bit(c.about, .Quiet))
+            }
+            framed(mut v, l, Row { bits: cut_bits(bits, inner), ground: if on { .Chosen } else { .None } }, width, 0, .Faint)
+            v.on_click(.Hit { what: .Pick { at: i } })
+        }
+        if fit.len() > seen { framed(mut v, l, row([bit("${at + 1} of ${fit.len()}", .Faint)]), width, 0, .Faint) }
+        edge(mut v, l, keys_, width, 0, false, .Faint)
+    }
+    v.on_backdrop_click(.Hit { what: .Close })
+}
+
+priv fn help(mut v: tui.View<Msg>, l: Look, wide_: u64, high: u64) {
+    let width = std.num.min<u64>(wide_ - 2, 76)
+    let all: Vec<(str, str)> = []
+    for (k, what) in [
+        ("enter", "send. While it works, it waits its turn"), ("alt-enter, ctrl-j", "a new line. Also: \\ before enter"), ("up, down", "what you wrote before")
+        ("shift-tab", "think harder. After the top comes the lowest"), ("ctrl-t", "choose how hard it thinks"), ("ctrl-o", "open or close all details. A click opens one")
+        ("page up, page down", "scroll. The mouse wheel does too"), ("esc", "stops the agent"), ("ctrl-c", "stops, empties the line, or leaves"), ("shift and the mouse", "marks text to copy")
+    ] { all.push((k.clone(), what.clone())) }
+    v.overlay("help", over(l, width)) { mut v =>
+        edge(mut v, l, "Keys and commands", width, 0, true, .Faint)
+        let left = less(high, 4)
+        for (k, what) in all { if left > 0 { framed(mut v, l, row([bit(k, .Title), bit(spaces(less(21, wide(k))), .Text), bit(what, .Quiet)]), width, 0, .Faint); left -= 1 } }
+        if left > 0 { framed(mut v, l, blank(), width, 0, .Faint); left -= 1 }
+        for c in commands() { if left > 0 { framed(mut v, l, row([bit(c.name, .Accent), bit(spaces(less(21, wide(c.name))), .Text), bit(c.about, .Quiet)]), width, 0, .Faint); left -= 1 } }
+        edge(mut v, l, "any key closes", width, 0, false, .Faint)
+    }
+    v.on_backdrop_click(.Hit { what: .Close })
+}

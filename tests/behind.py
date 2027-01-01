@@ -1,0 +1,123 @@
+"""Talks with the agent behind the full screen, over the pipes that the screen uses, against the stand-in service.
+
+    python3 -I tests/behind.py BLOODBANK [WORD IN A TEST'S NAME]
+"""
+import json, os, signal, subprocess, sys, time, select
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agent as A
+
+word = sys.argv[2] if len(sys.argv) > 2 else ""
+
+
+class Behind:
+    def __init__(self, case, *args, env={}):
+        self.case, self.all, self.rest = case, [], b""
+        self.p = subprocess.Popen([A.bank, "behind", *args], cwd=case.project, env={**case.env, **env}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def say(self, wish, /, **more):
+        self.p.stdin.write((json.dumps({wish: more} if more else wish) + "\n").encode()); self.p.stdin.flush()
+
+    def until(self, *names, seconds=15):
+        """All that is told until one of these comes."""
+        end, got = time.time() + seconds, []
+        while time.time() < end:
+            while b"\n" in self.rest:
+                l, self.rest = self.rest.split(b"\n", 1)
+                m = json.loads(l); kind, what = (m, {}) if type(m) is str else next(iter(m.items()))
+                got.append((kind, what)); self.all.append((kind, what))
+                if kind in names: return got
+            if not select.select([self.p.stdout], [], [], 0.2)[0]: continue
+            b = os.read(self.p.stdout.fileno(), 65536)
+            if not b: break
+            self.rest += b
+        raise AssertionError("never came: %s. What came: %s. %s" % (names, got[-20:], self.p.stderr.read()[-800:] if self.p.poll() is not None else ""))
+
+    def end(self, seconds=8):
+        self.p.stdin.close(); return self.p.wait(seconds)
+
+
+def of(got, kind): return [w for k, w in got if k == kind]
+def text(got, kind="Text"): return "".join(w["text"] for w in of(got, kind))
+
+def t_talk():
+    c = A.Case("btalk", "chat"); b = Behind(c)
+    got = b.until("Ready"); o = of(got, "Open")[0]
+    assert o["model"] == "stand/big" and o["project"].endswith("project") and not o.get("on"), o
+    b.say("Say", text="tools please"); got = b.until("Ready")
+    assert "Let me see" in text(got, "Thought") and "I write a file." in text(got), got
+    calls, results = of(got, "Call"), of(got, "Result")
+    assert [x["name"] for x in calls] == ["write", "shell"] and json.loads(calls[1]["args"])["command"].startswith("wc"), calls
+    assert len(results) == 2 and "2 a.txt" in results[1]["text"] and not results[1].get("bad"), results
+    s = of(got, "Sums")[0]; assert s["input"] > 0 and s["window"] == 200000, s
+    assert b.end() == 0
+    # Going on shows what was said.
+    b = Behind(c, "-c"); got = b.until("Ready")
+    assert of(got, "Open")[0]["on"] and [x["who"] for x in of(got, "Past")] == ["user", "assistant", "tools", "assistant"], got
+    assert of(got, "Before")[0]["texts"] == ["tools please"]
+    b.say("New"); got = b.until("Ready"); assert not of(got, "Open")[0].get("on"), got
+    b.say("Talks"); got = b.until("Ready"); all = of(got, "Talks")[0]["all"]
+    assert len(all) == 1 and "tools please" in all[0]["about"], all
+    b.say("Resume", file=all[0]["name"]); got = b.until("Ready"); assert of(got, "Open")[0]["on"] and len(of(got, "Past")) == 4, got
+    assert b.end() == 0
+
+def t_think():
+    c = A.Case("bthink", "chat"); b = Behind(c); b.until("Ready")
+    b.say("Levels"); l = of(b.until("Ready"), "Levels")[0]
+    assert [x["name"] for x in l["all"]] == ["low", "medium", "high"] and l["usual"] == "medium" and l["known"], l
+    b.say("Think", level="high"); b.until("Ready"); b.say("Say", text="hello please"); b.until("Ready")
+    assert c.service.seen[-1][1]["reasoning_effort"] == "high"
+    b.say("Think", level="low", keep=True); b.until("Ready")
+    assert json.load(open(c.home + "/.config/bloodbank/settings.json"))["effort"] == "low"
+    b.say("Think", level=""); b.until("Ready"); b.say("Say", text="hello please"); b.until("Ready")
+    assert "reasoning_effort" not in c.service.seen[-1][1]
+    assert b.end() == 0
+
+def t_ask():
+    c = A.Case("bask", "chat"); b = Behind(c); b.until("Ready")
+    b.say("Say", text="net please"); a = of(b.until("Ask"), "Ask")[0]; assert a["rule"] == "net" and "echo out" in a["what"], a
+    b.say("Answer", word="no"); got = b.until("Ready"); assert "did not allow" in of(got, "Result")[0]["text"], got
+    b.say("Say", text="net please"); b.until("Ask"); b.say("Answer", word="always"); got = b.until("Ready"); assert "out" in of(got, "Result")[0]["text"], got
+    b.say("Say", text="net please"); got = b.until("Ready"); assert not of(got, "Ask"), got
+    # The screen goes away with a question open: no.
+    b2 = Behind(A.Case("bask2", "chat")); b2.until("Ready"); b2.say("Say", text="net please"); b2.until("Ask")
+    b2.p.stdin.close(); got = b2.until("Ready"); assert "did not allow" in of(got, "Result")[0]["text"], got
+    assert b2.p.wait(8) == 0 and b.end() == 0
+
+def t_stop():
+    c = A.Case("bstop", "chat"); b = Behind(c); b.until("Ready")
+    b.p.send_signal(signal.SIGINT)  # too late or too early: nothing runs
+    b.say("Say", text="slow please"); b.until("Text"); b.p.send_signal(signal.SIGINT); t = time.time(); got = b.until("Ready")
+    assert time.time() - t < 3 and "Stopped" in of(got, "Note")[-1]["text"], got
+    b.say("Say", text="sleep please"); b.until("Call"); time.sleep(0.8); b.p.send_signal(signal.SIGINT); got = b.until("Ready")
+    assert "stopped by the user" in json.dumps(got), got
+    b.say("Say", text="hello please"); assert "Grüße" in text(b.until("Ready"))
+    # Asked to end while it works, it ends, and so does what it started.
+    b.say("Say", text="sleep please"); b.until("Call"); time.sleep(0.8); b.p.terminate(); b.until("Result", "Note"); assert b.p.wait(8) == 143
+    time.sleep(0.3); left = subprocess.run(["pgrep", "-f", c.project], capture_output=True, text=True).stdout.split()
+    assert not left, left
+
+def t_model():
+    c = A.Case("bmodel", "chat"); b = Behind(c); b.until("Ready")
+    b.say("Models"); m = of(b.until("Ready"), "Models")[0]; assert "stand/..." in [x["name"] for x in m["all"]], m
+    b.say("Models", service="stand"); m = of(b.until("Ready"), "Models")[0]; assert [x["name"] for x in m["all"]] == ["stand/small", "stand/big", "stand/mute"] and "The big one" in m["all"][1]["about"], m
+    b.say("Models", service="nowhere"); m = of(b.until("Ready"), "Models")[0]; assert not m["all"] and m["why"], m
+    b.say("Say", text="hello please"); b.until("Ready")
+    b.say("Model", name="stand/mute"); got = b.until("Ready"); assert not of(got, "Open") and of(got, "Levels")[0]["model"] == "stand/mute", got
+    b.say("Say", text="again please"); assert "second answer" in text(b.until("Ready"))
+    b.say("Model", name="stand/small", keep=True); b.until("Ready"); assert json.load(open(c.home + "/.config/bloodbank/settings.json"))["model"] == "stand/small"
+    b.say("Model", name="nowhere/x"); got = b.until("Ready"); assert of(got, "Note"), got
+    assert b.end() == 0
+    # Nobody chose a model yet, but there are some.
+    c = A.Case("bfirst", "chat", {"model": ""}); b = Behind(c); got = b.until("Ready")
+    assert of(got, "Open")[0]["model"] == "" and of(got, "Models")[0]["all"], got
+    b.say("Say", text="hello please"); assert "Choose a model" in of(b.until("Ready"), "Note")[0]["text"]
+    b.say("Model", name="stand/big", keep=True); assert of(b.until("Ready"), "Open")[0]["model"] == "stand/big"
+    b.say("Say", text="hello please"); assert "Grüße" in text(b.until("Ready")); assert b.end() == 0
+
+
+if __name__ == "__main__":
+    bad = 0; all = [(n, f) for n, f in list(globals().items()) if n.startswith("t_") and word in n]
+    for n, f in all:
+        try: f(); print("ok   ", n[2:])
+        except AssertionError as e: bad += 1; print("WRONG", n[2:], str(e)[:3000])
+    print("%d tests, %d wrong" % (len(all), bad)); sys.exit(bad > 0)

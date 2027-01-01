@@ -49,6 +49,24 @@ def t_patch(p):
     c, bad = simple("patch", p, has=["GOT", "read-only"])
     if os.path.exists(c.project + "/never"): bad.append("codex wrote a file past the cage")
     return c, bad
+def t_window(p):
+    """The full screen with the program behind it: words as they come, a tool, a question, the level, stopping."""
+    import window as W
+    c = Case("window", p); t = W.Person(c); bad = []
+    try:
+        t.wait(p); t.ready(); t.ask("tools please"); t.wait("● write  a.txt", "● run  wc -l a.txt; pwd", "GOT", "tokens in")
+        t.say("net please"); t.wait("BloodBank asks", "echo out"); time.sleep(1); t.type("y"); t.wait("│ out", gone="BloodBank asks"); t.ready()
+        t.type(W.CTRL_T); t.wait("How hard should it think?", "low ", "high "); t.type(W.ESC); t.wait(gone="How hard"); t.say("/think low"); t.wait("Thinking: low"); t.ready()
+        t.ask("hello please"); t.wait("Grüße, 世界 🩸")
+        if c.service.level(c.service.seen[-1][1]) != "low": bad.append("not low but %r" % c.service.level(c.service.seen[-1][1]))
+        # `codex exec` hands over a message when it is complete, `claude` word by word.
+        t.say("slow please"); t.wait("slowly" if p == "claude" else "Working  2 s"); t.type(W.ESC); t.wait("Stopped"); t.ready(); t.ask("hello please")
+        t.type(W.CTRL_D)
+        if t.end() != 0: bad.append("the end")
+        t.tidy()
+    except AssertionError as e: bad.append(str(e))
+    c.out, c.err = t.text(), ""
+    return c, bad
 def t_think(p):
     c = Case("think", p)
     def last(): return c.service.level(c.service.seen[-1][1])

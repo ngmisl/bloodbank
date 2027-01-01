@@ -39,8 +39,10 @@ jobs:
       - run: sh tests/both.sh ./bloodbank
       - run: python3 -I tests/agent.py ./bloodbank
       - run: python3 -W ignore -I tests/talk.py ./bloodbank
+      - run: python3 -I tests/behind.py ./bloodbank
+      - run: python3 -W ignore -I tests/window.py ./bloodbank
       # The newest programs of the makers, against a stand-in service with a made-up key.
       - run: npm install --prefix "$RUNNER_TEMP/programs" @anthropic-ai/claude-code @openai/codex
-      - run: python3 -I tests/programs.py ./bloodbank
+      - run: python3 -W ignore -I tests/programs.py ./bloodbank
         env:
           BB_PROGRAMS: ${{ runner.temp }}/programs/node_modules/.bin

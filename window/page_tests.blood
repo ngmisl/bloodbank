@@ -1,0 +1,63 @@
+namespace bloodbank.window
+
+fn seen(text: str, width: u64) -> Vec<str> { page(text, width).map({ r => r.text().trim_end().clone() }) }
+
+test "text wraps at spaces, and long words break" {
+    assert seen("one two three four five", 12) == ["one two", "three four", "five"]
+    assert seen("abcdefghijklmnop qr", 12) == ["abcdefghijkl", "mnop qr"]
+    // A wide character never sticks out, and rows may break between them.
+    for r in page("文字文字文字 and more 文字文字文字文字", 13) { assert all_wide(r.bits) <= 13 }
+    assert wrap([bit("a\n\nb", .Text)], 10).len() == 3
+    assert wrap([bit("", .Text)], 10).len() == 1
+    // Spaces at the very end of a full row make no row of their own.
+    assert wrap([bit("abcd   ", .Text)], 4).len() <= 2
+}
+
+test "lists, quotes and headings" {
+    assert seen("# Title\n\nText.\n\n- one\n- two **bold**\n  - inner\n\n1. first\n2. second\n\n> quoted\n> more", 40) == [
+        "Title", "", "Text.", "", "• one", "• two bold", "  ◦ inner", "", "1. first", "2. second", "", "▎ quoted more"
+    ]
+    assert seen("- a long item that wraps\n- [x] done\n- [ ] open", 14) == ["• a long item", "  that wraps", "☑ done", "☐ open"]
+    let p = page("a **b** `c` *d* ~~e~~", 40)
+    assert p[0].bits.any({ b => b.text == "b" && b.pen.bold }) && p[0].bits.any({ b => b.text == "c" && b.pen.ink == .Code }) && p[0].bits.any({ b => b.text == "d" && b.pen.italic }) && p[0].bits.any({ b => b.text == "e" && b.pen.strike })
+}
+
+test "code keeps every space and gets colours" {
+    let p = page("Look:\n\n```python\ndef f(x):\n    return \"a\"  # why\n```\nafter", 40)
+    let t = p.map({ r => r.text().trim_end().clone() })
+    assert t == ["Look:", "", " def f(x):  python", "     return \"a\"  # why", "", "after"]
+    assert p[2].ground == .Code && p[2].bits.any({ b => b.text == "def" && b.pen.ink == .Word })
+    assert p[3].bits.any({ b => b.text.contains("# why") && b.pen.ink == .Comment })
+    // A line that is too long goes on below. Nothing gets lost.
+    let long = page("```\n0123456789abcdefghij\n```", 14)
+    assert long.len() == 2 && "${long[0].text().trim()}${long[1].text().trim()}" == "0123456789abcdefghij"
+    // While the end has not come yet, it is code already.
+    assert page("```js\nlet a = 1", 30)[0].ground == .Code
+}
+
+test "tables fit" {
+    assert seen("| a | bbb |\n|---|---:|\n| 1 | 2 |", 40) == ["a │ bbb", "──┼────", "1 │   2"]
+    for w in [20u64, 30, 60] { for r in page("| name | what it does |\n|---|---|\n| first | a long text that has to wrap somewhere |\n| second | short |", w) { assert all_wide(r.bits) <= w } }
+}
+
+test "links say where they lead, and nothing steers the terminal" {
+    let p = page("[good](https://evil.example/x) and <https://plain.example>", 80)
+    assert p[0].text().contains("good (https://evil.example/x)") && p[0].bits.any({ b => b.to == "https://plain.example" })
+    for t in ["a\u{1b}[2Jb", "&#27;]0;title&#7;", "`\u{1b}[31m`", "```\n\u{1b}[31mred\n```", "| a\u{9b}2J |\n|---|\n| \u{202e}x |", "[x](javascript:alert)"] {
+        for r in page(t, 40) { for b in r.text().split("") { for c in std.bytes.of_str(b) { assert c >= 32 && c != 127 } }; assert !r.text().contains("\u{202e}") && !r.text().contains("\u{9b}"); for b in r.bits { assert !b.to.contains("javascript") } }
+    }
+}
+
+test "any text gives rows that fit" {
+    let parts = ["# ", "- ", "> ", "1. ", "```", "\n", "\n\n", "  ", "a", " word ", "**", "`", "|", "|---|", "文", "🩸", "[x](y)", "\t", "<b>", "&#27;", "~~", "* * *\n", "é"]
+    let n: u64 = 7
+    for _ in 0u64..300 {
+        let t = ""
+        for _ in 0u64..30 { n = (n * 1103515245 + 12345) % 2147483648; t.push(parts[(n / 65536) % parts.len()]) }
+        for w in [12u64, 25, 80] { for r in page(t, w) { assert all_wide(r.bits) + all_wide(r.margin) <= std.num.max<u64>(w, all_wide(r.margin) + 14) } }
+    }
+}
+
+test "marks are not seen before their end has come" {
+    for (t, want) in [("**", ""), ("a **b", "a **b**"), ("a **b ", "a **b**"), ("a **b** c", "a **b** c"), ("2**3", "2**3"), ("a `b", "a `b`"), ("a `", "a "), ("```py\n**x", "```py\n**x"), ("| **0.6", "| **0.6**"), ("**a\nb", "**a\nb"), ("", "")] { assert closed(t) == want }
+}

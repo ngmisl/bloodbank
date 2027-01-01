@@ -1,0 +1,144 @@
+namespace bloodbank.window
+
+// Screen and agent, each in a process of its own. A task sits between them: it writes what the user wants to the agent
+// and hands on what the agent says. The screen itself never waits for anything but keys.
+
+/// What the task does with the agent.
+priv enum Order { Say { line: str }, Stop, End }
+
+/// How it ended, and what is left to say in the terminal.
+pub struct Ending { code: u8, why: str, talked: bool }
+
+/// Runs the full screen until the user leaves. `me` with `args` is the agent.
+pub fn run(me: str, args: [str], project: str) -> Ending
+needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
+    let all: Vec<str> = ["behind"]
+    for a in args { all.push(a.clone()) }
+    let command = std.sys.Command { program: me.clone(), args: all, cwd: "", env: .None, stdout: .Capture, stderr: .Capture, timeout_ns: 0 }
+    let config = tui.RunConfig { title: "BloodBank · ${bloodbank.screen.plain(project)}" }
+    let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    // Shades fit the terminal's own background, dark or light.
+    rt.set_ground_follow(true)
+    let wake = terminal.WakeChannel.open()
+    let waker = wake.waker()
+    let inbox = std.sync.Channel.new<Msg>(4096)
+    let orders = std.sync.Channel.new<Order>(256)
+    let w = Window.new()
+    w.now = std.sys.Clock.now()
+    let status: i32 = 0
+    scope {
+        let agent = fork { behind(command, inbox, orders, waker) }
+        status = tui.run(mut rt, mut w, config, wake, inbox,
+            { mut w, mut v => w.now = std.sys.Clock.now(); draw(mut w, mut v) }
+            { mut w, move m =>
+                w.now = std.sys.Clock.now()
+                let d = match m { .Told { t } => w.told(t), .Tick => w.tick(), .Gone { code, why } => w.gone(code, why), .Hit { what } => w.hit(what) }
+                done(mut w, orders, d)
+            }
+            { mut w, e, bytes =>
+                w.now = std.sys.Clock.now()
+                let d = event(mut w, e, bytes)
+                done(mut w, orders, d)
+            })
+        let _ = std.sync.Channel.send(orders, Order.End)
+        std.sync.Channel.close(inbox)
+        let _ = std.tasks.Task.join(move agent)
+    }
+    std.sync.Channel.release(orders)
+    std.sync.Channel.release(inbox)
+    terminal.WakeChannel.close(move wake)
+    if status != 0 && w.left.is_empty() { w.left = "the terminal could not show the full screen. Try: bloodbank --plain"; w.code = 2 }
+    Ending { code: w.code, why: w.left.clone(), talked: w.cards.any({ c => c.part is .User { .. } }) }
+}
+
+/// Sends what the user wants, and says whether to draw again.
+priv fn done(mut w: Window, orders: std.sync.Channel<Order>, d: Do) -> tui.Action needs { std.sys.Stdio } {
+    for x in w.out { let _ = std.sync.Channel.try_send(orders, Order.Say { line: std.json.encode(x) }) }
+    w.out = []
+    if w.stop { w.stop = false; let _ = std.sync.Channel.try_send(orders, Order.Stop) }
+    if w.copy is .Some(t) {
+        let b = std.bytes.Bytes.new()
+        if terminal.write_clipboard_target(mut b, .Clipboard, std.bytes.of_str(t), .None) { let _ = try std.sys.Stdio.write_out(std.text.from_utf8_lossy(b.view_of())) }
+    }
+    w.copy = .None
+    match d { .Nothing => .None, .Draw => .Redraw, .Leave => .Quit }
+}
+
+priv fn event(mut w: Window, e: terminal.Event, bytes: [u8]) -> Do {
+    match e {
+        // `None` for Ctrl-C would end the loop, so a key always counts.
+        .Key { code, mods, kind, .. } => if kind != terminal.KEY_RELEASE && w.press(code, mods) == .Leave { .Leave } else { .Draw }
+        .Paste { span } => w.paste(std.text.from_utf8_lossy(bytes[span.off.to_u64()..span.off.to_u64() + span.len.to_u64()]))
+        .Mouse { kind, .. } => {
+            let up = kind == terminal.MOUSE_SCROLL_UP
+            if !up && kind != terminal.MOUSE_SCROLL_DOWN { return .Nothing }
+            if w.menu != .None && w.menu != .Help { return w.press(if up { terminal.KEY_UP } else { terminal.KEY_DOWN }, 0) }
+            w.scroll(up, 3)
+            .Draw
+        }
+        _ => .Nothing
+    }
+}
+
+/// Lives as long as the agent: the agent ends with whoever started it.
+priv fn behind(command: std.sys.Command, inbox: std.sync.Channel<Msg>, orders: std.sync.Channel<Order>, waker: terminal.Waker) -> u8
+needs { std.sys.Clock, std.sys.Process, terminal.TermWakeSys } {
+    let c = try { std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })? } catch {
+        std.sys.IoError { kind, path } => { let _ = std.sync.Channel.send(inbox, Msg.Gone { code: 2, why: "$path: $kind" }); let _ = waker.wake(); return 2 }
+    }
+    let pid = c.pid()
+    let r = bloodbank.models.Reader.new()
+    let said = std.bytes.Bytes.new()
+    let ticked = std.sys.Clock.now()
+    let over = false
+    loop {
+        while std.sync.Channel.try_recv(orders) is .Ok(o) {
+            match o {
+                .Say { line } => { try { std.sys.IoChild.write_all(mut c, std.bytes.of_str("$line\n"))? } catch { _ => () } }
+                .Stop => { let _ = try std.sys.Process.kill(pid.to_u64(), 2) }
+                .End => over = true
+            }
+        }
+        if over { break }
+        let more = std.bytes.Bytes.new()
+        let ended = false
+        let n = try { std.sys.IoChild.read_stdout_within(mut c, mut more, 30000000)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 1
+            _ => 0
+        }
+        if n == 0 { ended = true }
+        r.rest.push_bytes(more.view_of())
+        let news = false
+        while r.line() is .Some(l) {
+            let t = try { std.json.decode<bloodbank.screen.Told>(l)? } catch { _ => continue }
+            let _ = std.sync.Channel.send(inbox, Msg.Told { t })
+            news = true
+        }
+        // Only what is there already: this must never wait.
+        while (std.sys.IoChild.read_stderr_within(mut c, mut said, 0) ?? 0) > 0 { () }
+        if said.len() > 100000 { said.consume(said.len() - 20000) }
+        if ended { break }
+        let now = std.sys.Clock.now()
+        // Something turns on the screen while the agent works, and little words go away again.
+        if now - ticked >= 100000000 { ticked = now; let _ = std.sync.Channel.try_send(inbox, Msg.Tick); news = true }
+        if news { let _ = waker.wake() }
+    }
+    if over {
+        // It gets a moment to end by itself, with all that it started.
+        std.sys.IoChild.close_stdin(mut c)
+        let _ = try std.sys.Process.kill(pid.to_u64(), 15)
+        let end = std.sys.Clock.now() + 3000000000
+        while std.sys.Clock.now() < end {
+            let more = std.bytes.Bytes.new()
+            let n = try { std.sys.IoChild.read_stdout_within(mut c, mut more, 50000000)? } catch { std.sys.IoError { kind: .TimedOut, .. } => 1, _ => 0 }
+            if n == 0 { let _ = try std.sys.IoChild.wait(move c); return 0 }
+        }
+        std.sys.IoChild.abort(move c)
+        return 0
+    }
+    let code: u8 = match (try std.sys.IoChild.wait(move c)) { .Ok(.Code { code }) => code, _ => 1 }
+    let why = std.text.from_utf8_lossy(said.view_of()).trim().clone()
+    let _ = std.sync.Channel.send(inbox, Msg.Gone { code, why })
+    let _ = waker.wake()
+    code
+}

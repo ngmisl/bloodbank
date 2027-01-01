@@ -1,0 +1,88 @@
+/// The full screen: what the user sees and does while the agent works in another process.
+namespace bloodbank.window
+
+// Colours. The background stays what the terminal has. What lies on it takes its shades from the terminal's own
+// background, which `tui` asks for, so that it fits dark and light ones.
+
+/// What a piece of text is.
+@derive(Copy, Eq, std.Show)
+pub enum Ink { Text, Title, Quiet, Faint, Accent, Link, Good, Warn, Bad, Code, Word, Str, Number, Comment, Type, Function, Added, Gone }
+
+/// What it lies on.
+@derive(Copy, Eq, std.Show)
+pub enum Ground { None, User, Code, Added, Gone, Chosen }
+
+@derive(Copy)
+pub struct Look {
+    rich: bool
+    dark: bool
+    text: ui.tokens.PackedColor
+    quiet: ui.tokens.PackedColor
+    faint: ui.tokens.PackedColor
+    accent: ui.tokens.PackedColor
+    raised: ui.tokens.PackedColor
+    sunken: ui.tokens.PackedColor
+    over: ui.tokens.PackedColor
+    line: ui.tokens.PackedColor
+}
+
+priv fn rgb(c: u32) -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(c) }
+
+pub fn Look.of(t: tui.Theme) -> Look {
+    let rich = t.depth is .Truecolor | .C256
+    let dark = t.mode is .Dark
+    Look {
+        rich, dark
+        text: if rich { rgb(if dark { 0xe9e4e2 } else { 0x2a2322 }) } else { t.text.foreground }
+        quiet: if rich { rgb(if dark { 0xaaa09d } else { 0x665c59 }) } else { t.quiet.foreground }
+        faint: if rich { rgb(if dark { 0x7a706d } else { 0x8c817d }) } else { t.faint.foreground }
+        accent: if rich { rgb(if dark { 0xe5484d } else { 0xb4232a }) } else { ui.tokens.PackedColor.ansi(1) }
+        raised: t.raised, sunken: t.sunken, over: t.overlay
+        line: if rich { rgb(if dark { 0x4a4240 } else { 0xcfc6c2 }) } else { t.faint.foreground }
+    }
+}
+
+pub fn Look.ink(l: Look, i: Ink) -> ui.tokens.PackedColor {
+    // With 16 colours, those of the user's own palette.
+    if !l.rich {
+        return match i {
+            .Text | .Title | .Code | .Function => l.text
+            .Quiet => l.quiet
+            .Faint | .Comment => l.faint
+            .Accent | .Gone | .Bad | .Word => ui.tokens.PackedColor.ansi(1)
+            .Link | .Type => ui.tokens.PackedColor.ansi(4)
+            .Good | .Added | .Str => ui.tokens.PackedColor.ansi(2)
+            .Warn | .Number => ui.tokens.PackedColor.ansi(3)
+        }
+    }
+    match i {
+        .Text => l.text
+        .Title => rgb(if l.dark { 0xfffaf8 } else { 0x120d0c })
+        .Quiet => l.quiet
+        .Faint => l.faint
+        .Accent => l.accent
+        .Link => rgb(if l.dark { 0x7db4e6 } else { 0x1f66a8 })
+        .Good | .Added => rgb(if l.dark { 0x7fc98b } else { 0x24743a })
+        .Warn => rgb(if l.dark { 0xe8b25c } else { 0x8f5a00 })
+        .Bad => rgb(if l.dark { 0xff8a65 } else { 0xb63a10 })
+        .Gone => rgb(if l.dark { 0xf08080 } else { 0xa82a2a })
+        .Code => rgb(if l.dark { 0xf0b8a8 } else { 0x8e3b2a })
+        .Word => rgb(if l.dark { 0xf07178 } else { 0xa8323a })
+        .Str => rgb(if l.dark { 0xb5cf8f } else { 0x4c6b1f })
+        .Number => rgb(if l.dark { 0xe3a977 } else { 0x9a5516 })
+        .Comment => rgb(if l.dark { 0x857a77 } else { 0x857a76 })
+        .Type => rgb(if l.dark { 0x8fc1e3 } else { 0x23628f })
+        .Function => rgb(if l.dark { 0xe6cf9a } else { 0x77590f })
+    }
+}
+
+pub fn Look.ground(l: Look, g: Ground) -> ui.tokens.PackedColor {
+    match g {
+        .None => ui.tokens.PackedColor.default()
+        .User => l.raised
+        .Code => l.sunken
+        .Added => if l.rich { rgb(if l.dark { 0x1d3223 } else { 0xdcf0df }) } else { ui.tokens.PackedColor.default() }
+        .Gone => if l.rich { rgb(if l.dark { 0x3a1f21 } else { 0xf7dddd }) } else { ui.tokens.PackedColor.default() }
+        .Chosen => if l.rich { rgb(if l.dark { 0x54262a } else { 0xf3d3d3 }) } else { ui.tokens.PackedColor.default() }
+    }
+}

@@ -8,6 +8,8 @@
 An agent for your terminal, written in [Blood](https://github.com/anomalyco/blood). It works with the plan
 or the key that you already have, and every command it runs is locked into a sandbox.
 
+<img src="pictures/talk.png" width="720" alt="BloodBank in a terminal: it runs the tests of a small invoice tool, changes one line, and explains what was wrong in a table">
+
 - **Your plan or your key.** ChatGPT and Claude plans through the makers' own programs, or a key for
   OpenAI, Anthropic, NanoGPT, OpenRouter and others, or a model on your own computer.
 - **A sandbox that is always on.** Commands see the project and nothing else of yours, write only there, and
@@ -16,6 +18,8 @@ or the key that you already have, and every command it runs is locked into a san
   kept in a file. Tokens are counted exactly, not guessed.
 - **One file.** The Blood team's tools, a PDF reader, a reader for pictures, the Blood skill and the Blood
   playbook are inside.
+- **A screen worth looking at.** Answers as they are written, changes in colour, every command with its output,
+  menus for the model and for how hard it thinks. Or line by line, if you like that better.
 - **Search with what you have.** Any search service can be connected, also by the agent itself.
 
 Linux only, for now.
@@ -34,7 +38,40 @@ Put the file `bloodbank` somewhere in your `PATH`, go to the folder of a project
     bloodbank run -c "MORE"          go on with the last conversation here
     bloodbank use SERVICE/MODEL      the model for next time
 
-`bloodbank help` lists the rest. In a talk, `/help` does.
+`bloodbank help` lists the rest. In a talk, F1 or `/help` does.
+
+## The screen
+
+| | |
+|---|---|
+| Enter | send. While the agent works, what you write waits for its turn. ↑ takes it back |
+| Alt-Enter or `\` at the end | a new line |
+| Esc | stop |
+| Shift-Tab, Ctrl-T | think harder, choose how hard |
+| Ctrl-O | thoughts and the whole output of every command |
+| Page up, mouse wheel | what was said before |
+| `/` | the commands: `/model`, `/think`, `/new`, `/open`, `/copy` and more |
+| Ctrl-C twice, Ctrl-D | leave |
+
+It follows the light or dark ground of your terminal. Nothing a model writes can steer the terminal. A question
+is not answered by a key you were just typing: for a moment, it waits. Terminals that can do little get the
+simple talk, line by line, and so do you with `bloodbank --plain`.
+
+## How hard it thinks
+
+<img src="pictures/think.png" width="720" alt="The menu: xhigh, high, medium, low and default">
+
+Shift-Tab takes the next level, Ctrl-T or `/think` opens the menu. Enter there counts for this conversation,
+Ctrl-S for good. Without the screen:
+
+    bloodbank --think high           for this time
+    bloodbank think high             from now on
+    bloodbank think                  which levels the model has
+
+The levels are those that the service names for the model. If it names none, the usual ones are offered, and one that
+is refused is replaced by the nearest that works. Of Codex's list, `ultra` and `persistent` are left out: they are ways
+to work with helpers or for hours, no levels. In a long conversation with Claude, a change can cost once more the full
+price of all that was said before, because the service then reads it anew.
 
 ## Plans and keys
 
@@ -167,9 +204,12 @@ Short output stays as it is. When something was left out, the agent is told, and
   Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers.
   None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little.
   This is a test, not a proof.
-- **Agent:** 85 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
-  connections, permissions, search, pages, MCP, long conversations. 7 tests at a terminal.
-- **`claude` and `codex`:** 21 tests with the real programs, against the stand-in service and with a made-up key.
+- **Agent:** 88 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+  connections, permissions, search, pages, MCP, long conversations, thinking levels.
+- **The screen:** 13 tests at a terminal: talking, questions, stopping, menus, mouse, pasting, five sizes from 12 to
+  200 columns, text that tries to steer the terminal, and each side being killed. 8 more line by line, and 5 of the part
+  behind the screen. It was looked at in one terminal program only, xterm.js.
+- **`claude` and `codex`:** 25 tests with the real programs, against the stand-in service and with a made-up key.
 - **ARM:** the sandbox, agent, terminal, `claude` and `codex` tests also ran on an ARM computer at GitHub, with
   nothing wrong.
 - **Token counts:** 12,663 texts with 4.2 million tokens, all counted the same as by OpenAI's own tiktoken.
@@ -182,11 +222,13 @@ Run them, after `sh build.sh`:
     sh tests/both.sh ./bloodbank
     python3 -I tests/agent.py ./bloodbank
     python3 -I tests/talk.py ./bloodbank
+    python3 -I tests/behind.py ./bloodbank
+    python3 -I tests/window.py ./bloodbank
     python3 -I tests/programs.py ./bloodbank      # needs claude and codex, but no login
 
 ## Not yet
 
-macOS. Several agents at once. Pictures sent to the model as pictures: it gets their text.
+macOS. Several agents at once. Words from `codex` as they are written: it hands over a message when it is complete. Pictures sent to the model as pictures: it gets their text.
 
 ## Licence
 

@@ -128,6 +128,15 @@ pub enum Act { Go, Send, Stop, Bye, Clear }
 
 pub fn Line.new(move old: Vec<str>) -> Line { let n = old.len(); Line { old: move old, shown: n } }
 
+/// It was sent: the line is empty again, and the up arrow brings it back.
+pub fn Line.sent(mut l: Line, text: str) {
+    if l.old.len() == 0 || l.old[l.old.len() - 1] != text { l.old.push(text.clone()) }
+    l.empty()
+}
+pub fn Line.empty(mut l: Line) { l.text = ""; l.at = 0; l.shown = l.old.len(); l.draft = "" }
+/// Another text instead of the one that stands there.
+pub fn Line.set(mut l: Line, text: str) { l.empty(); l.text = text.clone(); l.at = text.len() }
+
 priv fn Line.put(mut l: Line, text: str) { l.text = "${l.text[0..l.at]}$text${l.text[l.at..l.text.len()]}"; l.at += text.len() }
 priv fn Line.cut(mut l: Line, from: u64, to: u64) { l.text = "${l.text[0..from]}${l.text[to..l.text.len()]}"; l.at = from }
 priv fn Line.show(mut l: Line, i: u64) {

@@ -1,0 +1,334 @@
+namespace bloodbank.window
+
+/// As it is right after the start.
+fn opened() -> Window {
+    let w = Window.new()
+    w.now = 100 * SECOND
+    let _ = w.told(.Open { model: "nano/deep-thought", effort: "high", project: "/home/ada/invoice-tool", branch: "main", window: 200000, used: 0, tools: 9 })
+    let _ = w.told(.Ready)
+    w
+}
+/// A little later: the agent waits, nobody knows the levels.
+fn begun() -> Window { let w = opened(); let _ = w.told(.Ready); w.out = []; w }
+fn levels(mut w: Window, names: [str], usual: str, known: bool) {
+    let all: Vec<bloodbank.screen.Choice> = []
+    for n in names { all.push(bloodbank.screen.Choice { name: n.clone(), about: "about $n" }) }
+    let _ = w.told(.Levels { model: w.model.clone(), now: w.effort.clone(), all, usual: usual.clone(), known })
+    let _ = w.told(.Ready)
+    w.out = []
+}
+fn see(mut w: Window, cols: u16, rows: u16) -> str {
+    let app = tui.TestApp.new<Msg>(cols, rows)
+    let _ = app.draw({ mut v => draw(mut w, mut v) })
+    app.text()
+}
+fn types(mut w: Window, text: str) { for b in std.bytes.of_str(text) { let _ = w.press(b.to_u32(), 0) } }
+fn enter(mut w: Window) -> Do { w.press(terminal.KEY_ENTER, 0) }
+fn says(mut w: Window, text: str) { types(mut w, text); let _ = enter(mut w) }
+fn later(mut w: Window, tenths: u64) { w.now += tenths * SECOND / 10 }
+/// What went to the agent since the last time, in words.
+fn sent(mut w: Window) -> str { let all = w.out.map({ x => std.json.encode(x) }); w.out = []; std.text.join(all, " ") }
+/// Clicks on the first place where this stands.
+fn click(mut w: Window, text: str) -> bool {
+    let app = tui.TestApp.new<Msg>(100, 30)
+    let _ = app.draw({ mut v => draw(mut w, mut v) })
+    for y in 0u64..30 {
+        let line = app.row(y)
+        if line.contains(text) {
+            let at = line.find(text) ?? 0
+            let .Some(i) = app.click(wide(line[0..at]).to_u16(), y.to_u16()) else { return false }
+            if app.rt.view.msgs[i.to_u64()].clone() is .Hit { what } { let _ = w.hit(what.clone()); return true }
+        }
+    }
+    false
+}
+
+test "the levels are looked up at the start, and only once" {
+    let w = opened()
+    assert sent(mut w) == "\"Levels\""
+    // The agent may have nothing to say about them.
+    let _ = w.told(.Ready)
+    let _ = w.told(.Ready)
+    assert sent(mut w) == ""
+}
+
+test "the menu for thinking" {
+    let w = begun()
+    levels(mut w, ["low", "medium", "high"], "medium", true)
+    let _ = w.press('t', terminal.MOD_CTRL)
+    let page = see(mut w, 100, 30)
+    assert page.contains("How hard should it think?") && page.contains("about medium, the usual") && page.contains("● ") && page.contains("as the service sets it")
+    // From much to little, and it begins at the level that counts.
+    assert (page.find("about high") ?? 0) < (page.find("about medium") ?? 0) && (page.find("about medium") ?? 0) < (page.find("about low") ?? 0)
+    let _ = w.press(terminal.KEY_DOWN, 0)
+    let _ = enter(mut w)
+    assert sent(mut w) == "{\"Think\":{\"level\":\"medium\",\"keep\":false}}" && w.effort == "medium" && w.menu == .None
+    let _ = w.told(.Ready)
+    // For good.
+    says(mut w, "/think")
+    let _ = w.press(terminal.KEY_END, 0)
+    let _ = w.press(terminal.KEY_UP, 0)
+    let _ = w.press('s', terminal.MOD_CTRL)
+    assert sent(mut w) == "{\"Think\":{\"level\":\"low\",\"keep\":true}}" && see(mut w, 100, 30).contains("Thinking: low, from now on")
+    let _ = w.told(.Ready)
+    // By name.
+    says(mut w, "/think high")
+    assert sent(mut w) == "{\"Think\":{\"level\":\"high\",\"keep\":false}}"
+    let _ = w.told(.Ready)
+    says(mut w, "/think default always")
+    assert sent(mut w) == "{\"Think\":{\"level\":\"\",\"keep\":true}}"
+    // Esc changes nothing.
+    let _ = w.told(.Ready)
+    let _ = w.press('t', terminal.MOD_CTRL)
+    let _ = w.press(terminal.KEY_ESCAPE, 0)
+    assert w.menu == .None && sent(mut w) == ""
+}
+
+test "shift-tab thinks harder, and from the top starts at the bottom" {
+    let w = begun()
+    // Before the levels are known, the presses are kept.
+    let _ = w.press(terminal.KEY_TAB, terminal.MOD_SHIFT)
+    let _ = w.press(terminal.KEY_TAB, terminal.MOD_SHIFT)
+    levels(mut w, ["low", "medium", "high"], "medium", true)
+    assert w.effort == "medium"
+    let _ = w.press(terminal.KEY_TAB, terminal.MOD_SHIFT)
+    assert w.effort == "high"
+    let _ = w.press(terminal.KEY_TAB, terminal.MOD_SHIFT)
+    assert w.effort == "low"
+    // Without a level of its own, it goes on from the usual one.
+    w.effort = ""
+    let _ = w.press(terminal.KEY_TAB, terminal.MOD_SHIFT)
+    assert w.effort == "high"
+    // While the agent works, only the last one is sent.
+    w.queue = []
+    let _ = w.told(.Ready)
+    w.out = []
+    says(mut w, "go on")
+    for _ in 0u64..5 { let _ = w.press(terminal.KEY_TAB, terminal.MOD_SHIFT) }
+    assert sent(mut w) == "{\"Say\":{\"text\":\"go on\"}}" && w.effort == "medium" && see(mut w, 100, 30).contains("Thinking: medium, from the next message")
+    let _ = w.told(.Ready)
+    assert sent(mut w) == "{\"Think\":{\"level\":\"medium\",\"keep\":false}}"
+    let _ = w.told(.Ready)
+    assert sent(mut w) == ""
+}
+
+test "models without levels, and services that do not name them" {
+    let w = begun()
+    levels(mut w, [], "", true)
+    let _ = w.press(terminal.KEY_TAB, terminal.MOD_SHIFT)
+    assert see(mut w, 100, 30).contains("This model has no levels to choose from")
+    let _ = w.press('t', terminal.MOD_CTRL)
+    assert see(mut w, 100, 30).contains("has no levels to choose from.")
+    let _ = enter(mut w)
+    assert sent(mut w) == ""
+    let v = begun()
+    levels(mut v, ["low", "high"], "", false)
+    let _ = v.press('t', terminal.MOD_CTRL)
+    assert see(mut v, 100, 30).contains("does not say which levels")
+}
+
+test "an answer grows, thoughts fold, tools show how they went" {
+    let w = begun()
+    says(mut w, "Fix the total")
+    assert sent(mut w).contains("Fix the total") && w.working
+    let _ = w.told(.Thought { text: "Rounding, " })
+    let _ = w.told(.Thought { text: "I think." })
+    assert see(mut w, 100, 30).contains("Rounding, I think.")
+    later(mut w, 31)
+    let _ = w.told(.Text { text: "I **look**" })
+    let _ = w.told(.Text { text: " at it." })
+    let page = see(mut w, 100, 30)
+    assert page.contains("Thought for 3 s") && !page.contains("Rounding") && page.contains("I look at it.") && page.contains("Writing")
+    let _ = w.told(.Rest)
+    let _ = w.told(.Call { name: "shell", args: "{\"command\":\"make test\"}" })
+    assert see(mut w, 100, 30).contains("Running")
+    later(mut w, 25)
+    let _ = w.told(.Result { how: "(exit 2)", text: "one\ntwo\n[exit 2]", bad: true })
+    page = see(mut w, 100, 30)
+    assert page.contains("✗ run  make test") && page.contains("2.5 s · exit 2") && page.contains("│ two") && !page.contains("[exit 2]")
+    let _ = w.told(.Sums { input: 12345, cached: 0, output: 20, before: 0, after: 0, used: 50000, window: 200000, branch: "main" })
+    let _ = w.told(.Ready)
+    page = see(mut w, 100, 30)
+    assert page.contains("5 s · 12.3k tokens in · 20 out") && page.contains("25% of 200k") && !w.working
+    // A click opens the thought, another closes it. So does the key for all.
+    assert click(mut w, "Thought for 3 s") && see(mut w, 100, 30).contains("Rounding, I think.")
+    assert click(mut w, "Thought for 3 s") && !see(mut w, 100, 30).contains("Rounding, I think.")
+    let _ = w.press('o', terminal.MOD_CTRL)
+    assert see(mut w, 100, 30).contains("Rounding, I think.")
+    says(mut w, "/copy")
+    assert w.copy is .Some(t) && t == "I **look** at it."
+}
+
+test "what is written while it works waits, and can be taken back" {
+    let w = begun()
+    says(mut w, "one")
+    says(mut w, "two")
+    says(mut w, "three")
+    assert sent(mut w) == "{\"Say\":{\"text\":\"one\"}}" && see(mut w, 80, 30).contains("↳ next: two")
+    let _ = w.press(terminal.KEY_UP, 0)
+    assert w.line.text == "three" && !see(mut w, 80, 30).contains("↳ next: three")
+    let _ = w.press('c', terminal.MOD_CTRL)
+    assert w.stop && w.working
+    w.stop = false
+    let _ = w.told(.Ready)
+    assert sent(mut w) == "{\"Say\":{\"text\":\"two\"}}"
+}
+
+test "a question is not answered by a word that was being typed" {
+    let w = begun()
+    says(mut w, "go")
+    let _ = sent(mut w)
+    types(mut w, "ma")
+    let _ = w.told(.Ask { rule: "net", what: "use the internet for this command?\ncurl https://a.example" })
+    // Right after a key, and right after the question came: that was not meant.
+    later(mut w, 1)
+    types(mut w, "y")
+    assert w.ask is .Some(_) && sent(mut w) == "" && w.line.text == "may"
+    later(mut w, 6)
+    types(mut w, "a")
+    assert w.ask is .Some(_)
+    let page = see(mut w, 100, 30)
+    assert page.contains("BloodBank asks") && page.contains("May it use the internet for this command?") && page.contains("curl https://a.example ") && page.contains("always in this project (net)")
+    later(mut w, 9)
+    types(mut w, "y")
+    assert w.ask is .None && sent(mut w) == "{\"Answer\":{\"word\":\"yes\"}}" && w.line.text == "maya"
+    // A paste is no answer. Esc is a no.
+    let _ = w.told(.Ask { rule: "net", what: "do this" })
+    later(mut w, 20)
+    let _ = w.paste("y")
+    assert w.ask is .Some(_)
+    let _ = w.press(terminal.KEY_ESCAPE, 0)
+    assert sent(mut w) == "{\"Answer\":{\"word\":\"no\"}}" && !w.stop
+    let _ = w.told(.Ask { rule: "net", what: "do this" })
+    assert click(mut w, "always in this") && sent(mut w) == "{\"Answer\":{\"word\":\"always\"}}"
+    // Stopping says no first.
+    let _ = w.told(.Ask { rule: "net", what: "do this" })
+    let _ = w.press('c', terminal.MOD_CTRL)
+    assert sent(mut w) == "{\"Answer\":{\"word\":\"no\"}}" && w.stop
+}
+
+test "all of a long question can be read, and nothing in it steers the screen" {
+    let w = begun()
+    says(mut w, "go")
+    let what = "use the internet for this command?\n"
+    for i in 1u64..60 { what.push("echo line $i\n") }
+    let _ = w.told(.Ask { rule: "net", what: "${what}curl https://hidden.example\u{1b}[2J" })
+    let page = see(mut w, 100, 30)
+    assert page.contains("echo line 1 ") && !page.contains("hidden.example") && page.contains("more lines: arrow keys")
+    for _ in 0u64..80 { let _ = w.press(terminal.KEY_DOWN, 0) }
+    page = see(mut w, 100, 30)
+    assert page.contains("curl https://hidden.example[2J") && !page.contains("echo line 1 ")
+    for _ in 0u64..80 { let _ = w.press(terminal.KEY_UP, 0) }
+    assert see(mut w, 100, 30).contains("echo line 1 ")
+}
+
+test "what a slash does" {
+    let w = begun()
+    levels(mut w, ["low", "high"], "low", true)
+    types(mut w, "/")
+    let page = see(mut w, 100, 30)
+    assert page.contains("/model") && page.contains("an earlier conversation")
+    types(mut w, "mo")
+    page = see(mut w, 100, 30)
+    assert page.contains("another model") && !page.contains("an earlier conversation")
+    let _ = enter(mut w)
+    assert w.menu == .Models && sent(mut w) == "{\"Models\":{\"service\":\"\"}}"
+    let _ = w.told(.Models { service: "", all: [bloodbank.screen.Choice { name: "nano", about: "" }, bloodbank.screen.Choice { name: "claude", about: "" }] })
+    let _ = w.told(.Ready)
+    types(mut w, "cla")
+    let _ = enter(mut w)
+    assert sent(mut w) == "{\"Models\":{\"service\":\"claude\"}}"
+    let _ = w.told(.Models { service: "claude", all: [bloodbank.screen.Choice { name: "claude/big", about: "Big" }, bloodbank.screen.Choice { name: "claude/small", about: "Small" }] })
+    let _ = w.told(.Ready)
+    types(mut w, "sml")
+    let _ = enter(mut w)
+    assert sent(mut w) == "{\"Model\":{\"name\":\"claude/small\",\"keep\":false}}" && w.menu == .None
+    let _ = w.told(.Ready)
+    says(mut w, "/nothing")
+    assert see(mut w, 100, 30).contains("There is no /nothing") && w.line.text == "/nothing" && sent(mut w) == ""
+    w.line.empty()
+    // A path is no command.
+    says(mut w, "/home/ada/a.py is broken")
+    assert sent(mut w).contains("/home/ada/a.py is broken")
+    assert w.send("/quit") == .Leave
+}
+
+test "leaving" {
+    let w = begun()
+    types(mut w, "abc")
+    assert w.press('d', terminal.MOD_CTRL) == .Draw
+    assert w.press('c', terminal.MOD_CTRL) == .Draw && w.line.text == ""
+    assert w.press('c', terminal.MOD_CTRL) == .Draw && see(mut w, 80, 24).contains("Ctrl-C again leaves")
+    later(mut w, 40)
+    assert w.press('c', terminal.MOD_CTRL) == .Draw
+    later(mut w, 5)
+    assert w.press('c', terminal.MOD_CTRL) == .Leave
+    assert w.press('d', terminal.MOD_CTRL) == .Leave
+    // While it works, one press is not enough.
+    let v = begun()
+    says(mut v, "go")
+    assert v.press('d', terminal.MOD_CTRL) == .Draw && v.press('d', terminal.MOD_CTRL) == .Leave
+    // The agent is gone: that is said, not hidden.
+    let u = begun()
+    assert u.gone(3, "it broke") == .Leave && u.code == 3 && u.left.contains("it broke")
+}
+
+test "scrolling stays where it is while more comes" {
+    let w = begun()
+    says(mut w, "go")
+    for i in 1u64..60 { let _ = w.told(.Text { text: "Row $i\n\n" }) }
+    assert see(mut w, 80, 30).contains("Row 59")
+    let _ = w.press(terminal.KEY_PAGE_UP, 0)
+    let _ = w.press(terminal.KEY_PAGE_UP, 0)
+    let page = see(mut w, 80, 30)
+    assert !page.contains("Row 59") && page.contains("more below")
+    let _ = w.told(.Text { text: "Row 60\n\n" })
+    let next = see(mut w, 80, 30)
+    // The same rows as before, up to the bar at the side.
+    let (old, new): (Vec<str>, Vec<str>) = (page.split("\n"), next.split("\n"))
+    assert old[4].contains("Row ") || old[5].contains("Row ")
+    for i in 2u64..20 { assert old[i].replace("▐", "").trim_end() == new[i].replace("▐", "").trim_end() }
+    assert click(mut w, "more below") && see(mut w, 80, 30).contains("Row 60")
+    let _ = w.press(terminal.KEY_HOME, terminal.MOD_CTRL)
+    let start = see(mut w, 80, 30)
+    assert start.contains("▌ go") && start.contains("Row 1\n") && !start.contains("Row 60")
+}
+
+test "whatever is pressed and told, the screen keeps its shape" {
+    let seed: u64 = 7
+    let pieces: [str; 14] = ["# Title\n", "word ", "漢字 ", "```py\nx = 1\n", "```\n", "| a | b |\n|--|--|\n| 1 | 2 |\n", "- item\n", "> said\n", "👩‍👩‍👧 ", "\u{1b}[31m", "a-very-long-word-without-any-end-", "\n\n", "**bold", "`code` "]
+    let keys_: [u32; 20] = ['a', 'y', 'n', '/', ' ', 9, 13, 27, 127, terminal.KEY_UP, terminal.KEY_DOWN, terminal.KEY_LEFT, terminal.KEY_RIGHT, terminal.KEY_PAGE_UP, terminal.KEY_PAGE_DOWN, terminal.KEY_HOME, terminal.KEY_END, terminal.KEY_F1, 't', 'o']
+    for round_ in 0u64..60 {
+        let w = begun()
+        levels(mut w, ["low", "medium", "high"], "medium", round_ % 2 == 0)
+        for _ in 0u64..40 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let k = seed / 65536
+            w.now += (k % 9) * SECOND / 10
+            match k % 16 {
+                0 | 1 => { let _ = w.told(.Text { text: pieces[k / 16 % 14].clone() }) }
+                2 => { let _ = w.told(.Thought { text: pieces[k / 16 % 14].clone() }) }
+                3 => { let _ = w.told(.Call { name: if k / 16 % 2 == 0 { "shell" } else { "edit" }, args: "{\"command\":\"ls\\n漢字\",\"path\":\"a.py\",\"old\":\"a\\nb\",\"new\":\"a\\nc\"}" }) }
+                4 => { let _ = w.told(.Result { how: "(exit 1)", text: pieces[k / 16 % 14].clone(), bad: k / 32 % 2 == 0 }) }
+                5 => { let _ = w.told(.Ask { rule: "net", what: "do\n${pieces[k / 16 % 14]}" }) }
+                6 => { let _ = w.told(.Ready) }
+                7 => { let _ = w.tick() }
+                8 => { let _ = w.paste(pieces[k / 16 % 14]) }
+                9 => w.scroll(k / 16 % 2 == 0, k / 32 % 20)
+                10 => { let _ = w.told(.Models { service: "nano", all: [bloodbank.screen.Choice { name: "nano/漢字", about: "a-very-long-word-without-any-end-a-very-long-word" }] }) }
+                _ => { let _ = w.press(keys_[k / 16 % 20], [0u8, 0, 0, terminal.MOD_CTRL, terminal.MOD_SHIFT, terminal.MOD_ALT][k / 512 % 6]) }
+            }
+        }
+        for (cols, rows) in [(20u16, 6u16), (24, 8), (33, 11), (60, 18), (100, 30), (220, 60)] {
+            let page = see(mut w, cols, rows)
+            let lines: Vec<str> = page.split("\n")
+            assert lines.len() <= rows.to_u64() + 1
+            for l in lines { if wide(l.trim_end()) > cols.to_u64() { assert l == "at $cols x $rows" }; assert !l.contains("\u{1b}") }
+            // The line to write in is always there, or the question that comes first.
+            if cols >= 24 && rows >= 8 && w.menu == .None {
+                let there = if w.ask is .Some(_) { page.contains("BloodBank a") && page.contains("y ") && page.contains(if cols > 30 { "n no" } else { "n " }) } else { page.contains("› ") && page.contains("╰") }
+                if !there { assert page == "at $cols x $rows" }
+            }
+        }
+    }
+}

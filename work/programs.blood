@@ -197,6 +197,15 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
 priv fn word(n: std.json.DocNode, key: str) -> str { match n.get(key) { .Some(v) => v.as_str() ?? "", _ => "" } }
 priv fn count(n: std.json.DocNode, key: str) -> u64 { match n.get(key) { .Some(v) => v.as_u64() ?? 0, _ => 0 } }
 
+/// The text of an answer that is one text or a list of pieces.
+priv fn words_in(n: std.json.DocNode) -> str {
+    if !n.is_array() { return n.as_str() ?? "" }
+    let out: Vec<str> = []
+    let all = n.elems()
+    while all.next(n) is .Some(x) { if word(x, "type") == "text" { out.push(word(x, "text")) } }
+    std.text.join(out, "\n")
+}
+
 /// Without the name of the server in front.
 priv fn short(name: str) -> str { if name.starts_with("mcp__bloodbank__") { name[16..name.len()].clone() } else { name.clone() } }
 
@@ -236,9 +245,12 @@ fn hear_claude(line: str, mut h: Heard, mut show: bloodbank.screen.Screen) needs
                             let args = match b.get("input") { .Some(i) => bloodbank.models.raw(i), _ => "{}" }
                             let name = short(word(b, "name"))
                             h.did.push("$name ${bloodbank.models.first_chars(args, 300)}")
-                            show.starts(in_short(name, args))
+                            show.starts(in_short(name, args), name, args)
                         }
-                        "tool_result" => show.ends(if (match b.get("is_error") { .Some(v) => v.as_bool() ?? false, _ => false }) { "(failed)" } else { "" })
+                        "tool_result" => {
+                            let bad = match b.get("is_error") { .Some(v) => v.as_bool() ?? false, _ => false }
+                            show.ends(if bad { "(failed)" } else { "" }, match b.get("content") { .Some(c) => words_in(c), _ => "" }, bad)
+                        }
                         _ => ()
                     }
                 }
@@ -299,8 +311,12 @@ fn hear_codex(line: str, mut h: Heard, mut show: bloodbank.screen.Screen) needs 
                         if !done {
                             let args = match i.get("arguments") { .Some(x) => bloodbank.models.raw(x), _ => "{}" }
                             h.did.push("${word(i, "tool")} ${bloodbank.models.first_chars(args, 300)}")
-                            show.starts(in_short(word(i, "tool"), args))
-                        } else { show.ends(if word(i, "status") == "failed" { "(failed)" } else { "" }) }
+                            show.starts(in_short(word(i, "tool"), args), word(i, "tool"), args)
+                        } else {
+                            let bad = word(i, "status") == "failed"
+                            let text = match i.get("result") { .Some(x) => match x.get("content") { .Some(c) => words_in(c), _ => "" }, _ => "" }
+                            show.ends(if bad { "(failed)" } else { "" }, text, bad)
+                        }
                     }
                     "web_search" => if done { h.did.push("searched for ${word(i, "query")}"); show.note("· search ${word(i, "query")}") }
                     "error" => if word(i, "severity") != "warning" { show.note("codex: ${word(i, "message")}") }
