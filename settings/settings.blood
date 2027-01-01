@@ -60,6 +60,8 @@ pub struct Settings {
     output: u64 = 6000
     net: str = "ask"
     look: str = "auto"
+    decide: str = "auto"
+    small: str = "auto"
     services: std.Map<str, Service> = std.Map.new()
     mcp: std.Map<str, Server> = std.Map.new()
     search: Vec<Search> = []

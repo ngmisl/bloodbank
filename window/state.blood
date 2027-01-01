@@ -24,8 +24,11 @@ pub struct List { all: Vec<bloodbank.screen.Choice> = [], words: str = "", at: u
     /// Any number may be typed, not only what is in the list.
     free: bool = false }
 
+/// Instead of a service: the models that only decide, of all services.
+pub const DECIDERS: str = "decision models"
+
 /// A question that waits for a yes or no.
-pub struct Asked { rule: str, what: str, since: u64, from: u64 = 0 }
+pub struct Asked { rule: str, what: str, since: u64, from: u64 = 0, doubt: str = "" }
 
 pub fn commands() -> Vec<bloodbank.screen.Choice> {
     let all: Vec<bloodbank.screen.Choice> = []
@@ -219,7 +222,7 @@ pub fn Window.told(mut w: Window, move t: bloodbank.screen.Told) -> Do {
                 w.add(.Sums { text: line })
             }
         }
-        .Ask { rule, what } => { w.ask = .Some(Asked { rule: rule.clone(), what: what.clone(), since: w.now }); w.menu = .None }
+        .Ask { rule, what, doubt } => { w.ask = .Some(Asked { rule: rule.clone(), what: what.clone(), since: w.now, doubt: doubt.clone() }); w.menu = .None }
         .Levels { model, now, all, usual, known } => {
             w.effort = now.clone()
             w.model = model.clone()
@@ -234,11 +237,13 @@ pub fn Window.told(mut w: Window, move t: bloodbank.screen.Told) -> Do {
             if w.model.is_empty() && w.menu == .None { w.menu = .Models }
             if w.menu == .Models {
                 // With only one service, its models are what the user wants to see.
-                if service.is_empty() && all.len() == 1 && w.setting != "cells_model" { w.ask_models(service_of(all[0].name)); return .Draw }
+                if service.is_empty() && all.len() == 1 && w.others().len() == 0 { w.ask_models(service_of(all[0].name)); return .Draw }
                 w.list = List { all: all.clone(), note: why.clone(), service: service.clone() }
-                for i in 0u64..all.len() { if all[i].name == w.model { w.list.at = i } }
-                // The cells need no model of their own.
-                if w.setting == "cells_model" && service.is_empty() { let _ = try w.list.all.insert(0, bloodbank.screen.Choice { name: "default", about: "the same as the conversation" }) }
+                let now = match w.meant() { .Some(s) => if s.value.is_empty() { "default" } else { s.value }, _ => w.model.clone() }
+                // Some settings can be a word too, such as auto. Then it stands first.
+                let words = w.others()
+                if service.is_empty() || service == DECIDERS { for i in 0u64..words.len() { let _ = try w.list.all.insert(i, words[i].clone()) } }
+                for i in 0u64..w.list.all.len() { if w.list.all[i].name == now { w.list.at = i } }
             }
         }
         .Talks { all } => if w.menu == .Talks { w.list = List { all: all.clone(), note: if all.len() == 0 { "There is no earlier conversation in this folder." } else { "" } } }
@@ -355,6 +360,9 @@ priv fn Window.show_settings(mut w: Window) {
 /// The setting that the open menu is for.
 pub fn Window.meant(w: Window) -> Option<bloodbank.screen.Setting> { for s in w.settings { if s.name == w.setting { return .Some(s.clone()) } }; .None }
 
+/// What the setting of the open menu can be besides a model.
+priv fn Window.others(w: Window) -> Vec<bloodbank.screen.Choice> { match w.meant() { .Some(s) => if s.kind == "model" { s.all } else { [] }, _ => [] } }
+
 /// What one setting can be. A number may also be typed.
 priv fn Window.show_setting(mut w: Window) {
     let .Some(s) = w.meant() else { w.menu = .None; return }
@@ -371,7 +379,7 @@ priv fn Window.show_setting(mut w: Window) {
 priv fn Window.open_setting(mut w: Window, name: str) {
     w.setting = name.clone()
     let .Some(s) = w.meant() else { w.say("There is no setting $name"); return }
-    if s.kind == "model" { w.ask_models("") } else if name == "think" && !w.model.is_empty() { w.levels_menu() } else { w.list = List {}; w.show_setting() }
+    if s.kind == "model" { w.ask_models(if name == "decide" { DECIDERS } else { "" }) } else if name == "think" && !w.model.is_empty() { w.levels_menu() } else { w.list = List {}; w.show_setting() }
 }
 
 priv fn Window.set(mut w: Window, name: str, value: str) { w.wish(.Set { name: name.clone(), value: value.clone() }); w.open_settings() }
@@ -405,7 +413,7 @@ priv fn Window.pick(mut w: Window, keep: bool) {
         .Settings => w.open_setting(name)
         .Setting => w.set(w.setting, name)
         .Models => {
-            if w.setting == "cells_model" && (name == "default" || !w.list.service.is_empty()) { w.set("cells_model", name); return }
+            if w.setting != "model" && !w.setting.is_empty() && (!w.list.service.is_empty() || w.others().any({ c => c.name == name })) { w.set(w.setting, name); return }
             if w.list.service.is_empty() { w.ask_models(service_of(name)); return }
             if !w.setting.is_empty() { w.wish(.Model { name, keep: true }); w.open_settings(); return }
             w.menu = .None
@@ -492,7 +500,7 @@ pub fn Window.answer(mut w: Window, word: str) {
 
 /// Scrolls by so many rows.
 pub fn Window.scroll(mut w: Window, up: bool, n: u64) {
-    if w.ask is .Some(a) && a.from > 0 && up { let b = Asked { rule: a.rule.clone(), what: a.what.clone(), since: a.since, from: a.from - std.num.min<u64>(n, a.from) }; w.ask = .Some(b); return }
+    if w.ask is .Some(a) && a.from > 0 && up { let b = Asked { rule: a.rule.clone(), what: a.what.clone(), since: a.since, doubt: a.doubt.clone(), from: a.from - std.num.min<u64>(n, a.from) }; w.ask = .Some(b); return }
     let end = if w.total > w.seen { w.total - w.seen } else { 0 }
     let at = if w.follow { end } else { std.num.min<u64>(w.top, end) }
     w.top = if up { at - std.num.min<u64>(n, at) } else { std.num.min<u64>(at + n, end) }
@@ -570,8 +578,8 @@ pub fn Window.press(mut w: Window, code: u32, mods: u8) -> Do {
         let since = a.since
         if code == terminal.KEY_ESCAPE { w.answer("no"); return .Draw }
         let step: u64 = if code == terminal.KEY_PAGE_DOWN || code == terminal.KEY_PAGE_UP { 8 } else { 1 }
-        if code == terminal.KEY_UP || code == terminal.KEY_PAGE_UP { w.ask = .Some(Asked { rule: a.rule.clone(), what: a.what.clone(), since, from: a.from - std.num.min<u64>(step, a.from) }); return .Draw }
-        if code == terminal.KEY_DOWN || code == terminal.KEY_PAGE_DOWN { w.ask = .Some(Asked { rule: a.rule.clone(), what: a.what.clone(), since, from: a.from + step }); return .Draw }
+        if code == terminal.KEY_UP || code == terminal.KEY_PAGE_UP { w.ask = .Some(Asked { rule: a.rule.clone(), what: a.what.clone(), since, doubt: a.doubt.clone(), from: a.from - std.num.min<u64>(step, a.from) }); return .Draw }
+        if code == terminal.KEY_DOWN || code == terminal.KEY_PAGE_DOWN { w.ask = .Some(Asked { rule: a.rule.clone(), what: a.what.clone(), since, doubt: a.doubt.clone(), from: a.from + step }); return .Draw }
         // Only a key that was meant for the question answers it, not the rest of a word that was being typed when it came.
         if types && w.now >= since + SECOND / 2 && w.now >= w.typed + SECOND * 8 / 10 && (letter == 'y' || letter == 'a' || letter == 'n') { w.answer(if letter == 'y' { "yes" } else if letter == 'a' { "always" } else { "no" }); return .Draw }
     }

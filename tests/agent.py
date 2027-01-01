@@ -381,6 +381,85 @@ def t_think(w):
     bad += c.run("think").expect(); json.dump(dict(s, model="stand/mute"), open(c.home + "/.config/bloodbank/settings.json", "w"))
     bad += c.run("think").expect(has=["xhigh", "does not say which of them"])
     return c, bad
+def decides(c, tool="no_tool", sure=0.9, needs=0.1, simple=0.1, fits=0.9, models=("jev-1", "eu-jev/eu-jeff-latest"), at="systemone"):
+    """Lets the stand-in have decision models that answer like this."""
+    s = c.service; s.deciders, s.at = list(models), at
+    s.answer = lambda state, name: {"tool": (tool, sure), "needs_tool": needs, "simple": simple, "fits": fits}[name]
+    return c
+HINT = "a small decision model thinks that"
+def t_decide_hint(w):
+    """It finds one by itself, and its hint goes to the model and not into what the user said."""
+    c = decides(Case("decide-hint", w), "fetch", needs=0.95)
+    bad = c.run("run", "hello please").expect(has=["Grüße"], err=["stand/eu-jev/eu-jeff-latest looks at each message first", "Hint for the model: fetch"])
+    if HINT + " the tool fetch fits" not in j(c.service.seen[-1][1]): bad.append("no hint")
+    q = c.service.asked[-1]
+    if q["model"] != "eu-jev/eu-jeff-latest" or q["state"]["message"] != "hello please" or q["state"]["said_before"] or "simple" in q["questions"]: bad.append("what was asked: " + j(q)[:600])
+    if not {"fetch", "search", "connect_search", "no_tool"} <= set(q["questions"]["tool"]["criteria"]) or "shell" in q["questions"]["tool"]["criteria"]: bad.append("the tools: " + j(q)[:600])
+    bad += c.run("run", "-c", "again please").expect(has=["second answer"])
+    if "Grüße" not in c.service.asked[-1]["state"]["said_before"] or HINT in c.service.asked[-1]["state"]["said_before"]: bad.append("what was said before: " + j(c.service.asked[-1]["state"]))
+    # Two answers that do not fit together are no hint, and neither is an unsure one.
+    for x in ({"tool": "fetch", "needs": 0.3}, {"tool": "fetch", "needs": 0.9, "sure": 0.4}, {"tool": "project_files_and_commands", "needs": 0.9}, {"tool": "no_tool", "needs": 0.9}):
+        decides(c, **x); bad += c.run("run", "hello please").expect(has=["Grüße"])
+        if HINT in j(c.service.seen[-1][1]) or "Hint" in c.err: bad.append("a hint with %s" % x)
+    n = len(c.service.asked); bad += c.run("set", "decide", "off").expect() + c.run("run", "hello please").expect(has=["Grüße"])
+    if len(c.service.asked) != n: bad.append("asked although it is off")
+    return c, bad
+def t_decide_named(w):
+    """One with a name, and one that only has the other address."""
+    if w != "chat": return None
+    c = decides(Case("decide-named", w), "search", needs=0.9, at="decisions")
+    bad = c.run("set", "decide", "stand/own-decider").expect(has=["decide: stand/own-decider"]) + c.run("run", "hello please").expect(has=["Grüße"], err=["Hint for the model: search"])
+    if c.service.asked[-1]["model"] != "own-decider": bad.append("another one: %s" % c.service.asked[-1]["model"])
+    for x, why in (("claude/haiku", "can't decide"), ("nowhere/x", "no service nowhere"), ("maybe", "must be auto, off or service/model"), ("nvidia/nvidia/nemotron-3.5-decision-8b", "nvidia needs a key")): bad += c.run("set", "decide", x).expect(code=2, err=[why])
+    bad += c.run("decide").expect(has=["stand/eu-jev/eu-jeff-latest\n", "✓ stand/own-decider"])
+    bad += c.run("decide", "find it").expect(has=["stand/own-decider, in ", "tool that fits     search", "needs a tool       90 %", "simple enough      10 %", "away for it: fits"])
+    bad += c.run("doctor").expect(code=c.code if c.code else 0, has=["decision model: stand/own-decider"]) if carried("curl") else []
+    # Without a list of its own, the names show it.
+    c.service.deciders = []; c.set(decide="auto"); bad += c.run("decide").expect(has=["None of your services has a decision model"])
+    return c, bad
+def t_decide_fails(w):
+    """Without an answer, everything goes on as if there were none."""
+    c = Case("decide-fails", w, {"decide": "stand/x"}); bad = []
+    for status, tries in ((401, 1), (404, 1), (500, 2)):
+        c.service.asked.clear(); c.service.answer = lambda state, name: {"status": status}
+        bad += c.run("run", "hello please").expect(has=["Grüße"], err=["goes on without the decision model"] if status < 500 else [])
+        if len(c.service.asked) != tries: bad.append("%d: asked %d times" % (status, len(c.service.asked)))
+    c.service.answer = lambda state, name: time.sleep(7) or (("fetch", 0.9) if name == "tool" else 0.9)
+    t = time.time(); bad += c.run("run", "hello please").expect(has=["Grüße"])
+    return c, bad
+def t_small(w):
+    """A simple message goes to a small model, and the large one knows it later."""
+    c = decides(Case("small", w, {"small": "stand/small"}), simple=0.95)
+    c.service.scripts["capital"] = [{"text": "Abu Dhabi."}]; c.service.scripts["hard"] = [lambda b, wire: {"text": "LARGE" if b["model"] == "small" else "worked out"}]
+    bad = c.run("run", "capital of the Emirates?").expect(has=["Abu Dhabi.\n"], err=["stand/small answered this"])
+    b = c.service.seen[-1][1]
+    if b["model"] != "small" or b.get("tools") or "You answer simple requests" not in j(b): bad.append("what the small one got: " + j(b)[:500])
+    bad += c.run("run", "-c", "again please").expect(has=["second answer"])
+    b = c.service.seen[-1][1]; text = j(b)
+    decides(c); bad += c.run("run", "-c", "again please").expect(has=["second answer"]); b = c.service.seen[-1][1]; text = j(b)
+    if b["model"] != "big" or "capital of the Emirates?" not in text or "Abu Dhabi." not in text or HINT in text: bad.append("what the large one got: " + text[-900:])
+    decides(c, simple=0.95); bad += c.run("run", "hard please").expect(has=["worked out"], hasnt=["LARGE", "answered this"])
+    if [x[1]["model"] for x in c.service.seen[-2:]] != ["small", "big"]: bad.append("who was asked")
+    # Not when it needs a tool, is long, or has a picture, and not when the user names the model.
+    n = len(c.service.seen); c.service.scripts["capital"] = [{"text": "from the big one"}]
+    for x, args in (({"needs": 0.5}, []), ({"simple": 0.6}, []), ({}, ["-m", "stand/big"]), ({}, ["x" * 2100])):
+        decides(c, **{"simple": 0.95, **x}); bad += c.run("run", *args[:2 if args[:1] == ["-m"] else 0], "capital " + (args[0] if args and args[0][0] == "x" else "please")).expect(has=["from the big one"])
+    if {x[1]["model"] for x in c.service.seen[n:]} != {"big"}: bad.append("the small one was asked")
+    return c, bad
+def t_fits(w):
+    """What may always happen does so only while it fits what the user said."""
+    c = decides(Case("fits", w, {"net": "always"}), fits=0.9)
+    bad = c.run("run", "net please").expect(has=["GOT out"])
+    q = c.service.asked[-1]
+    if set(q["questions"]) != {"fits"} or "net please" not in q["state"]["the_user_said"] or "echo out" not in q["state"]["step"]: bad.append("what was asked: " + j(q)[:500])
+    decides(c, fits=0.05); bad += c.run("run", "net please").expect(has=["the user did not allow this"])
+    # What a tool said is not the user's word.
+    bad += c.run("run", "tools please").expect() + c.run("run", "-c", "net please").expect(has=["did not allow"])
+    said = c.service.asked[-1]["state"]["the_user_said"]
+    if "tools please" not in said or "äöü" in said or "a.txt" in said: bad.append("the user's words: " + said)
+    bad += c.run("run", "--yes", "net please").expect(has=["GOT out"])
+    if "the_user_said" in c.service.asked[-1]["state"]: bad.append("asked although every answer is yes")
+    return c, bad
 def t_search(w):
     c = Case("search", w)
     bad = c.run("run", "search please").expect(has=["no search service set up yet"])

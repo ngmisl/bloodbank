@@ -1,0 +1,136 @@
+/// Small models that write no text. They get a question with a few possible answers, and say how likely each is.
+///
+/// That takes them a moment and costs next to nothing, so BloodBank can ask them before the large model starts.
+/// Jev was the first of this kind. Jeff, Nemotron Decision and others that anyone may run speak the same way.
+namespace bloodbank.decide
+
+/// How a service wants to be asked.
+@derive(Copy, Eq, std.Json, std.Show)
+pub enum Form {
+    /// `/systemone`, as Jev, Jeff, NanoGPT, OpenRouter, NVIDIA, Ollama, llama.cpp, vLLM and others have it.
+    System
+    /// The same questions and answers at `/decisions`, as SGLang has it.
+    Decisions
+    /// What OpenAI calls `/decisions`, which is something else.
+    OpenAi
+}
+
+pub struct Decider {
+    /// As the user names it: service/model.
+    name: str
+    model: str
+    base: str
+    headers: Vec<str>
+    form: Form = .System
+    /// It may be wrong, and the other one has not been tried.
+    guessed: bool = false
+    /// It runs on this computer. Then the first answer may take longer, until the model is loaded.
+    near: bool = false
+}
+
+pub enum Kind {
+    YesNo { yes: str, no: str }
+    /// One of these, each with what it means.
+    Choice { all: Vec<(str, str)> }
+}
+
+pub struct Question { name: str, ask: str, kind: Kind }
+
+pub enum Answer {
+    /// How likely a yes is, from 0 to 1.
+    Yes { p: f64 }
+    Choice { name: str, p: f64 }
+    /// It did not answer this one.
+    None
+}
+
+/// How likely a yes is. Nothing if it did not say.
+pub fn Answer.yes(a: Answer) -> Option<f64> { match a { .Yes { p } => .Some(p), _ => .None } }
+
+/// Most of these models take no more answers than this.
+pub const MOST: u64 = 64
+
+/// How it is called in a sentence: without the services in front.
+pub fn Decider.short(d: Decider) -> str { std.path.file_name(d.name) ?? d.name.clone() }
+
+priv fn q(s: str) -> str { std.json.encode(s) }
+
+/// The request. `state` is what the questions are about, as JSON.
+fn body(d: Decider, state: str, questions: [Question]) -> str {
+    let all: Vec<str> = []
+    if d.form == .OpenAi {
+        for x in questions {
+            match x.kind {
+                .YesNo { yes, no } => all.push("{\"type\":\"predicate\",\"name\":${q(x.name)},\"instructions\":${q("${x.ask}\nYes means: $yes\nNo means: $no")}}")
+                .Choice { all: c } => all.push("{\"type\":\"choice\",\"name\":${q(x.name)},\"instructions\":${q(x.ask)},\"choices\":[${std.text.join(c.map({ a => "{\"value\":${q(a.0)},\"description\":${q(a.1)}}" }), ",")}]}")
+            }
+        }
+        return "{\"model\":${q(d.model)},\"input\":${q(state)},\"questions\":[${std.text.join(all, ",")}]}"
+    }
+    for x in questions {
+        match x.kind {
+            .YesNo { yes, no } => all.push("${q(x.name)}:{\"type\":\"noul\",\"instructions\":${q(x.ask)},\"criteria\":{\"true\":${q(yes)},\"false\":${q(no)}}}")
+            .Choice { all: c } => all.push("${q(x.name)}:{\"type\":\"choice\",\"instructions\":${q(x.ask)},\"criteria\":{${std.text.join(c.map({ a => "${q(a.0)}:${q(a.1)}" }), ",")}}}")
+        }
+    }
+    "{\"model\":${q(d.model)},\"state\":$state,\"questions\":{${std.text.join(all, ",")}}}"
+}
+
+priv fn number(n: std.json.DocNode, key: str) -> Option<f64> {
+    let p = (n.get(key) ?? return .None).as_f64() ?? return .None
+    if p >= 0.0 && p <= 1.0 { .Some(p) } else { .None }
+}
+
+/// One answer. Only an answer that was offered counts.
+priv fn answer_in(n: std.json.DocNode, x: Question) -> Answer {
+    match x.kind {
+        .YesNo { .. } => { let p = number(n, "noul") ?? number(n, "probability") ?? return .None; .Yes { p } }
+        .Choice { all } => {
+            let name = bloodbank.models.text_of(n, "choice")
+            if !all.any({ a => a.0 == name }) { return .None }
+            if number(n, "confidence") is .Some(p) { return .Choice { name, p } }
+            // Some leave this out. Then it is as sure as its first choice is likely.
+            let .Some(list) = n.get("probabilities") else { return .None }
+            if !list.is_array() { return match number(list, name) { .Some(p) => .Choice { name, p }, _ => .None } }
+            let i = list.elems()
+            while i.next(list) is .Some(o) { if bloodbank.models.text_of(o, "value") == name { return match number(o, "probability") { .Some(p) => .Choice { name, p }, _ => .None } } }
+            .None
+        }
+    }
+}
+
+/// The answers in the order of the questions. Nothing if this is no such answer at all.
+fn read(text: str, questions: [Question]) -> Option<Vec<Answer>> {
+    try {
+        let d = std.json.Doc.parse(text)?
+        let root = d.root()
+        let .Some(all) = root.get("answers") else { return .None }
+        let out: Vec<Answer> = []
+        if all.is_array() {
+            let i = all.elems()
+            for x in questions { out.push(match i.next(all) { .Some(n) => answer_in(n, x), _ => .None }) }
+        } else { for x in questions { out.push(match all.get(x.name) { .Some(n) => answer_in(n, x), _ => .None }) } }
+        .Some(out)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// Asks. `file` is where the request may lie while it is sent. It never takes long: whoever asks does well without an answer.
+pub fn Decider.ask(mut d: Decider, state: str, questions: [Question], file: str) -> Vec<Answer>
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.models.Trouble } {
+    let again = true
+    loop {
+        try { bloodbank.settings.private_file(file, body(d, state, questions))? } catch { std.sys.IoError { kind, path } => fail bloodbank.models.Trouble { why: "$path: $kind" } }
+        defer gone(file)
+        let (code, text) = bloodbank.models.brief_ask("${d.base}${if d.form == .System { "/systemone" } else { "/decisions" }}", d.headers, file, if d.near { 30 } else { 5 })?
+        if code == 200 {
+            d.guessed = false
+            return read(text, questions) ?? fail bloodbank.models.Trouble { why: "${d.name} gave an answer that BloodBank can't read" }
+        }
+        // Not every server says which of the two addresses it has.
+        if (code == 404 || code == 405) && d.guessed { d.guessed = false; d.form = .Decisions; continue }
+        if again && (code == 408 || code == 429 || code >= 500) { again = false; std.sys.Clock.sleep(std.time.millis(300)); continue }
+        fail bloodbank.models.Trouble { why: "${d.name} refused, $code: ${bloodbank.models.complaint(text)}", code }
+    }
+}
+
+priv fn gone(file: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(file) }

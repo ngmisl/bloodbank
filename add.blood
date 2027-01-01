@@ -67,7 +67,7 @@ priv fn why_no_cage(said: str) -> str needs { std.sys.Fs, std.sys.Process } {
 }
 
 /// `bloodbank doctor`
-priv fn doctor_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn doctor_command() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let out: Vec<str> = []
     let bad = false
     let say = ""
@@ -99,6 +99,9 @@ priv fn doctor_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process,
         if all.len() == 0 { bad = true; out.push("✗ models: none yet. Start with: bloodbank login") } else { out.push("✓ models: ${std.text.join(all.map({ a => a.0.clone() }), ", ")}${if s.model.is_empty() { "" } else { ". You use ${s.model}" }}") }
         let found = bloodbank.web.searches(config_dir(), s.search)
         out.push(if found.len() == 0 { "- web search: none of your own. claude and codex search themselves. For others: tell the agent what you have, it connects it" } else { "✓ web search: ${std.text.join(found.map({ x => x.name.clone() }), ", ")}" })
+        let main = s.model.clone()
+        let d = if s.decide == "auto" { provide { bloodbank.gate.Nobody } { try { bloodbank.decide.by_itself(config_dir(), s, main, "${data_dir()}/decider.json", false)?.0 } catch { bloodbank.models.Trouble { .. } => "" } } } else { s.decide.clone() }
+        out.push(if d == "off" { "- decision model: turned off" } else if d.is_empty() { "- decision model: none of your services has one. Everything works without, just not as thrifty" } else { "✓ decision model: $d${if s.decide == "auto" { ", found by itself" } else { "" }}" })
         if s.mcp.len() > 0 { out.push("✓ MCP servers in your settings: ${std.text.join(s.mcp.keys(), ", ")}") }
     } catch { bloodbank.settings.Wrong { why } => { bad = true; out.push("✗ settings: $why") } }
     let _ = try std.sys.Stdio.write_out("${std.text.join(out, "\n")}\n")

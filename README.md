@@ -20,6 +20,8 @@ or the key that you already have, and every command it runs is locked into a san
   playbook are inside.
 - **A screen worth looking at.** Answers as they are written, changes in colour, every command with its output,
   menus for the model and for how hard it thinks. Or line by line, if you like that better.
+- **A small model decides first.** Jeff, Nemotron, Jev and others say in a moment which tool fits, whether a small model is
+  enough, and whether a risky step is what you asked for.
 - **Search with what you have.** Any search service can be connected, also by the agent itself.
 
 Linux only, for now.
@@ -110,6 +112,39 @@ is refused is replaced by the nearest that works. Of Codex's list, `ultra` and `
 to work with helpers or for hours, no levels. In a long conversation with Claude, a change can cost once more the full
 price of all that was said before, because the service then reads it anew.
 
+## A small model decides first
+
+A decision model writes no text. It gets a message and a few questions, and answers with a label or a number. That takes
+a fraction of a second and costs next to nothing. If one of your services has such a model, BloodBank uses it by itself:
+
+- **Which tool fits.** If one clearly stands out, the large model gets a hint. It may do something else.
+- **Is a small model enough?** A simple question without a tool goes to the model that you set as `small`, and the large
+  one learns later what was said. If the small one thinks that it is not enough after all, the large one answers.
+- **Did you ask for this?** Before a step that needs the internet or another program of yours, it compares the step with
+  what you said, and only with that, never with text from files or pages. If the two don't fit, you are asked, even where
+  you had said "always". Where nobody can be asked, the step does not happen.
+
+An open one that you can run yourself comes first, then the service that you talk with anyway:
+
+| | How |
+|---|---|
+| On this computer | Jeff, Nemotron 3.5 Decision and others, in Ollama, LM Studio, llama.cpp or vLLM under their usual addresses. Nothing leaves it |
+| NanoGPT, OpenRouter | with the key that you have for them. They list eu-jev's Jeff, Jev and more |
+| [eu-jev](https://eu-jev.com) | `bloodbank login eu-jev`. Jeff, from its maker |
+| NVIDIA | `bloodbank login nvidia`. Nemotron 3.5 Decision |
+| TypeSafe | `bloodbank login typesafe`. Jev, from its maker |
+
+    bloodbank decide                                   which there are, and which one is used
+    bloodbank decide "merge main into my branch"       what it says about a message
+    bloodbank set decide nanogpt/eu-jev/eu-jeff-latest
+    bloodbank set decide off
+    bloodbank set small nanogpt/SOME-SMALL-MODEL       usually claude/haiku while you work with claude, else off
+
+**What it gets to read:** your message, the last few things that were said, and the steps that it has to judge. They go to
+the service of that model, so turn it off if that is not what you want. Without one, or when it does not answer within five
+seconds, everything goes on as before. It can be wrong in both directions, and it does not replace the sandbox. With
+`--yes`, no step is checked.
+
 ## Plans and keys
 
 | | Sign in | Then |
@@ -130,7 +165,7 @@ Keys come from the usual variables, such as `OPENAI_API_KEY`, or are saved by `b
 that only you can read. Commands in the sandbox never see them.
 
 Known by name: openai, anthropic, nanogpt, openrouter, gemini, groq, deepseek, mistral, xai, together,
-fireworks, cerebras, moonshot, zai, minimax, and on this computer ollama, lmstudio, llamacpp, vllm. Any other
+fireworks, cerebras, moonshot, zai, minimax, nvidia, and on this computer ollama, lmstudio, llamacpp, vllm. Any other
 service that speaks like OpenAI or Anthropic goes into the settings.
 
 ## The sandbox
@@ -212,6 +247,7 @@ once. Most count from the next message on; where something has to start anew fir
 | `model`, `think` | the model, and how hard it thinks |
 | `context` | how full a conversation may get before it is cleaned, in percent. Usually 45, or `off` |
 | `output` | how many tokens of a command's output the model gets to read. Usually 6000 |
+| `decide`, `small` | the decision model, and the model for simple messages |
 | `net` | whether commands and pages may use the internet without asking |
 | `look` | dark, light, or as the terminal is |
 
@@ -271,17 +307,17 @@ Short output stays as it is. When something was left out, the agent is told, and
   Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers.
   None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little.
   This is a test, not a proof.
-- **Agent:** 111 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
-  connections, permissions, search, pages, MCP, long conversations and cleaning them, settings, thinking levels, `init` and `install`.
+- **Agent:** 124 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+  connections, permissions, search, pages, MCP, long conversations and cleaning them, settings, thinking levels, decision models, `init` and `install`.
 - **The screen:** 17 tests at a terminal: talking, questions, stopping, menus, settings, mouse, pasting, pictures, five sizes from 12 to
   200 columns, text that tries to steer the terminal, and each side being killed. 11 more line by line, and 7 of the part
   behind the screen. It was looked at in one terminal program only, xterm.js.
-- **`claude` and `codex`:** 31 tests with the real programs, against the stand-in service and with a made-up key.
+- **`claude` and `codex`:** 33 tests with the real programs, against the stand-in service and with a made-up key.
 - **ARM:** the sandbox, agent, terminal, `claude` and `codex` tests also ran on an ARM computer at GitHub, with
   nothing wrong.
 - **Token counts:** 12,663 texts with 4.2 million tokens, all counted the same as by OpenAI's own tiktoken.
 - **Pasting pictures:** with a real clipboard on X11. For Wayland and Windows only with stand-ins for their programs.
-- **Not tested:** a real plan or key, and so no real model has worked in it yet, nor written an `AGENTS.md` with `init` or the notes for a handover. The search services, whose formats
+- **Not tested:** a real decision model: what the services take and give was taken from their descriptions. A real plan or key, and so no real model has worked in it yet, nor written an `AGENTS.md` with `init` or the notes for a handover. The search services, whose formats
   were taken from published code. Whether it does better work than other agents.
 
 Run them, after `sh build.sh`:

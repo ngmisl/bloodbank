@@ -14,8 +14,8 @@ j = json.dumps
 
 
 class Case(A.Case):
-    def __init__(self, name, program, **k):
-        super().__init__(name + "-" + program, "messages" if program == "claude" else "responses", {"model": program}, service=Service(A.SCRIPTS, program=program), **k)
+    def __init__(self, name, program, settings={}, **k):
+        super().__init__(name + "-" + program, "messages" if program == "claude" else "responses", {"model": program, **settings}, service=Service(A.SCRIPTS, program=program), **k)
         self.program = program
         b = self.dir + "/bin"; os.makedirs(b)
         # Codex learns its service from its settings, so a small script adds that.
@@ -114,6 +114,24 @@ def t_room(p):
         if p == "claude" and "cleans at %d\n" % at not in said: bad.append("not told to clean at %d" % at)
     if p == "codex" and len(set(re.findall("model_auto_compact_token_limit=([0-9]+)", said))) != 2: bad.append("not told when to clean: " + said[-800:])
     c.out, c.err = t.text(), ""
+    return c, bad
+def t_decide(p):
+    """A small model decides before the program is asked: a hint, a simple answer, and a step that the user did not ask for."""
+    c = Case("decide", p, {"decide": "stand/eu-jeff", "small": p + "/small-one", "net": "always"}); A.decides(c, "fetch", needs=0.9)
+    bad = c.run("run", "hello please").expect(has=["Grüße"], err=["Hint for the model: fetch"])
+    if A.HINT + " the tool fetch fits" not in j(c.service.seen[-1][1]): bad.append("no hint")
+    A.decides(c, simple=0.95); c.service.scripts["capital"] = [{"text": "Abu Dhabi."}]; c.service.scripts["While"] = [{"text": "second answer"}]
+    bad += c.run("run", "-c", "capital of the Emirates?").expect(has=["Abu Dhabi.\n"], err=[p + "/small-one answered this"])
+    b = c.service.seen[-1][1]; text = j(b)
+    if b["model"] != "small-one" or "You answer simple requests" not in text or "bloodbank__" in text or "Gr\\u00fc" in text: bad.append("what the small one got: " + text[:900])
+    A.decides(c); bad += c.run("run", "-c", "again please").expect(has=["second answer"])
+    text = j(c.service.seen[-1][1])
+    if "a smaller model answered this" not in text or "Abu Dhabi." not in text or "hello please" not in text: bad.append("what the program got: " + text[-900:])
+    bad += c.run("run", "-c", "again please").expect(has=["second answer"])
+    if j(c.service.seen[-1][1]).count("a smaller model answered this") != 1: bad.append("it was told twice")
+    bad += c.run("run", "net please").expect(has=["GOT", "out\n"], hasnt=["did not allow"])
+    A.decides(c, fits=0.05); bad += c.run("run", "net please").expect(has=["the user did not allow this"])
+    if "net please" not in c.service.asked[-1]["state"]["the_user_said"] or "echo out" not in c.service.asked[-1]["state"]["step"]: bad.append("what was asked: " + j(c.service.asked[-1])[:500])
     return c, bad
 def t_net(p): return simple("net", p, has=["the user did not allow this"])
 def t_net_yes(p):

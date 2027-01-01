@@ -32,6 +32,7 @@ priv fn chat_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.
         let show = bloodbank.screen.Screen.new(.Person, std.sys.Env.var("NO_COLOR") is .None)
         let g = gate_for(o, s, project, true)
         let k = try { kit(s, o.net, mut show)? } catch { std.sys.IoError { kind, path } => { if kind != .Denied { tell("$path: $kind") }; return 2 } }
+        k.decides = deciding(s, !o.yes)
         let e = chat(o, s, g, mut k, mut show)
         k.stop()
         match e { .Left => 0, .Stopped => 143, .Failed => 1 }

@@ -1,0 +1,116 @@
+namespace bloodbank.decide
+
+// Which of these models the user has.
+
+/// A decider by its name, service/model.
+pub fn named(config: str, s: bloodbank.settings.Settings, name: str) -> Decider needs { std.sys.Env, std.sys.Fs } fails { bloodbank.settings.Wrong } {
+    let c = bloodbank.settings.choose(config, s, name)?
+    let .Some(p) = c.provider else { fail bloodbank.settings.Wrong { why: "${c.service} is a program that writes, and can't decide. Take a decision model of a service, such as eu-jev/eu-jeff-latest" } }
+    of(p, c.model)
+}
+
+priv fn of(p: bloodbank.models.Provider, model: str) -> Decider {
+    let host = bloodbank.models.host_of(p.base)
+    Decider { name: "${p.name}/$model", model: model.clone(), base: p.base.clone(), headers: bloodbank.models.headers_of(p), form: if host == "api.openai.com" { .OpenAi } else { .System }, guessed: true, near: bloodbank.models.is_near(p.base) }
+}
+
+/// What a name says about a model. The open ones come first, the best known of them before the others.
+fn rank(id: str) -> u64 {
+    let l = id.lower()
+    // Other models of this name write texts.
+    if l.contains("nemotron") { return if l.contains("decision") { 2 } else { 9 } }
+    for (i, words) in [(1u64, "jeff"), (3, "decider"), (4, "jev"), (5, "decision"), (6, "clef"), (6, "liquid/d")] { if l.contains(words) { return i } }
+    9
+}
+
+/// Whether a model in a long list of all kinds is one of these.
+fn decides(id: str) -> bool { let l = id.lower(); rank(id) < 6 && !l.contains("embed") }
+
+/// The names in a list of models, whichever way the service writes it.
+fn ids(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    try {
+        let d = std.json.Doc.parse(text)?
+        let root = d.root()
+        let list = if root.is_array() { root } else { root.get("data") ?? root.get("models") ?? return [] }
+        if !list.is_array() { return [] }
+        let all = list.elems()
+        while all.next(list) is .Some(m) {
+            let id = m.as_str() ?? ""
+            if id.is_empty() { id = bloodbank.models.text_of(m, "id") }
+            if id.is_empty() { id = bloodbank.models.text_of(m, "name") }
+            if !id.is_empty() { out.push(id) }
+        }
+    } catch { std.json.Bad { .. } => () }
+    out
+}
+
+/// The decision models of a service, the best first. It fails only when the user stops it.
+pub fn of_service(p: bloodbank.models.Provider, own: bool) -> Vec<str> needs { bloodbank.models.Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { bloodbank.models.Trouble } {
+    let host = bloodbank.models.host_of(p.base)
+    let fixed: Vec<str> = match host { "eu-jev.com" => ["eu-jeff-latest"], "api.typesafe.ai" => ["jev-latest"], "integrate.api.nvidia.com" => ["nvidia/nemotron-3.5-decision-8b"], _ => [] }
+    if fixed.len() > 0 { return fixed }
+    let out: Vec<str> = []
+    if host == "openrouter.ai" { out = ids(listed(p, "/models?output_modalities=decisions")?) }
+    else if host == "nano-gpt.com" { out = ids(listed(p, "/decision-models")?) }
+    // The user's own: some have a list for it, and the others show it in the names.
+    else if own { out = ids(listed(p, "/decision-models")?); if out.len() == 0 { out = ids(listed(p, "/models")?).filter({ x => decides(x) }) } }
+    // Of the same kind, the one that stays the latest.
+    out.sort_by({ a, b => key(a).cmp(key(b)) })
+    out
+}
+
+priv fn key(id: str) -> u64 { rank(id) * 2 + if id.contains("latest") { 0 } else { 1 } }
+
+priv fn listed(p: bloodbank.models.Provider, path: str) -> str needs { bloodbank.models.Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { bloodbank.models.Trouble } {
+    try { let (code, text) = bloodbank.models.brief_ask("${p.base}$path", bloodbank.models.headers_of(p), "", 5)?; if code == 200 { text } else { "" } } catch { bloodbank.models.Trouble { why, stopped, code } => if stopped { fail bloodbank.models.Trouble { why, stopped, code } } else { "" } }
+}
+
+/// The services that may have one and that the user can ask now: first those on this computer, where nothing leaves it
+/// and nothing costs, then the one that the user talks with anyway, then the others. Also what may run here without
+/// the user having said so: if nobody is at home, that shows at once.
+fn places(config: str, s: bloodbank.settings.Settings, main: str) -> Vec<(bloodbank.models.Provider, bool)> needs { std.sys.Env, std.sys.Fs } {
+    let all: Vec<bloodbank.settings.Service.Here> = bloodbank.settings.services(config, s) ?? []
+    let found: Vec<(u64, bloodbank.models.Provider, bool)> = []
+    for h in all {
+        let near = bloodbank.models.is_near(h.base)
+        if h.key is .None && !h.own && !near { continue }
+        let c = try { bloodbank.settings.choose(config, s, "${h.name}/any")? } catch { _ => continue }
+        let .Some(p) = c.provider else { continue }
+        found.push((if near { 0 } else if main.starts_with("${h.name}/") { 1 } else if h.name == "eu-jev" { 2 } else if h.name == "nvidia" { 3 } else { 4 }, p.clone(), h.own || near))
+    }
+    found.sort_by({ a, b => a.0.cmp(b.0) })
+    found.map({ f => (f.1.clone(), f.2) })
+}
+
+/// All that the user has, as service/model, the one that BloodBank would take first.
+pub fn all(config: str, s: bloodbank.settings.Settings, main: str) -> Vec<str> needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.models.Trouble } {
+    let out: Vec<str> = []
+    for (p, own) in places(config, s, main) { for m in of_service(p, own)? { out.push("${p.name}/$m") } }
+    out
+}
+
+/// What was found, kept for a day, so that not every start asks around. That there is nothing counts only for an hour.
+@derive(std.Json)
+struct Kept { among: str, name: str, at: u64 }
+
+priv const HOUR: u64 = 3600000000000
+
+/// The decider that BloodBank takes by itself. Empty: there is none. `fresh`: look again. The second one says whether it looked.
+pub fn by_itself(config: str, s: bloodbank.settings.Settings, main: str, file: str, fresh: bool) -> (str, bool) needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.models.Trouble } {
+    let here = places(config, s, main)
+    if here.len() == 0 { return ("", false) }
+    let among = std.text.join(here.map({ x => "${x.0.name}=${x.0.base}" }), " ")
+    let now = std.num.max<i64>(std.sys.Clock.wall().ns, 0).to_u64()
+    if !fresh {
+        let k = try { std.json.decode<Kept>(std.sys.Fs.read_text(file)?)? } catch { _ => Kept { among: "", name: "", at: 0 } }
+        if k.among == among && k.at <= now && now - k.at < (if k.name.is_empty() { HOUR } else { 24 * HOUR }) { return (k.name, false) }
+    }
+    let name = ""
+    for (p, own) in here {
+        let a = of_service(p, own)?
+        if a.len() > 0 { name = "${p.name}/${a[0]}"; break }
+    }
+    try { std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?; bloodbank.settings.private_file(file, std.json.encode(Kept { among, name: name.clone(), at: now }))? } catch { _ => () }
+    (name, true)
+}

@@ -19,11 +19,14 @@ pub struct Head {
     title: str = ""
     /// The model takes no pictures. It gets the text in them.
     blind: bool = false
+    /// What the user said before this conversation began, if it goes on from another one.
+    said: str = ""
 }
 
 /// Something that was said. `items` is what the service gets of it, word for word.
 @derive(std.Json)
-pub struct Line { who: str, text: str, items: Vec<str> = [], used: u64 = 0 }
+/// `by` is the model that said it, if it was not that of the conversation.
+pub struct Line { who: str, text: str, items: Vec<str> = [], used: u64 = 0, by: str = "" }
 
 pub struct Talk {
     file: str

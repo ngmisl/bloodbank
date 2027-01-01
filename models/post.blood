@@ -6,8 +6,9 @@ namespace bloodbank.models
 pub service Face {
     /// The user wants this to end. Says so once.
     fn stopped() -> bool
-    /// Whether this may happen. `rule` names it for the next time.
-    fn may(rule: str, what: str) -> bool
+    /// Whether this may happen. `rule` names it for the next time. `doubt` says why it may not be what the user wants.
+    /// Then a yes from earlier is not enough.
+    fn may(rule: str, what: str, doubt: str) -> bool
 }
 
 /// The service did not answer, and trying again did not help.
@@ -132,8 +133,13 @@ pub fn plain_ask(url: str, headers: [str], file: str) -> (u64, str) needs { Face
     (h.code, text)
 }
 
-/// How often a request is tried again when the service is busy or the line breaks.
-priv const TRIES: u64 = 6
+/// The same for something that must not take long. It gives up after so many seconds.
+pub fn brief_ask(url: str, headers: [str], file: str, seconds: u64) -> (u64, str) needs { Face, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    let nothing = Stream.new(.Chat)
+    let quiet = bloodbank.screen.Screen.silent()
+    let (h, text) = once(url, headers, file, seconds, mut nothing, mut quiet)?
+    (h.code, text)
+}
 
 /// Asks for the next answer. `file` is where the request may lie while it is sent.
 pub fn ask(mut p: Provider, f: Frame, items: [str], file: str, mut show: bloodbank.screen.Screen) -> Reply
@@ -163,7 +169,7 @@ needs { Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails 
             }
         } catch { Trouble { why: w, stopped, code } => { if stopped || code >= 400 { fail Trouble { why: w, stopped, code } }; why = w } }
         tries += 1
-        if tries >= TRIES || wait > 300 { fail Trouble { why } }
+        if tries >= f.tries || wait > 300 { fail Trouble { why } }
         if wait == 0 { wait = 1 << tries }
         show.note("$why. Trying again in $wait seconds")
         let end = std.sys.Clock.now() + wait * 1000000000

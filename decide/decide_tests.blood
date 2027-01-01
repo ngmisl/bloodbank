@@ -1,0 +1,53 @@
+namespace bloodbank.decide
+
+priv fn some() -> Vec<Question> {
+    [
+        Question { name: "tool", ask: "Which \"one\"?", kind: .Choice { all: [("fetch", "opens a page"), ("none", "")] } }
+        Question { name: "needs", ask: "Is one needed?", kind: .YesNo { yes: "it is", no: "it is not" } }
+    ]
+}
+priv fn with(form: Form) -> Decider { Decider { name: "nanogpt/eu-jev/eu-jeff-latest", model: "eu-jev/eu-jeff-latest", base: "https://x.example/v1", headers: [], form } }
+
+test "a request has the shape that all of them know" {
+    assert body(with(.System), "{\"message\":\"hi\"}", some()) == "{\"model\":\"eu-jev/eu-jeff-latest\",\"state\":{\"message\":\"hi\"},\"questions\":{\"tool\":{\"type\":\"choice\",\"instructions\":\"Which \\\"one\\\"?\",\"criteria\":{\"fetch\":\"opens a page\",\"none\":\"\"}},\"needs\":{\"type\":\"noul\",\"instructions\":\"Is one needed?\",\"criteria\":{\"true\":\"it is\",\"false\":\"it is not\"}}}}"
+    // OpenAI calls the same things by other names, and wants a list.
+    let b = body(with(.OpenAi), "{\"message\":\"hi\"}", some())
+    assert b.contains("\"input\":\"{\\\"message\\\":\\\"hi\\\"}\"") && b.contains("{\"type\":\"choice\",\"name\":\"tool\",\"instructions\":\"Which \\\"one\\\"?\",\"choices\":[{\"value\":\"fetch\",\"description\":\"opens a page\"}") && b.contains("{\"type\":\"predicate\",\"name\":\"needs\"")
+    assert with(.System).short() == "eu-jeff-latest"
+}
+
+test "answers are read in every shape, and only what was offered counts" {
+    let q = some()
+    let a = read(r#"{"model":"m","answers":{"needs":{"type":"noul","noul":0.97},"tool":{"type":"choice","choice":"fetch","confidence":0.8,"probabilities":{"fetch":0.9,"none":0.1}}}}"#, q) ?? []
+    assert a.len() == 2 && a[0] is .Choice { name: "fetch", p } && p == 0.8 && a[1].yes() is .Some(y) && y == 0.97
+    // Without a confidence, its first choice is as sure as it is likely.
+    let b = read(r#"{"answers":{"tool":{"type":"choice","choice":"none","probabilities":{"fetch":0.3,"none":0.7}}}}"#, q) ?? []
+    assert b[0] is .Choice { name: "none", p } && p == 0.7 && b[1] is .None
+    // As OpenAI answers.
+    let c = read(r#"{"answers":[{"type":"choice","name":"tool","choice":"fetch","probabilities":[{"value":"none","probability":0.2},{"value":"fetch","probability":0.8}]},{"type":"predicate","name":"needs","probability":0.25}]}"#, q) ?? []
+    assert c[0] is .Choice { name: "fetch", p } && p == 0.8 && c[1].yes() is .Some(y) && y == 0.25
+    let d = read(r#"{"answers":[{"type":"refusal","name":"tool"}]}"#, q) ?? []
+    assert d[0] is .None && d[1] is .None
+    // Made up, out of range, of the wrong kind, or no answer at all.
+    for x in [r#"{"answers":{"tool":{"choice":"rm","confidence":1},"needs":{"noul":1.5}}}"#, r#"{"answers":{"tool":{"choice":"fetch"},"needs":{"noul":"yes"}}}"#, r#"{"answers":{"tool":"fetch","needs":1}}"#] {
+        let e = read(x, q) ?? []
+        assert e.len() == 2 && e[0] is .None && e[1] is .None
+    }
+    for x in ["", "no", "[]", "{}", "{\"answers\":"] { assert read(x, q) is .None }
+}
+
+test "of many models, the open ones that anyone may run come first" {
+    assert ids(r#"{"data":[{"id":"a"},{"name":"b"},"c",{"x":1}]}"#) == ["a", "b", "c"] && ids(r#"{"models":[{"name":"jev-latest"}]}"#) == ["jev-latest"] && ids(r#"["x"]"#) == ["x"] && ids("<html>").len() == 0
+    let all: Vec<str> = ["typesafe/jev-latest", "openai/gpt-6-luna-decisions", "llmtech/decider-2b-fp8", "nvidia/nemotron-3.5-decision-8b", "eu-jev/eu-jeff-1.0.0", "eu-jev/eu-jeff-latest", "clef"]
+    all.sort_by({ a, b => key(a).cmp(key(b)) })
+    assert all[0] == "eu-jev/eu-jeff-latest" && all[1] == "eu-jev/eu-jeff-1.0.0" && all[2].contains("nemotron") && all[3].contains("decider") && all[4].contains("jev") && all[6] == "clef"
+    // In a list of models of all kinds, only a name that says it.
+    for x in ["hf.co/x/NVIDIA-Nemotron-3.5-Decision-8B-GGUF:Q4", "jeff:latest", "jev-mini"] { assert decides(x) }
+    for x in ["llama3.3", "nomic-embed-text", "clef", "nvidia/nemotron-super-49b"] { assert !decides(x) }
+}
+
+test "of a long text, the start and the end stay" {
+    assert ends("short", 100) == "short"
+    let s = ends("${"ä".repeat(3000)}END", 300)
+    assert s.len() < 320 && s.starts_with("ää") && s.ends_with("äEND") && s.contains("[...]")
+}

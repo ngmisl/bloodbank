@@ -12,6 +12,8 @@ pub enum Kind {
     Number { from: u64, to: u64, unit: str, some: Vec<u64>, off: bool }
     /// A model, as in service/model.
     Model
+    /// One of these words, or a model.
+    Either { all: Vec<(str, str)> }
     /// How hard a model thinks.
     Level
 }
@@ -45,6 +47,8 @@ pub fn items() -> Vec<Item> {
         Item { name: "cells_model", key: "cells_model", kind: .Model, usual: "the same", about: "the model of the cells, such as a cheaper one. Else the same as in the conversation" }
         Item { name: "cells_think", key: "cells_think", kind: .Level, usual: "the same", about: "how hard the cells think. Else the same as in the conversation" }
         Item { name: "cells_minutes", key: "cells_minutes", kind: .Number { from: 1, to: 240, unit: "min", some: [5, 10, 20, 30, 60, 120], off: false }, usual: "30", about: "how long one cell may take" }
+        Item { name: "decide", key: "decide", kind: .Either { all: [("auto", "the best one that your services have"), ("off", "none")] }, usual: "auto", about: "a small decision model such as Jeff, Nemotron or Jev. It says which tool fits, whether a small model is enough, and whether a step is what you asked for" }
+        Item { name: "small", key: "small", kind: .Either { all: [("auto", "claude/haiku while you work with claude, else none"), ("off", "your model answers everything")] }, usual: "auto", about: "the model for simple messages that need no large one. The decision model says which these are" }
         Item { name: "output", key: "output", kind: .Number { from: 1000, to: 50000, unit: "tokens", some: [2000, 4000, 6000, 10000, 20000], off: false }, usual: "6000", about: "how much the model reads of one tool's output. The rest stays in a file" }
         Item { name: "net", key: "net", kind: .Words { all: [("ask", "you are asked"), ("always", "without a question, in every project")] }, usual: "ask", about: "the internet for commands and pages" }
         Item { name: "look", key: "look", kind: .Words { all: [("auto", "as your terminal is"), ("dark", "for a dark terminal"), ("light", "for a light terminal")] }, usual: "auto", about: "the colours of the full screen", when: .NextStart }
@@ -66,7 +70,8 @@ pub fn value_of(s: Settings, name: str) -> str {
     match name {
         "model" => s.model.clone(), "think" => s.effort.clone(), "context" => number(s.context), "memory" => if s.memory { "on" } else { "off" }
         "cells" => s.cells.clone(), "cells_at_once" => number(s.cells_at_once), "cells_model" => s.cells_model.clone(), "cells_think" => s.cells_think.clone()
-        "cells_minutes" => number(s.cells_minutes), "output" => number(s.output), "net" => s.net.clone(), "look" => s.look.clone(), _ => ""
+        "cells_minutes" => number(s.cells_minutes), "output" => number(s.output), "net" => s.net.clone(), "look" => s.look.clone()
+        "decide" => s.decide.clone(), "small" => s.small.clone(), _ => ""
     }
 }
 
@@ -84,6 +89,7 @@ pub fn Item.choices(i: Item) -> str {
         .Switch => "on or off"
         .Number { from, to, unit, off, .. } => "$from to $to${if unit.is_empty() { "" } else { " $unit" }}${if off { ", or off" } else { "" }}"
         .Model => "service/model, claude or codex, or default"
+        .Either { all } => "${std.text.join(all.map({ a => a.0.clone() }), ", ")} or service/model"
         .Level => "low, medium, high and so on, or default"
     }
 }
@@ -107,6 +113,7 @@ pub fn Item.read(i: Item, word: str) -> Option<str> {
             if n >= from && n <= to { .Some("$n") } else { .None }
         }
         .Model => .Some(std.json.encode(w))
+        .Either { all } => if all.any({ a => a.0 == l }) { .Some(std.json.encode(l)) } else if w.contains("/") && !w.contains(" ") { .Some(std.json.encode(w)) } else { .None }
         .Level => if bloodbank.models.level_rank(l) > 0 { .Some(std.json.encode(l)) } else { .None }
     }
 }

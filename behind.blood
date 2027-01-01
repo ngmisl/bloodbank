@@ -57,6 +57,11 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
         return .Models { service: "", all, why: if all.len() == 0 { "Nothing is set up yet. Leave, and start with: bloodbank login" } else { "" } }
     }
     let why = ""
+    if service == bloodbank.window.DECIDERS {
+        let found = try { bloodbank.decide.all(config_dir(), s, s.model)? } catch { bloodbank.models.Trouble { .. } => [] }
+        for name in found { all.push(bloodbank.screen.Choice { name: name.clone() }) }
+        return .Models { service: service.clone(), all, why: if all.len() == 0 { "None of your services has one. Free to run yourself, or with a key: see the README" } else { "" } }
+    }
     try {
         for p in bloodbank.models.PROGRAMS {
             if service == p {
@@ -98,6 +103,7 @@ priv fn behind_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, st
         let g = gate_for(o, s, project, true)
         if !o.yes { g.way = .Window }
         let k = kit(s, o.net, mut show)?
+        k.decides = deciding(s, !o.yes)
         let r = serve_window(mut o, mut s, mut g, mut k, mut show, watch)
         k.stop()
         r

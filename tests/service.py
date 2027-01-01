@@ -21,6 +21,8 @@ class Service:
         self.wrong, self.seen, self.tries, self.kept = [], [], {}, {}
         # How often the past of a conversation may change: once for each shake that a test wants.
         self.shakes = 0
+        # The small decision models: which there are, how they answer (see decide), what they were asked, and under which address.
+        self.deciders, self.answer, self.asked, self.at = [], None, [], "systemone"
         self.lock = threading.Lock()
         me = self
 
@@ -54,6 +56,7 @@ class Service:
         if path == "/away": return self.send(h, 302, "", more={"Location": "http://other.example/page"})
         if path == "/search": return self.send(h, 200, json.dumps({"results": [{"title": "One <b>hit</b>", "url": "https://one.example/", "content": "asked: " + h.path.split("q=")[1].split("&")[0]}, {"title": "Two", "url": "https://two.example/", "content": "second"}]}))
         if not self.may(h): return
+        if path.endswith("/decision-models") and self.deciders: return self.send(h, 200, json.dumps({"data": [{"id": x} for x in self.deciders]}))
         if path.endswith("/models"): return self.send(h, 200, json.dumps({"object": "list", "data": [{"id": "small", "context_length": 9000, "capabilities": {"reasoning": False}, "architecture": {"input_modalities": ["text"]}}, {"id": "big", "architecture": {"input_modalities": ["text", "image"]}, "context_length": 200000, "name": "The big one", "reasoning": {"supported_efforts": LEVELS["big"][::-1], "default_effort": "medium", "mandatory": False}}, {"id": "mute", "context_length": 200000}]}))
         if "/models/" in path:
             id = path.split("/")[-1]; own = LEVELS.get(id, [])
@@ -72,6 +75,7 @@ class Service:
             q = json.loads(raw); return self.send(h, 200, json.dumps({"web": {"hits": [{"name": "Found " + q["words"], "href": "https://f.example/%d" % q["most"], "bits": ["a", "b"]}]}}) if h.headers.get("X-Token") == "search-key" else "{}")
         if not self.may(h): return
         b = json.loads(raw)
+        if h.path.endswith(("/systemone", "/decisions")): return self.decide(h, b, h.path.rsplit("/", 1)[1])
         wire = h.path.split("?")[0].rsplit("/", 1)[1]
         said, answers, tell = self.loosely(b) if self.program else {"completions": self.chat, "responses": self.responses, "messages": self.messages}[wire](b, h)
         self.seen.append((wire, b))
@@ -95,6 +99,27 @@ class Service:
         if self.program: turn = dict(turn, calls=[(("mcp__bloodbank__" + n if n in ("shell", "write", "fetch", "search") else n), a) for n, a in turn.get("calls", [])])
         if "status" in turn: code, body, more = turn["status"]; return self.send(h, code, json.dumps({"error": {"message": body}}), more=more)
         self.stream(h, wire, turn)
+
+    def decide(self, h, b, at):
+        """A decision model, as strict as the real ones. `answer` gives for the state and each question a number, a label with a number, or a status."""
+        if not self.answer or at != self.at: return self.send(h, 404, json.dumps({"error": {"message": "no such page"}}))
+        def bad():
+            if set(b) != {"model", "state", "questions"}: return "fields: %s" % sorted(b)
+            if not 1 <= len(b["questions"]) <= 8: return "how many questions"
+            for n, q in b["questions"].items():
+                c = q.get("criteria")
+                if q.get("type") not in ("choice", "noul") or set(q) != {"type", "instructions", "criteria"} or not q["instructions"]: return "question " + n
+                if q["type"] == "noul" and set(c) != {"true", "false"}: return "criteria of " + n
+                if q["type"] == "choice" and not 2 <= len(c) <= 64: return "%d choices" % len(c)
+        self.asked.append(b)
+        if bad(): self.wrong.append(("a decision", bad())); return self.send(h, 400, json.dumps({"error": {"message": bad()}}))
+        out = {}
+        for n, q in b["questions"].items():
+            a = self.answer(b["state"], n)
+            if type(a) is dict: return self.send(h, a["status"], json.dumps({"error": {"message": "no decision today"}}))
+            if q["type"] == "noul": out[n] = {"type": "noul", "noul": a}
+            else: out[n] = {"type": "choice", "choice": a[0], "probabilities": {k: a[1] if k == a[0] else 0.01 for k in q["criteria"]}, **({"confidence": a[1]} if len(b["questions"]) > 2 else {})}
+        self.send(h, 200, json.dumps({"model": b["model"], "answers": out, "usage": {"input_tokens": 1, "output_tokens": 0}}))
 
     def pictures(self, b):
         """Every picture in a request, as bytes, or what is wrong with it as text."""
@@ -160,9 +185,9 @@ class Service:
         if waiting: return said, n, "calls without answers"
         if m[0]["role"] != "system": return said, n, "no system"
         if said.startswith("strict") and "stream_options" in b: return said, n, ""
-        for t in b["tools"]:
+        for t in b.get("tools", []):
             if set(t["function"]["parameters"]) - {"type", "properties", "required", "additionalProperties"}: return said, n, "schema"
-        return said, n, self.same_start(json.dumps(m[1]["content"]), [m[0], b["tools"], b["model"]], m[1:])
+        return said, n, self.same_start(b["model"] + json.dumps(m[1]["content"]), [m[0], b.get("tools"), b["model"]], m[1:])
 
     def responses(self, b, h):
         said, n, waiting = "", 0, []
@@ -180,7 +205,7 @@ class Service:
             if k == "reasoning" and not x.get("encrypted_content"): return said, n, "item not found, store is false"
         if waiting: return said, n, "No tool output found for function call"
         if b.get("store") is not False or "messages" in b or "max_tokens" in b: return said, n, "fields"
-        return said, n, self.same_start(json.dumps(b["input"][0]["content"]), [b["instructions"], b["tools"], b["model"]], b["input"])
+        return said, n, self.same_start(b["model"] + json.dumps(b["input"][0]["content"]), [b["instructions"], b.get("tools"), b["model"]], b["input"])
 
     def messages(self, b, h):
         if h.headers.get("anthropic-version") != "2026-10-21": return "", 0, "version"
@@ -205,7 +230,7 @@ class Service:
                     if type(y["input"]) is not dict: return said, n, "input should be an object"
         if waiting: return said, n, "calls without answers"
         if not b.get("max_tokens"): return said, n, "max_tokens"
-        return said, n, self.same_start(json.dumps(b["messages"][0]), [b["system"], b["tools"], b["model"]], b["messages"])
+        return said, n, self.same_start(b["model"] + json.dumps(b["messages"][0]), [b["system"], b.get("tools"), b["model"]], b["messages"])
 
     def thinks(self, said): return any(t.get("thought") for t in self.scripts.get((said.split() or [""])[0], []) if type(t) is dict)
 

@@ -230,6 +230,7 @@ priv fn welcome(w: Window, mut v: tui.View<Msg>, l: Look, width: u64, room: u64)
 priv fn Window.asked_rows(w: Window, width: u64, most: u64) -> Vec<Row> {
     let .Some(a) = w.ask else { return [] }
     let all: Vec<Row> = []
+    if !a.doubt.is_empty() { for r in wrap([bit(bloodbank.screen.plain(a.doubt), .Warn)], width) { all.push(row(r.clone())) } }
     let what = bloodbank.screen.plain(a.what.trim())
     let at = what.find("\n") ?? what.len()
     for r in wrap([bit("May it ${what[0..at]}${if what[0..at].ends_with("?") { "" } else { "?" }}", .Text)], width) { all.push(row(r.clone())) }
@@ -371,7 +372,7 @@ priv fn list(mut w: Window, mut v: tui.View<Msg>, l: Look, wide_: u64, high: u64
     let values: u64 = 0
     for i in fit { values = std.num.max<u64>(values, wide(w.list.all[i].value)) }
     values = std.num.min<u64>(values, 24)
-    let now = if w.menu == .Setting { match w.meant() { .Some(s) => if s.value.is_empty() { "default" } else { s.value.clone() }, _ => "" } } else { "" }
+    let now = if !w.setting.is_empty() { match w.meant() { .Some(s) => if s.value.is_empty() { "default" } else { s.value.clone() }, _ => "" } } else { "" }
     v.overlay("menu", over(l, width)) { mut v =>
         edge(mut v, l, title, width, 0, true, .Faint)
         for r in rows { framed(mut v, l, r, width, 0, .Faint) }
@@ -379,7 +380,7 @@ priv fn list(mut w: Window, mut v: tui.View<Msg>, l: Look, wide_: u64, high: u64
             let c = w.list.all[fit[i]]
             let on = i == at
             let bits: Vec<Bit> = []
-            let mark: str = if w.menu == .Levels { if (if c.name == "default" { w.effort.is_empty() } else { c.name == w.effort }) { "● " } else { "  " } } else if w.menu == .Models && !w.list.service.is_empty() { if c.name == w.model { "● " } else { "  " } } else if w.menu == .Setting { if c.name == now { "● " } else { "  " } } else { "" }
+            let mark: str = if w.menu == .Levels { if (if c.name == "default" { w.effort.is_empty() } else { c.name == w.effort }) { "● " } else { "  " } } else if w.menu == .Models && !w.list.service.is_empty() { if c.name == (if w.setting.is_empty() { w.model } else { now }) { "● " } else { "  " } } else if w.menu == .Setting { if c.name == now { "● " } else { "  " } } else { "" }
             if !mark.is_empty() { bits.push(bit(mark, .Good)) }
             if w.menu == .Levels { for b in bars(c.name) { bits.push(b.clone()) }; bits.push(bit("  ", .Text)) }
             if w.menu == .Talks { bits.push(bit(cut(c.about, inner), if on { .Title } else { .Text }, on)) } else {

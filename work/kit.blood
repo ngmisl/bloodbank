@@ -15,6 +15,10 @@ pub linear struct Kit {
     searched: bool = false
     /// How full a conversation gets before it is cleaned, in percent of what the model can hold. 0: only when it must be.
     context: u64 = 0
+    /// The small model that looks at messages and steps first.
+    decides: bloodbank.decide.Deciding = bloodbank.decide.Deciding {}
+    /// The model for simple messages: auto, off, or service/model.
+    small: str = "off"
 }
 
 pub fn Kit.new(move host: bloodbank.hands.Host, clojure: bool, move config: str, move searches: Vec<bloodbank.settings.Search>, move others: Vec<bloodbank.others.Server>) -> Kit {
@@ -68,13 +72,19 @@ pub fn in_short(name: str, args: str) -> str {
     "$name ${bloodbank.models.first_chars(first, 160)}".trim().clone()
 }
 
+/// Whether a step beyond the cage may happen. The small model says first whether it fits what the user asked for.
+priv fn Kit.may(mut k: Kit, rule: str, what: str) -> bool needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let doubt = k.decides.doubt(k.config, what)
+    bloodbank.models.Face.may(rule, what, doubt)
+}
+
 pub fn Kit.call(mut k: Kit, name: str, args: str) -> bloodbank.hands.Answer needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let whole = try { let d = std.json.Doc.parse(args)?; d.root().is_object() } catch { _ => false }
     if !whole { return bad("{\"INVALID_JSON\": ${std.json.encode(bloodbank.models.first_chars(args, 2000))}}") }
     for t in bloodbank.hands.tools(k.clojure) {
         if t.name != name { continue }
         if bloodbank.hands.asks(k.host, name, args) is .Some(a) {
-            if !bloodbank.models.Face.may(a.rule, a.what) { return bad("the user did not allow this. Go on without it, or tell them why it is needed") }
+            if !k.may(a.rule, a.what) { return bad("the user did not allow this. Go on without it, or tell them why it is needed") }
         }
         return bloodbank.hands.call(k.host, name, args)
     }
@@ -85,7 +95,7 @@ pub fn Kit.call(mut k: Kit, name: str, args: str) -> bloodbank.hands.Answer need
         let .Some(j) = at else { continue }
         let server = k.others.view_linear()[i].name.clone()
         let tool = k.others.view_linear()[i].names[j].clone()
-        if !bloodbank.models.Face.may("mcp:$server/$tool", "use $tool of $server?\n${bloodbank.models.first_chars(args, 2500)}") { return bad("the user did not allow this") }
+        if !k.may("mcp:$server/$tool", "use $tool of $server?\n${bloodbank.models.first_chars(args, 2500)}") { return bad("the user did not allow this") }
         let (text, failed) = k.others[i].call(j, args)
         return bloodbank.hands.shorten(k.host, text, failed)
     }
@@ -140,7 +150,7 @@ priv fn Kit.connect(mut k: Kit, args: str) -> bloodbank.hands.Answer needs { blo
     let sends = bloodbank.web.sends(a.search)
     for name in sends { if (std.sys.Env.var(name) ?? "").trim().is_empty() { return bad("the environment has no $name. The user can set it before starting BloodBank") } }
     let keys = if sends.len() == 0 { "" } else { "\nIt gets the value of ${std.text.join(sends, ", ")} with every search." }
-    if !bloodbank.models.Face.may("connect:$host", "search the web with ${a.search.name} at $host from now on?$keys\n${a.search.url}") { return bad("the user did not allow this") }
+    if !k.may("connect:$host", "search the web with ${a.search.name} at $host from now on?$keys\n${a.search.url}") { return bad("the user did not allow this") }
     match look(k, a.search, a.words, 5) {
         .Ok(f) => {
             if f.len() == 0 { return bad("it answered, but with no results, or none has something at ${a.search.link}. Nothing was kept. Try another test query, or correct the paths") }

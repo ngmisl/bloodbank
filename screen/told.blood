@@ -32,7 +32,7 @@ pub enum Told {
     Result { how: str = "", text: str = "", bad: bool = false }
     Sums { input: u64, cached: u64, output: u64, before: u64, after: u64, used: u64, window: u64, branch: str = "" }
     /// It waits for a yes or no.
-    Ask { rule: str, what: str }
+    Ask { rule: str, what: str, doubt: str = "" }
     /// How hard the model can think. `known`: the service says so itself.
     Levels { model: str, now: str, all: Vec<Choice>, usual: str = "", known: bool = false }
     /// The models of a service, or the services if it has no name. `why`: there are none, and this is the reason.

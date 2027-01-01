@@ -7,7 +7,8 @@ fn told_settings(mut w: Window, context: str, said: str) {
         bloodbank.screen.Setting { name: "think", value: "", shown: "default", about: "how hard it thinks", kind: "level" }
         bloodbank.screen.Setting { name: "context", value: context.clone(), shown: "$context %", about: "how full it gets", kind: "number", all: [c("40", "%"), c("45", "%"), c("50", "%"), c("off", "")], fits: "20 to 80 %, or off" }
         bloodbank.screen.Setting { name: "memory", value: "on", shown: "on", about: "keeps what matters", kind: "words", all: [c("on", ""), c("off", "")] }
-        bloodbank.screen.Setting { name: "cells_model", value: "", shown: "the same", about: "the model of the cells", kind: "model" }
+        bloodbank.screen.Setting { name: "cells_model", value: "", shown: "the same", about: "the model of the cells", kind: "model", all: [bloodbank.screen.Choice { name: "default", about: "the same as the conversation" }] }
+        bloodbank.screen.Setting { name: "decide", value: "auto", shown: "auto", about: "a small decision model", kind: "model", all: [bloodbank.screen.Choice { name: "auto" }, bloodbank.screen.Choice { name: "off" }] }
     ]
     let _ = w.told(.Settings { all, said: said.clone() })
     let _ = w.told(.Ready)
@@ -93,6 +94,20 @@ test "models from the settings count for good, and the cells may have their own"
     assert see(mut w, 100, 30).contains("the same as the conversation")
     let _ = enter(mut w)
     assert sent(mut w) == "{\"Set\":{\"name\":\"cells_model\",\"value\":\"default\"}}"
+    told_settings(mut w, "45", "")
+    let _ = w.told(.Ready)
+    w.out = []
+    // The decision model: a word, or one of the models that the agent finds.
+    w.list.at = 5
+    let _ = enter(mut w)
+    assert sent(mut w) == "{\"Models\":{\"service\":\"decision models\"}}"
+    let _ = w.told(.Models { service: "decision models", all: [bloodbank.screen.Choice { name: "nano/eu-jeff" }] })
+    let _ = w.told(.Ready)
+    let page = see(mut w, 100, 30)
+    assert page.contains("● auto") && page.contains("off") && page.contains("nano/eu-jeff")
+    w.list.at = 2
+    let _ = enter(mut w)
+    assert sent(mut w) == "{\"Set\":{\"name\":\"decide\",\"value\":\"nano/eu-jeff\"}}"
 }
 
 test "/set changes one without a menu" {

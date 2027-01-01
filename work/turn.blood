@@ -6,6 +6,7 @@ pub fn Talk.fresh_start(mut t: Talk, k: Kit, w: bloodbank.models.Wire, note: str
     let h = t.head.clone()
     h.mark = stamp.clone()
     h.title = t.title()
+    h.said = user_words(t)
     let next = Talk.new(std.path.parent(t.file) ?? ".", move h)?
     next.take_over(k, w, "$note\n\nGo on with it now.")?
     t.moved_to(move next)?
@@ -57,13 +58,14 @@ pub fn new_mark() -> str needs { std.sys.Clock, std.sys.Random } {
     "${std.time.format_civil(std.time.at_offset(now, 0), "%Y%m%d-%H%M%S")}-${part[1..10]}-${std.enc.hex_32(std.hash.blake3(some))[0..6]}"
 }
 
-/// Everything until the model has nothing more to do. Gives its last words.
-pub fn turn(mut t: Talk, mut e: Engine, mut k: Kit, text: str, mut show: bloodbank.screen.Screen) -> str
+/// Everything until the model has nothing more to do. Gives its last words. `hint` goes to the model with the words of
+/// the user.
+pub fn turn(mut t: Talk, mut e: Engine, mut k: Kit, text: str, hint: str, mut show: bloodbank.screen.Screen) -> str
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.models.Trouble, Lost } {
     let w = e.provider.wire
     let file = "${t.file}.ask"
     defer quiet_remove(file)
-    let (item, size) = message(k, w, t.head.blind, meant(text), std.u64.MAX)
+    let (item, size) = message(k, w, t.head.blind, "${meant(text)}$hint", std.u64.MAX)
     if t.head.blind && bloodbank.sight.named(k.host.out, meant(text)).len() > 0 { show.note("This model takes no pictures. It gets the text in them.") }
     t.add(Line { who: "user", text: text.clone(), items: [item] })?
     t.fresh += size

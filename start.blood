@@ -21,6 +21,7 @@ pub const HELP: str = """
     bloodbank use SERVICE/MODEL      the model for next time
     bloodbank think [LEVEL]          how hard it thinks from now on. Without a level: what there is
     bloodbank set [NAME VALUE]       everything that can be set, and changing it
+    bloodbank decide ["TEXT"]        the small decision model, and what it says about a message
 
     bloodbank add clojure            let the agent write Clojure scripts: fetches Babashka
     bloodbank doctor                 what works on this computer, and what to do about the rest
@@ -114,6 +115,7 @@ priv fn available(s: bloodbank.settings.Settings) -> Vec<(str, str)> needs { std
     if !program("codex").is_empty() { out.push(("codex", "with your ChatGPT plan or key, through OpenAI's own program")) }
     let all: Vec<bloodbank.settings.Service.Here> = bloodbank.settings.services(config_dir(), s) ?? []
     for h in all {
+        if bloodbank.models.only_decides(h.name) { continue }
         if h.key is .Some(k) { out.push(("${h.name}/...", if k.from == "saved" { "with the key that you saved" } else { "with the key in ${k.from}" })) } else if h.own { out.push(("${h.name}/...", "from your settings")) }
     }
     out
@@ -149,6 +151,7 @@ priv fn kit(s: bloodbank.settings.Settings, net: bool, mut show: bloodbank.scree
     h.max = s.output
     let k = bloodbank.work.Kit.new(move h, !program("bb").is_empty(), config, searches, move others)
     k.context = s.context
+    k.small = s.small.clone()
     k
 }
 
@@ -220,6 +223,9 @@ priv fn picture_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.
 priv fn task(o: Options, s: bloodbank.settings.Settings, words: str, mut show: bloodbank.screen.Screen) -> u8
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
     let k = try { kit(s, o.net, mut show)? } catch { std.sys.IoError { kind, path } => { if kind != .Denied { tell("$path: $kind") }; return 2 } }
+    k.decides = deciding(s, !o.yes)
+    // Who names a model for one task means that one.
+    if !o.model.is_empty() { k.small = "off" }
     let code: u8 = try {
         let old: Option<bloodbank.work.Talk> = .None
         if o.again { match last_talk(k.host.site.project) { .Ok(t) => old = .Some(move t), .Err(why) => fail bloodbank.settings.Wrong { why } } }
@@ -244,9 +250,28 @@ struct Mind { engine: bloodbank.work.Engine, program: Option<bloodbank.work.Prog
 /// One message of the user and everything that follows from it.
 priv fn speak(mut t: bloodbank.work.Talk, mut m: Mind, mut k: bloodbank.work.Kit, words: str, mut show: bloodbank.screen.Screen) -> str
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { bloodbank.models.Trouble, bloodbank.work.Lost } {
+    let text = bloodbank.work.meant(words)
+    k.decides.said = "${bloodbank.work.user_words(t)}\n\n$text"
+    // A picture or a long text is no small thing, and what is a task of its own needs no hint.
+    let small = if text != words || words.len() > 2000 || bloodbank.sight.named(k.host.out, words).len() > 0 { "" } else { small_name(k.small, t.head.model) }
+    let a = if text != words { bloodbank.work.Ahead {} } else { bloodbank.work.look_ahead(t, mut k, words, !small.is_empty(), mut show)? }
+    let wire = if m.program is .Some(_) { bloodbank.models.Wire.Chat } else { m.engine.provider.wire }
+    if !small.is_empty() && a.simple >= 0.85 && a.needs <= 0.3 { if small_answer(mut t, mut k, wire, small, words, mut show)? is .Some(said) { return said } }
+    if !a.tool.is_empty() { show.note("Hint for the model: ${a.tool}") }
     match m.program {
-        .Some(p) => bloodbank.work.program_turn(mut t, p, "${store(t.head.project)}/ask-${std.sys.Process.pid()}", words, mut show)?
-        _ => bloodbank.work.turn(mut t, mut m.engine, mut k, words, mut show)?
+        .Some(p) => {
+            let dir = "${store(t.head.project)}/ask-${std.sys.Process.pid()}"
+            // Its tools run in a BloodBank of their own, which has to know what the user said.
+            if k.decides.wary && a.known {
+                try {
+                    std.sys.Fs.make_dir_all(dir)?
+                    bloodbank.settings.private_file("$dir/said", k.decides.said)?
+                    bloodbank.settings.private_file("$dir/decider", k.decides.name(k.config, t.head.model, mut show)?)?
+                } catch { std.sys.IoError { kind, path } => fail bloodbank.work.Lost { why: "$path: $kind" }, _ => ? }
+            }
+            bloodbank.work.program_turn(mut t, p, dir, words, a.hint(p.searches), mut show)?
+        }
+        _ => bloodbank.work.turn(mut t, mut m.engine, mut k, words, a.hint(false), mut show)?
     }
 }
 
@@ -293,6 +318,8 @@ priv fn mcp_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.s
             let k = kit(s, net, mut quiet)?
             // The makers' programs search themselves if the user has nothing.
             k.searched = !above.is_empty() && k.searches.len() == 0
+            k.decides = deciding(s, !above.is_empty())
+            k.decides.above = above.clone()
             let about = if above.is_empty() { bloodbank.work.manners(place(k.host, k.clojure, false)) } else { "" }
             let r: Result<(), str> = try { bloodbank.work.serve(mut k, about, { a => if !above.is_empty() { bloodbank.gate.tell(above, bloodbank.gate.Did { before: a.before, after: a.after, note: a.note.clone() }) } })?; .Ok(()) } catch { mcp.Error { message, .. } => .Err(message), mcp.stdio.Error { message, .. } => .Err(message) }
             k.stop()
@@ -344,6 +371,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     let mark = bloodbank.work.new_mark()
     let head = bloodbank.work.Head {
         started: mark.clone(), project: k.host.site.project.clone(), model: name.clone()
+        said: match old { .Some(was) => bloodbank.work.user_words(was), _ => "" }
         system: bloodbank.work.prompt(place(k.host, k.clojure, person)), tools: [], window: 200000, longest: 0, thinks: false, mark
     }
     if c.provider is .Some(p) {

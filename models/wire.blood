@@ -45,6 +45,8 @@ pub struct Frame {
     thinks: bool = false
     /// Names the conversation for the service's cache.
     mark: str = ""
+    /// How often to try when the service is busy or the line breaks.
+    tries: u64 = 6
 }
 
 pub struct Call { id: str, name: str, args: str }
@@ -83,6 +85,15 @@ fn q(s: str) -> str { std.json.encode(s) }
 
 /// What the user said.
 pub fn said(w: Wire, text: str) -> str { "{\"role\":\"user\",\"content\":${q(text)}}" }
+
+/// An answer that came from elsewhere, as if this model had given it.
+pub fn answered_with(w: Wire, text: str) -> str {
+    match w {
+        .Chat => "{\"role\":\"assistant\",\"content\":${q(text)}}"
+        .Responses => "{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":${q(text)},\"annotations\":[]}]}"
+        .Messages => "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${q(text)}}]}"
+    }
+}
 
 /// A picture, ready to be sent: what it is called, its kind such as `image/png`, and itself in base64.
 pub struct Shown { words: str, kind: str, data: str }
@@ -261,7 +272,7 @@ pub struct Stream {
     trouble: str = ""
 }
 
-priv fn text_of(n: std.json.DocNode, key: str) -> str { match n.get(key) { .Some(v) => v.as_str() ?? "", _ => "" } }
+pub fn text_of(n: std.json.DocNode, key: str) -> str { match n.get(key) { .Some(v) => v.as_str() ?? "", _ => "" } }
 priv fn count_of(n: std.json.DocNode, key: str) -> u64 { match n.get(key) { .Some(v) => v.as_u64() ?? 0, _ => 0 } }
 pub fn raw(n: std.json.DocNode) -> str { std.text.from_utf8_lossy(n.raw_bytes()) }
 

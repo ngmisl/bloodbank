@@ -4,6 +4,9 @@ namespace bloodbank.models
 
 pub struct Known { name: str, base: str, wire: Wire, keys: Vec<str>, page: str }
 
+/// Services that only decide, and never write a text. See `bloodbank.decide`.
+pub fn only_decides(name: str) -> bool { name == "eu-jev" || name == "typesafe" }
+
 /// Programs that bring a subscription along. They sign in themselves, and BloodBank never sees what they get.
 pub const PROGRAMS: [str; 2] = ["claude", "codex"]
 
@@ -25,6 +28,9 @@ pub fn known() -> Vec<Known> {
         ("moonshot", "https://api.moonshot.ai/v1", .Chat, "MOONSHOT_API_KEY", "platform.moonshot.ai/console/api-keys")
         ("zai", "https://api.z.ai/api/paas/v4", .Chat, "ZAI_API_KEY", "z.ai/manage-apikey/apikey-list")
         ("minimax", "https://api.minimax.io/v1", .Chat, "MINIMAX_API_KEY", "platform.minimax.io")
+        ("nvidia", "https://integrate.api.nvidia.com/v1", .Chat, "NVIDIA_API_KEY", "build.nvidia.com/settings/api-keys")
+        ("eu-jev", "https://eu-jev.com/v1", .Chat, "EU_JEV_API_KEY", "eu-jev.com")
+        ("typesafe", "https://api.typesafe.ai/v1", .Chat, "TYPESAFE_API_KEY", "typesafe.ai")
         ("ollama", "http://localhost:11434/v1", .Chat, "", "")
         ("lmstudio", "http://localhost:1234/v1", .Chat, "", "")
         ("llamacpp", "http://localhost:8080/v1", .Chat, "", "")

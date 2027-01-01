@@ -16,6 +16,7 @@ priv fn settings_shown(s: bloodbank.settings.Settings) -> str {
 /// One of them, with all that it can be.
 priv fn setting_shown(s: bloodbank.settings.Settings, i: bloodbank.settings.Item) -> str {
     let rows: Vec<str> = ["${i.name}: ${i.shown(s)}", i.about.clone(), "It can be ${i.choices()}."]
+    if i.kind is .Either { all } { for (w, about) in all { rows.push("${if w == bloodbank.settings.value_of(s, i.name) { "✓" } else { " " }} ${padded(w, 8)}$about") } }
     if i.kind is .Words { all } { let _ = try rows.pop(); for (w, about) in all { rows.push("${if w == bloodbank.settings.value_of(s, i.name) { "✓" } else { " " }} ${padded(w, 8)}$about") } }
     rows.push("Nobody has to set it. Then it is: ${i.usual}")
     std.text.join(rows, "\n")
@@ -25,6 +26,7 @@ priv fn setting_shown(s: bloodbank.settings.Settings, i: bloodbank.settings.Item
 priv fn changed(mut s: bloodbank.settings.Settings, i: bloodbank.settings.Item, word: str) -> str needs { std.sys.Env, std.sys.Fs } fails { bloodbank.settings.Wrong, std.sys.IoError } {
     // A name with a typo should not be noticed only by the next conversation.
     if i.kind is .Model { let w = word.trim(); if !w.is_empty() && w != "default" { let _ = bloodbank.settings.choose(config_dir(), s, w)? } }
+    if i.kind is .Either { .. } && word.contains("/") { if i.name == "decide" { let _ = bloodbank.decide.named(config_dir(), s, word.trim())? } else { let _ = bloodbank.settings.choose(config_dir(), s, word.trim())? } }
     s = bloodbank.settings.change(config_dir(), i, word)?
     "${i.name}: ${i.shown(s)}${i.when_said()}"
 }
@@ -63,11 +65,19 @@ priv fn set_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.s
 }
 
 /// Makes the settings count for a conversation that is going on, as far as they can.
-priv fn take_on(s: bloodbank.settings.Settings, o: Options, model: str, mut k: bloodbank.work.Kit, mut g: bloodbank.gate.Gate, mut m: Mind) needs { std.sys.Process } {
+priv fn take_on(s: bloodbank.settings.Settings, o: Options, model: str, mut k: bloodbank.work.Kit, mut g: bloodbank.gate.Gate, mut m: Mind) needs { std.sys.Env, std.sys.Process } {
     if m.program is .Some(p) && k.context != s.context { let now = p.clone(); bloodbank.work.cleans_at(mut now, model, s.context); m.program = .Some(move now) }
     k.host.max = s.output
     k.context = s.context
     g.rules = rules_of(o, s)
+    if k.decides.want != s.decide { k.decides = deciding(s, !o.yes) }
+    k.small = s.small.clone()
+}
+
+/// The small model that looks at everything first, as the user set it.
+priv fn deciding(s: bloodbank.settings.Settings, wary: bool) -> bloodbank.decide.Deciding needs { std.sys.Env, std.sys.Process } {
+    let pid = std.sys.Process.pid()
+    bloodbank.decide.Deciding { want: s.decide.clone(), kept: "${data_dir()}/decider.json", file: "${state_dir()}/decide-$pid.json", wary }
 }
 
 priv fn rules_of(o: Options, s: bloodbank.settings.Settings) -> Vec<str> {
@@ -89,7 +99,8 @@ priv fn settings_told(s: bloodbank.settings.Settings, said: str) -> bloodbank.sc
                 if off { choices.push(bloodbank.screen.Choice { name: "off" }) }
                 "number"
             }
-            .Model => "model"
+            .Model => { if i.name != "model" { choices.push(bloodbank.screen.Choice { name: "default", about: i.usual.clone() }) }; "model" }
+            .Either { all: words } => { for (w, about) in words { choices.push(bloodbank.screen.Choice { name: w.clone(), about: about.clone() }) }; "model" }
             .Level => {
                 choices.push(bloodbank.screen.Choice { name: "default", about: i.usual.clone() })
                 for l in bloodbank.models.LEVELS { choices.push(bloodbank.screen.Choice { name: l.clone(), about: bloodbank.models.level_about(l) }) }

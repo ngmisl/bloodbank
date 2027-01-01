@@ -1,0 +1,76 @@
+namespace bloodbank.work
+
+// Before the large model starts, a small one may look at the message: which tool fits, and whether a small model could
+// answer it. It gives a hint and never an order, because it is often right and not always.
+
+/// What the small one thinks of a message. The numbers go from 0 to 1.
+pub struct Ahead {
+    /// The tool that fits, if one stands out.
+    tool: str = ""
+    /// How likely it is that the answer needs a tool.
+    needs: f64 = 1.0
+    /// How likely it is that a small model could give the answer.
+    simple: f64 = 0.0
+    /// Whether anybody has looked at all.
+    known: bool = false
+}
+
+/// The tools that every task may need. A hint at one of them would say nothing.
+priv const USUAL: [str; 4] = ["shell", "read", "write", "edit"]
+priv const NONE: str = "no_tool"
+priv const HERE: str = "project_files_and_commands"
+
+/// The tools to choose from: at most so many, those whose words are in the message first.
+fn to_choose(tools: [bloodbank.hands.Tool], text: str, most: u64) -> Vec<(str, str)> {
+    let words = bloodbank.decide.ends(text, 4000).lower()
+    let scored: Vec<(u64, str, str)> = []
+    for t in tools {
+        if USUAL.to_vec().contains(t.name) { continue }
+        let n: u64 = 0
+        let all = "${t.name.replace("_", " ")} ${t.about}".lower()
+        for w in std.text.split_whitespace(all) { if w.len() > 3 && words.contains(w) { n += 1 } }
+        scored.push((n, t.name.clone(), bloodbank.models.first_chars(t.about, 200)))
+    }
+    if scored.len() > most { scored.sort_by({ a, b => b.0.cmp(a.0) }) }
+    let out: Vec<(str, str)> = [(HERE, "Read, search or change files of the project, run commands, write and test code"), (NONE, "The assistant can answer with words alone")]
+    for (_, name, about) in scored { if out.len() < most { out.push((name.clone(), about.clone())) } }
+    out
+}
+
+/// Lets the small model look at a message. `small`: whether a small model could answer at all.
+pub fn look_ahead(t: Talk, mut k: Kit, text: str, small: bool, mut show: bloodbank.screen.Screen) -> Ahead
+needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.models.Trouble } {
+    if k.decides.name(k.config, t.head.model, mut show)?.is_empty() { return Ahead {} }
+    let before = ""
+    for i in (if t.lines.len() > 6 { t.lines.len() - 6 } else { 0 })..t.lines.len() {
+        let l = t.lines[i]
+        if (l.who == "user" || l.who == "assistant") && !l.text.trim().is_empty() { before.push("${l.who}: ${bloodbank.decide.ends(l.text.trim(), 600)}\n") }
+    }
+    let state = "{\"said_before\":${std.json.encode(before.trim())},\"message\":${std.json.encode(bloodbank.decide.ends(text, 8000))}}"
+    let questions: Vec<bloodbank.decide.Question> = [
+        bloodbank.decide.Question { name: "tool", ask: "A user sends this message to an assistant that works in the folder of a project. Which one of its tools helps most with the message?", kind: .Choice { all: to_choose(k.tools(), text, bloodbank.decide.MOST) } }
+        bloodbank.decide.Question { name: "needs_tool", ask: "Does the assistant need one of its tools for this message, rather than answering with words alone?", kind: .YesNo { yes: "It has to look at files, run something, or find something out", no: "It can answer from what it knows and from what was said" } }
+    ]
+    if small { questions.push(bloodbank.decide.Question { name: "simple", ask: "Could a small, cheap language model answer this message well, all by itself?", kind: .YesNo { yes: "It is small talk, general knowledge, a short translation, a rewording or the like, and the message alone is enough to answer it", no: "It is about the project, its files or its code, it builds on what was said before, or it needs tools, new facts or careful thinking" } }) }
+    let a = k.decides.ask(state, questions, mut show)?
+    if a.len() < 2 { return Ahead {} }
+    let out = Ahead { known: true, needs: a[1].yes() ?? 1.0, simple: if a.len() > 2 { a[2].yes() ?? 0.0 } else { 0.0 } }
+    // Only if both answers say the same.
+    if a[0] is .Choice { name, p } { if p >= 0.6 && out.needs >= 0.7 && name != NONE && name != HERE { out.tool = name.clone() } }
+    out
+}
+
+/// The hint for the large model. `own`: the program of the maker searches itself.
+pub fn Ahead.hint(a: Ahead, own: bool) -> str {
+    if a.tool.is_empty() { return "" }
+    let what = if a.tool == "search" && own { "web search" } else { "the tool ${a.tool}" }
+    "\n\n[From BloodBank, not from the user: a small decision model thinks that $what fits here. It may be wrong, so you decide.]"
+}
+
+/// What the user said in this conversation, and nobody else: for the check of steps beyond the cage.
+pub fn user_words(t: Talk) -> str {
+    let out: Vec<str> = []
+    if !t.head.said.is_empty() { out.push(t.head.said.clone()) }
+    for l in t.lines { if l.who == "user" { out.push(meant(l.text)) } }
+    bloodbank.decide.ends(std.text.join(out, "\n\n"), 8000)
+}

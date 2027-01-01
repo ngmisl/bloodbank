@@ -161,7 +161,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
     show.cleaned("Handover", 0, 0, "")
     let quiet = bloodbank.screen.Screen.silent()
     let wish = last_wish(t)
-    let notes = program_turn(mut t, p, dir, handover_words(words), mut quiet)?
+    let notes = program_turn(mut t, p, dir, handover_words(words), "", mut quiet)?
     t.lines.push(Line { who: "user", text: wish })
     handed(mut t, .Chat, k, notes, 0, mut show)?
 }
