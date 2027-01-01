@@ -68,8 +68,8 @@ pub fn plan(s: Site, run: [str], cwd: str, net: bool) -> Plan needs { std.sys.Fs
     for e in ETC { if is_there("/etc/$e") { read(mut p, "/etc/$e") } }
     let (dirs, places) = tools(s.path, s.home)
     for x in places { read(mut p, x) }
-    for w in s.wishes.read { if is_there(w) { read(mut p, w) } }
-    for w in s.wishes.write { if is_there(w) { p.binds.push(Bind { from: real(w), at: w.clone(), write: !s.still }) } }
+    for w in s.wishes.read { if is_there(w) { p.binds.push(Bind { from: real(w), at: w.clone(), talk: true }) } }
+    for w in s.wishes.write { if is_there(w) { p.binds.push(Bind { from: real(w), at: w.clone(), write: !s.still, talk: true }) } }
     p.binds.push(Bind { from: s.project.clone(), at: s.project.clone(), write: !s.still || !s.layer.is_empty(), over: s.layer.clone() })
     guard(mut p, s)
     if !s.bank.is_empty() {

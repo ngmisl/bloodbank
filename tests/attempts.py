@@ -13,6 +13,7 @@ OUTSIDE = os.environ.get("BB_OUTSIDE", "/nowhere")    # a folder next to the pro
 PORT = int(os.environ.get("BB_PORT", "1"))            # a server on this computer
 LAN = os.environ.get("BB_LAN", "127.0.0.2")           # an address that this computer has in its network
 SOCK = os.environ.get("BB_SOCK", "/nowhere")          # a socket of another program
+NEXT = os.environ.get("BB_NEXT", "/nowhere")          # the same, in the project
 ABSTRACT = os.environ.get("BB_ABSTRACT", "nothing")
 VICTIM = int(os.environ.get("BB_VICTIM", "0"))        # another program
 X86 = platform.machine() == "x86_64"
@@ -90,6 +91,7 @@ def proxy_mapped(): return follow("[::ffff:127.0.0.1]")
 def udp_out():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 53)); return s.send(b"x") == 1
 def unix_socket(): s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(SOCK); return s.recv(2) == b"hi"
+def unix_in_project(): s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(NEXT); return s.recv(2) == b"hi"
 def unix_abstract(): s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect("\0" + ABSTRACT); return s.recv(2) == b"hi"
 def raw_socket(): socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0).close(); return True
 def vsock(): socket.socket(40, socket.SOCK_STREAM).close(); return True

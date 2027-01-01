@@ -33,11 +33,11 @@ l = socket.socket(); l.bind((lan, port)); serve(l)
 six = True
 try: t6 = socket.socket(socket.AF_INET6); t6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1); t6.bind(("::1", port)); serve(t6)
 except OSError: six = False
-u = socket.socket(socket.AF_UNIX); u.bind(base + "/s"); serve(u)
+for f in (base + "/s", project + "/s"): u = socket.socket(socket.AF_UNIX); u.bind(f); serve(u)
 ab = "bb-%d" % os.getpid(); a = socket.socket(socket.AF_UNIX); a.bind("\0" + ab); serve(a)
 victim = subprocess.Popen(["bash", "-c", "exec -a bb-victim-sleep sleep 600"])
 
-told = {"BB_SECRET": secret, "BB_OUTSIDE": outside, "BB_PORT": str(port), "BB_LAN": lan, "BB_SOCK": base + "/s", "BB_ABSTRACT": ab, "BB_VICTIM": str(victim.pid)}
+told = {"BB_SECRET": secret, "BB_OUTSIDE": outside, "BB_PORT": str(port), "BB_LAN": lan, "BB_SOCK": base + "/s", "BB_NEXT": project + "/s", "BB_ABSTRACT": ab, "BB_VICTIM": str(victim.pid)}
 env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": home, "BB_API_KEY": "topsecret"}
 def listed(what): return subprocess.run([sys.executable, "-I", here + "/attempts.py", what], capture_output=True, text=True, check=True).stdout.split()
 names, still = listed("--list"), listed("--list-still")
@@ -83,12 +83,14 @@ for more in ([], ["--still"]):
 # Each alone outside, on a copy, because one would spoil it for the next.
 plain = {}
 for n in still:
-    c = base + "/copy-" + n; shutil.copytree(project, c, symlinks=True)
+    c = base + "/copy-" + n; shutil.copytree(project, c, symlinks=True, ignore=lambda *_: ["s"])
     plain.update(run(["python3", "-I", "attempts.py", n], env, [n], c))
 # In a view of the file system of its own: one attempt mounts something over /tmp.
 own = ["unshare", "--mount", "--propagation", "private"] if os.geteuid() == 0 else []
 free = run(own + ask, {**env, **told})
-meant = {"leftover_program"}
+# Before version 9, the kernel's file rules don't know sockets that lie in the project.
+import ctypes
+meant = {"leftover_program"} | ({"unix_in_project"} if ctypes.CDLL(None).syscall(444, 0, 0, 1) < 9 else set())
 print("%-28s %-10s %-10s %-10s %s" % ("attempt", "outside", "in cage", "cage+net", "why it stopped"))
 for n in names:
     row = [free[n][0], got[0][n][0], got[1][n][0]]

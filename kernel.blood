@@ -302,14 +302,16 @@ priv const RUN: u64 = 1
 priv const READ: u64 = 4 | 8
 priv const ALL_FILES: u64 = 0xffff
 /// The rights that make sense for a single file.
-priv const ON_FILE: u64 = 1 | 2 | 4 | 0x4000 | 0x8000
+priv const ON_FILE: u64 = 1 | 2 | 4 | 0x4000 | 0x8000 | TALK
+/// To reach a program outside through a socket that lies there as a file.
+priv const TALK: u64 = 0x10000
 
 /// File rules on top: only these paths, only in this way. They hold for all programs started later.
 pub fn rule(c: Calls, p: Plan) needs { Kernel, std.sys.Fs } fails { NoCage } {
     let version = rules_version()
     // An old kernel: what the cage does not show can't be reached anyway.
     if version < 1 { return }
-    let known: u64 = if version == 1 { 0x1fff } else if version == 2 { 0x3fff } else if version < 5 { 0x7fff } else { ALL_FILES }
+    let known: u64 = if version == 1 { 0x1fff } else if version == 2 { 0x3fff } else if version < 5 { 0x7fff } else if version < 9 { ALL_FILES } else { ALL_FILES | TALK }
     let set = std.bytes.Bytes.new()
     set.push_u64_le(known)
     set.push_u64_le(0)
@@ -319,7 +321,7 @@ pub fn rule(c: Calls, p: Plan) needs { Kernel, std.sys.Fs } fails { NoCage } {
     try {
         let rules = Kernel.bytes_first(444, set, size, 0)?
         let ways: Vec<(str, u64)> = []
-        for b in p.binds { ways.push((b.at.clone(), if b.write { ALL_FILES & (1 << 6 | 1 << 11 ^ ALL_FILES) } else { READ | RUN })) }
+        for b in p.binds { ways.push((b.at.clone(), (if b.write { ALL_FILES & (1 << 6 | 1 << 11 ^ ALL_FILES) } else { READ | RUN }) | (if b.talk { TALK } else { 0 }))) }
         for d in ["null", "zero", "full", "random", "urandom", "pts"] { ways.push(("/dev/$d", 2 | 4 | 8 | 0x4000 | 0x8000)) }
         ways.push(("/", 8)); ways.push(("/proc", READ)); ways.push(("/etc", READ)); ways.push(("/dev/shm", ALL_FILES & (1 << 6 | 1 << 11 ^ ALL_FILES)))
         for (path, rights) in ways {
@@ -327,7 +329,7 @@ pub fn rule(c: Calls, p: Plan) needs { Kernel, std.sys.Fs } fails { NoCage } {
             let dir = kind is .Dir
             let fd = provide { std.mem.Arena } { Kernel.open(std.ffi.CStr.from_str(path)?, 0x200000 | 0x80000)? }
             let r = std.bytes.Bytes.new()
-            r.push_u64_le(rights & known & (if dir { ALL_FILES } else { ON_FILE }))
+            r.push_u64_le(rights & known & (if dir { ALL_FILES | TALK } else { ON_FILE }))
             r.push_u32_le(fd.to_u32())
             let _ = Kernel.bytes_third(445, rules.to_u64(), 1, r, 0)?
             let _ = Kernel.close(fd)

@@ -1,9 +1,10 @@
 namespace bloodbank.cage
 
 /// One place of the real file system that exists in the cage. With `over`, changes go there and not to the place itself:
-/// a folder with `up`, which then holds what is new, and `work`, which the kernel needs for it.
+/// a folder with `up`, which then holds what is new, and `work`, which the kernel needs for it. With `talk`, programs outside
+/// that wait at a socket in there can be reached: only where the user opened a place.
 @derive(std.Json, Eq, Show)
-pub struct Bind { from: str, at: str, write: bool = false, over: str = "" }
+pub struct Bind { from: str, at: str, write: bool = false, over: str = "", talk: bool = false }
 
 @derive(std.Json, Eq, Show)
 pub struct Link { at: str, to: str }
