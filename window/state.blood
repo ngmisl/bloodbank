@@ -227,6 +227,7 @@ pub fn Window.told(mut w: Window, move t: bloodbank.screen.Told) -> Do {
                 }
             }
         }
+        .Full { used, window } => { w.used = used; w.window = window }
         .Sums { input, cached, output, before, after, used, window, branch } => {
             w.used = used
             w.window = window

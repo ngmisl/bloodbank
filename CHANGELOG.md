@@ -2,6 +2,11 @@
 
 The newest version is at the top. `bloodbank update` gets it, and `bloodbank update 0.1.0` goes back to that one.
 
+## 0.1.2
+
+- On the full screen, the number at the bottom right that says how full the model's window is moves after every step, and
+  when room is made. Until now, it stood still until the whole answer was done, and that can take many minutes.
+
 ## 0.1.1
 
 Found in the first test with a real model, started by another agent:

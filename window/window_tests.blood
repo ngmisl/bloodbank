@@ -170,6 +170,48 @@ test "an answer grows, thoughts fold, tools show how they went" {
     assert w.copy is .Some(t) && t == "I **look** at it."
 }
 
+test "how full the model's window is shows while it works, and disturbs nothing" {
+    let w = begun()
+    says(mut w, "go on")
+    later(mut w, 10)
+    let _ = w.told(.Thought { text: "Rounding, " })
+    let _ = w.told(.Full { used: 20000, window: 200000 })
+    let _ = w.told(.Thought { text: "I think." })
+    let page = see(mut w, 100, 30)
+    assert page.contains("10% of 200k") && page.contains("Rounding, I think.") && page.contains("Thinking  1 s")
+    let _ = w.told(.Text { text: "I **look**" })
+    let _ = w.told(.Full { used: 50000, window: 200000 })
+    let _ = w.told(.Text { text: " at it." })
+    page = see(mut w, 100, 30)
+    assert page.contains("25% of 200k") && page.contains("I look at it.") && page.contains("Writing") && w.cards.len() == 3
+    // The time of a tool and of the whole turn runs on, and the branch stays.
+    let _ = w.told(.Rest)
+    let _ = w.told(.Call { name: "shell", args: "{\"command\":\"make test\"}" })
+    later(mut w, 20)
+    let _ = w.told(.Full { used: 90000, window: 200000 })
+    later(mut w, 5)
+    page = see(mut w, 100, 30)
+    assert page.contains("45% of 200k") && page.contains("Running  3 s") && page.contains(" on main")
+    let _ = w.told(.Result { how: "", text: "fine", bad: false })
+    // After a shake, it is less.
+    let _ = w.told(.Full { used: 30000, window: 200000 })
+    page = see(mut w, 100, 30)
+    assert page.contains("2.5 s") && page.contains("15% of 200k") && !page.contains("tokens in") && w.cards.len() == 4 && w.working
+    let _ = w.told(.Sums { input: 12345, cached: 0, output: 20, before: 0, after: 0, used: 32000, window: 200000, branch: "main" })
+    let _ = w.told(.Ready)
+    page = see(mut w, 100, 30)
+    assert page.contains("3 s · 12.3k tokens in · 20 out") && page.contains("16% of 200k") && !w.working
+    // Who has scrolled up stays there.
+    says(mut w, "more")
+    for i in 1u64..60 { let _ = w.told(.Text { text: "Row $i\n\n" }) }
+    let _ = see(mut w, 100, 30)
+    let _ = w.press(terminal.KEY_PAGE_UP, 0)
+    let (old, top) = (see(mut w, 100, 30), w.top)
+    let _ = w.told(.Full { used: 100000, window: 200000 })
+    page = see(mut w, 100, 30)
+    assert !w.follow && w.top == top && page == old.replace("16% of 200k", "50% of 200k")
+}
+
 test "the cells of a call show how far they are" {
     let w = begun()
     says(mut w, "do it")

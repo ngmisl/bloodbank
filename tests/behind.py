@@ -119,6 +119,15 @@ def t_cells():
     assert sum(len(of(got, k)) for k in ("Call", "Result")) == 2, got
     assert b.end() == 0
 
+def t_full():
+    """After every step it says how full the window is. What the cells have in theirs is not meant."""
+    c = A.Case("bfull", "chat"); cell = [{"calls": [("shell", A.j({"command": "echo x"}))], "used": 150000}, {"text": "done", "used": 155000}]
+    c.service.scripts.update({"swarm": [{**A.swarm(A.red("one"), A.red("two"))[0], "used": 20000}, {"text": "fine", "used": 30000}], "one": cell, "two": cell})
+    b = Behind(c); b.until("Ready"); b.say("Say", text="swarm please"); got = b.until("Ready", seconds=40); f = of(got, "Full"); used = [x["used"] for x in f]
+    assert "## two (red): done" in of(got, "Result")[0]["text"], got
+    assert {x["window"] for x in f} == {200000} and used[0] < 1000 and used[1] == 20010 and 20010 < used[2] < 25000 and used[3:] == [30010] and of(got, "Sums")[0]["used"] == 30010, f
+    assert b.end() == 0
+
 def t_update():
     """Another version came while the talk was open: it says so, and sends nothing."""
     c = A.Case("bupdate", "chat"); me = A.made(c, "0.1.0", to=c.home + "/bloodbank"); b = Behind(c, program=me); b.until("Ready"); b.say("Say", text="hello please"); b.until("Ready"); n = len(c.service.seen)
@@ -180,12 +189,16 @@ def t_room():
     c = A.Case("broom", "messages").set(window=40000, output=10000, context=50); c.service.shakes = 2; b = Behind(c); b.until("Ready")
     b.say("Settings"); s = of(b.until("Ready"), "Settings")[0]; x = {y["name"]: y for y in s["all"]}
     assert x["context"]["value"] == "50" and x["context"]["kind"] == "number" and x["model"]["value"] == "stand/big" and [y["name"] for y in x["memory"]["all"]] == ["on", "off"], s
+    def after(got):
+        """What it says about the window right after it was cleaned, in percent."""
+        i = max(i for i, (k, _) in enumerate(got) if k == "Cleaned"); return (of(got[i:], "Full")[0]["used"] * 100 + 20000) // 40000
     b.say("Say", text="grow please"); got = b.until("Ready", seconds=30); w = of(got, "Cleaned"); assert len(w) == 1 and w[0]["way"] == "Shake" and w[0]["after"] < 34 < 50 <= w[0]["before"], w
+    assert after(got) == w[0]["after"], (after(got), w)
     b.say("Handover"); got = b.until("Ready"); w = of(got, "Cleaned"); assert len(w) == 2 and not w[0].get("text") and "- [ ] run the tests" in w[1]["text"] and w[1]["after"] < w[1]["before"], w
     assert of(got, "Sums")[0]["used"] < 15000, got[-3:]
     b.say("Set", name="context", value="off"); got = b.until("Ready"); assert of(got, "Settings")[0]["said"] == "context: off", got
     b.say("Set", name="context", value="lots"); got = b.until("Ready"); assert "20 to 80 %" in of(got, "Note")[0]["text"], got
-    b.say("Say", text="chatter please"); got = b.until("Ready", seconds=40); w = of(got, "Cleaned"); assert w and w[-1]["before"] >= 80, w
+    b.say("Say", text="chatter please"); got = b.until("Ready", seconds=40); w = of(got, "Cleaned"); assert w and w[-1]["before"] >= 80 and after(got) == w[-1]["after"] < 50, (after(got), w)
     # The list shows each conversation once, by how it began.
     b.say("Talks"); t = of(b.until("Ready"), "Talks")[0]["all"]; assert len(t) == 1 and "grow please" in t[0]["about"], t
     b.say("Resume", file=t[0]["name"]); got = b.until("Ready"); assert [p["who"] for p in of(got, "Past")][0] == "handover", got

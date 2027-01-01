@@ -84,6 +84,8 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     loop {
         if t.lines.len() > 2 && due(t, k.context) != .Nothing { make_room(mut t, mut e, k, file, mut show)? }
         settle(mut t, mut e, level)?
+        // With what the user and the tools said, or after making room.
+        show.full(t.full(), t.head.window)
         let r = try { bloodbank.models.ask(mut e.provider, e.frame, t.items, file, mut show)? } catch {
             bloodbank.models.Trouble { why, stopped, code } => {
                 show.rest()
@@ -120,6 +122,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
         t.cached += r.usage.cached
         t.output += r.usage.output
         if r.usage.input > 0 { t.used = r.usage.input + r.usage.output; t.fresh = 0; if t.base == 0 { t.base = t.used } } else { t.fresh += bloodbank.tokens.count(k.host.table, std.text.join(r.keep, "")) }
+        show.full(t.full(), t.head.window)
         if r.end is .Refused { why } {
             show.note("The model does not want to answer this: $why")
             fail bloodbank.models.Trouble { why: "the model declined: $why" }

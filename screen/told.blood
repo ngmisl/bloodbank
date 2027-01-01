@@ -58,6 +58,8 @@ pub enum Told {
     Cells { all: Vec<Cell> }
     /// How the last call went: `how` in a few words, and what the model got to read.
     Result { how: str = "", text: str = "", bad: bool = false }
+    /// How full the model's window is, in tokens, while the work goes on. What it took in all comes at the end, with `Sums`.
+    Full { used: u64, window: u64 }
     Sums { input: u64, cached: u64, output: u64, before: u64, after: u64, used: u64, window: u64, branch: str = "" }
     /// It waits for a yes or no.
     Ask { rule: str, what: str, doubt: str = "" }

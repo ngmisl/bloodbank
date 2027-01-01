@@ -4,7 +4,7 @@
 
 The terminal here is a small one of its own. It reads every sequence that comes and refuses those that it does not know.
 """
-import base64, fcntl, json, os, pty, re, select, shutil, signal, struct, subprocess, sys, termios, time, unicodedata
+import base64, fcntl, json, os, pty, re, select, shutil, signal, struct, subprocess, sys, termios, threading, time, unicodedata
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent as A
 
@@ -241,6 +241,21 @@ def t_cells():
     p.say("long please"); p.wait("● three  red", "sleep 64", "● four  red"); time.sleep(0.6); t = time.time(); p.type(ESC); p.wait("topped"); p.ready(); assert time.time() - t < 4, time.time() - t
     assert A.files(c, "three.txt", "four.txt") == [None, None] and not A.left_over(c), A.left_over(c)
     p.type(CTRL_D); assert p.end() == 0; p.tidy(); assert not left_of(c), left_of(c)
+
+def t_full():
+    """How full the model's window is shows after every step, not only when all is done."""
+    c = A.Case("wfull", "chat"); go = [threading.Event() for _ in range(4)]
+    def step(n, used, **turn):
+        """The service holds this answer back until the test has looked at the screen."""
+        def answer(b, wire): assert go[n].wait(20); return {**turn, "used": used}
+        return answer
+    def run(n): return {"calls": [("shell", json.dumps({"command": "echo step %d" % n}))]}
+    c.service.scripts["meter"] = [step(0, 20000, **run(1)), step(1, 60000, **run(2)), step(2, 84000, **run(3)), step(3, 90000, text="All done.")]
+    p = Person(c); p.ready(); p.say("meter please"); p.wait(" 0% of 200k", "esc stops")
+    for n, full in enumerate(("10%", "30%", "42%")):
+        go[n].set(); s = p.wait("│ step %d" % (n + 1), " %s of 200k" % full, "esc stops"); assert "tokens in" not in s and "All done" not in s, s
+    go[3].set(); s = p.wait("All done.", " 45% of 200k", "254k tokens in"); p.ready(); assert s.count("tokens in") == 1 and s.count("● run") == 3, s
+    p.type(CTRL_D); assert p.end() == 0; p.tidy()
 
 def t_stop():
     c = A.Case("wstop", "chat"); p = Person(c); p.ready()

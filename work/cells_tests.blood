@@ -11,6 +11,8 @@ test "what a cell says while it works" {
     let why = ""
     heard(std.json.encode(bloodbank.screen.Told.Call { name: "shell", args: "{\"command\": \"make test\"}" }), mut c, mut why)
     heard(std.json.encode(bloodbank.screen.Told.Ready), mut c, mut why)
+    // How full its own window is, is nobody else's number.
+    heard(std.json.encode(bloodbank.screen.Told.Full { used: 150000, window: 200000 }), mut c, mut why)
     heard("{broken", mut c, mut why)
     assert c.steps == 1 && c.doing.contains("make test") && why.is_empty()
     heard("no sandbox, so nothing ran", mut c, mut why)

@@ -101,6 +101,9 @@ pub fn Screen.cleaned(mut s: Screen, way: str, before: u64, after: u64, text: st
     if way == "Shake" { s.note("$way, $before % → $after %. $text") } else { s.note("$way${if before == 0 { "" } else { ", $before % → $after %" }}. ${if lines.len() == 0 { "No open todos." } else { "Open todos:" }}${std.text.join(lines, "")}") }
 }
 
+/// How full the model's window is now, in tokens. Only the full screen has a place for it.
+pub fn Screen.full(s: Screen, used: u64, window: u64) needs { std.sys.Stdio } { if s.way == .Window { told(.Full { used, window }) } }
+
 /// A tool starts: in a few words, and as the model called it.
 pub fn Screen.starts(mut s: Screen, text: str, name: str, args: str) needs { std.sys.Stdio } {
     if s.way == .Nobody { return }
