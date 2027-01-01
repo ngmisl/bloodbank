@@ -17,7 +17,8 @@ BloodBank wrote the first version itself, and [bloodpress](https://github.com/ng
 - **Your plan or your key.** ChatGPT and Claude plans through the makers' own programs, or a key for
   OpenAI, Anthropic, NanoGPT, OpenRouter and others, or a model on your own computer.
 - **A sandbox that is always on.** Commands see the project and nothing else of yours, write only there, and
-  have no internet until you say yes. If the sandbox can't be built, nothing runs.
+  have no internet until you say yes. Even then, they reach nothing else on your computer or in your home network. If the
+  sandbox can't be built, nothing runs.
 - **Fewer tokens.** Long output comes back short, with every error still in it, and the whole output is
   kept in a file. Tokens are counted exactly, not guessed.
 - **One file.** The Blood team's tools, a PDF reader, a reader for pictures, the Blood skill and the Blood
@@ -289,7 +290,8 @@ What it can't:
 - see your home folder, your keys, other projects, other programs or your environment
 - see files in the project that look like secrets, such as `.env`, `*.key` or `.npmrc`: they are empty in there
 - change what would run outside later: git hooks and git settings, `.vscode`, `.envrc`, `.claude` and the like
-- reach the internet or servers on this computer, unless you allow it
+- reach the internet, unless you allow it
+- reach other programs on this computer or anything in the network around it, also with internet
 - leave anything running
 
 For internet, for opening pages and for tools of other programs it asks: yes, always in this project, or no.
@@ -299,8 +301,40 @@ With internet allowed, a command can send out what it can read, and that is the 
 your computer, not the project from the agent that works on it: keep it in git. A flaw in the Linux kernel could
 also be a way out, as with every sandbox of this kind.
 
-To try it yourself: `bloodbank cage ls -la ~`. With `bloodbank cage --still`, a command can't change the project either.
-`bloodbank cage --layer FOLDER` puts its changes into that folder instead of the project.
+To try it yourself: `bloodbank cage ls -la ~`, or `bloodbank cage --net curl http://192.168.0.1`. With `bloodbank cage --still`,
+a command can't change the project either. `bloodbank cage --layer FOLDER` puts its changes into that folder instead of the
+project.
+
+### With internet
+
+A command always has a network of its own, with nothing in it but what the command started itself. If it may use the internet,
+BloodBank runs a small proxy for it, outside of the sandbox, and `HTTP_PROXY` and `HTTPS_PROXY` lead there. The proxy looks up the
+name, looks at every address that comes back, and connects to just that address, if it is a public one. It answers only in
+the network of that one command, and it ends with it. These stay closed, also when a name or another page leads there:
+
+- this computer, under each of its addresses
+- private addresses, and every network that this computer is a part of. With IPv6, devices at home have public addresses, so
+  everything that starts like yours is closed (the first 48 bits)
+- where machines in a cloud get their keys, and all addresses that are reserved for something else
+
+What you will notice:
+
+- **Most tools just work:** tried were curl, git over https, npm, uv, cargo, go, bun, and programs in Python,
+  Ruby and Node. Node's own `fetch` needs version 24 or newer.
+- **What doesn't know these settings has no internet,** such as most programs in Java. Nor do `ssh`, git over ssh, `ping` and all
+  that uses UDP. The agent is told the reason, so that it doesn't try the same again.
+- **A server on your computer can't be reached,** such as a database or a page that you have open while you work on it. The agent can
+  start its own, in the same command that asks it. A program that waits at a Unix socket can be reached if you name the socket's folder in
+  the settings, under `sandbox`. Otherwise it can't, also not if the socket lies in the project. For that, the kernel has to know a newer
+  rule (Landlock 9): with an older one, sockets in the project are open.
+- **If this computer needs a proxy itself,** BloodBank goes through the one in `HTTPS_PROXY`, `ALL_PROXY` or `HTTP_PROXY`, if its address starts
+  with `http://`. Names must be known on this computer too, or nobody could look at their addresses.
+
+What it can't know: the public IPv4 address of your router looks like any other. If the router answers there from the inside, a
+command with internet can ask it too.
+
+Models, search services that you have set up, and MCP servers are not commands. They run outside of the sandbox, with your network.
+So the agent reaches what they reach, and an MCP server that opens any address can open one on your computer.
 
 ## Tools
 
@@ -446,11 +480,16 @@ Short output stays as it is. When something was left out, the agent is told, and
 
 ## What was tested, and what was not
 
-- **Sandbox:** 60 ways out were tried, with and without the layer of a blood cell, as root and as an ordinary user, on one computer with
-  Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers.
-  None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little.
+- **Sandbox:** 70 ways out were tried, without and with internet and in the layer of a blood cell, as an ordinary user and as root in a container,
+  on one computer with Linux 7.3: reading secrets, writing outside, reaching the network and other programs, getting powers.
+  None worked. Up to 22 of them don't work outside the sandbox on that computer either, so they show little.
   None of 22 ways to change a project that is read-only worked either. This is a test, not a proof.
-- **Agent:** 193 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+- **With internet:** in a small internet made for the test, with a home, a neighbour, a router, name servers and public servers, 40 addresses
+  and names that lead to this computer or the network around it were tried in four ways each: directly, through the proxy with
+  and without encryption, and sent there by a public page. None was reached, 35 of them were in version 0.1.1, and the public ones
+  are. Also a name that changes its address between two looks, 600 connections at once next to 150 silent ones, and commands that
+  are killed: nothing was left running. By hand, the programs named above were tried with the real internet, once each.
+- **Agent:** 200 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
   connections, services that go silent, an input that stays open, permissions, search, pages, MCP, long conversations and cleaning them, the memory, settings, thinking levels,
   decision models, plans, `init`, `install` and `update`. 34 of them are about blood cells: changes that meet, questions, stopping,
   a BloodBank that is killed while they work, and time that runs out. Also 320 small projects with random changes, where the
@@ -475,6 +514,7 @@ Run them, after `sh build.sh`:
 
     blood test
     sh tests/both.sh ./bloodbank
+    python3 -I tests/net.py ./bloodbank
     python3 -I tests/agent.py ./bloodbank
     python3 -I tests/talk.py ./bloodbank
     python3 -I tests/behind.py ./bloodbank

@@ -93,6 +93,15 @@ pub fn leaves_running(word: str) -> bool {
         || w == "supervisord" || w == "docker"
 }
 
+/// An address of this computer or of the network around it, as people write them.
+fn near(word: str) -> bool {
+    let w = ascii_lower(word)
+    let from = w.find("://") ?? std.u64.MAX
+    let host = if from == std.u64.MAX { w } else { w[from + 3u64..w.len()].clone() }
+    let name = host.split("/")[0].split(":")[0].clone()
+    name == "localhost" || host.starts_with("127.") || host.starts_with("[::1]") || host.starts_with("192.168.") || host.starts_with("10.")
+}
+
 /// Words that need the internet: you are asked first.
 pub fn ask_word(word: str) -> Option<str> {
     let w = ascii_lower(word)
@@ -171,14 +180,19 @@ pub fn cage(input: str) -> Verdict {
 
     // Getting packages needs the internet. Building and testing what is there does not.
     if package_program(first_low) && fetches(ascii_lower(words.get(1u64) ?? "")) {
-        return asks("it gets packages from the internet, and the sandbox has none until you say yes", "reach the internet or servers on this computer, unless you allow it")
+        return asks("it gets packages from the internet, and the sandbox has none until you say yes", "reach the internet, unless you allow it")
+    }
+
+    // No yes opens this computer or the network around it.
+    if network_program(first) && words.any({ w => near(w) }) {
+        return denied("also with internet, a command reaches public addresses only. At 127.0.0.1 is just what it started itself", "reach other programs on this computer or anything in the network around it")
     }
 
     // Programs that may reach the internet: ask first.
     for w in split_words(line) {
         let a = ask_word(w)
         if a is .Some(reason) {
-            return asks(reason, "reach the internet or servers on this computer, unless you allow it")
+            return asks(reason, "reach the internet, unless you allow it")
         }
     }
 
@@ -215,6 +229,14 @@ test "t internet asks" {
     assert cage("curl https://example.com").kind == 1u32
     assert cage("wget https://example.com/x.tar.gz").kind == 1u32
     assert cage("pip install requests").kind == 1u32
+}
+
+test "t this computer stays closed" {
+    assert cage("curl http://127.0.0.1:8080/").kind == 2u32
+    assert cage("curl -s http://localhost:3000").kind == 2u32
+    assert cage("curl http://192.168.0.1").kind == 2u32
+    assert cage("curl https://localhost.example.com").kind == 1u32
+    assert cage("curl https://example.com/127.0.0.1").kind == 1u32
 }
 
 test "t env powers" {

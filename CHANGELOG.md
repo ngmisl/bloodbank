@@ -4,6 +4,16 @@ The newest version is at the top. `bloodbank update` gets it, and `bloodbank upd
 
 ## 0.1.2
 
+- **With internet allowed, commands could reach other programs on this computer, and the home network.** Now they can't: public
+  addresses work, and nothing else does. Every command has a network of its own, and with internet the only way out of it is a
+  small proxy, which BloodBank runs for that command and which looks at every address first. Most tools need nothing for this.
+  What doesn't know proxies, `ssh`, and everything over UDP has no internet any more, and the agent is told why. To try a server, the agent
+  has to start it in the same command. The README says more, under "With internet".
+- Commands could also reach a program that waits at a Unix socket in the project folder, even without internet. They can't any more, if
+  the kernel knows that rule (Landlock 9). Folders that you open in the settings, under `sandbox`, are open for this too.
+- If this computer needs a proxy itself, commands don't see its address and password any more. Only proxies that start with `http://` work.
+- `bloodbank doctor` said that the sandbox doesn't work if `PATH` names a folder like `~/go/bin`. That was wrong. It looks more closely now:
+  whether commands see anything else of the home folder, and whether they reach a program on this computer, without and with internet.
 - On the full screen, the number at the bottom right that says how full the model's window is moves after every step, and
   when room is made. Until now, it stood still until the whole answer was done, and that can take many minutes.
 

@@ -34,7 +34,7 @@ An agent for your terminal, written in Blood. These are the things it does, in i
 ChatGPT and Claude plans through the makers' own programs, or a key for OpenAI, Anthropic, NanoGPT, OpenRouter and others, or a model on your own computer.
 
 ### A sandbox that is always on.
-Commands see the project and nothing else of yours, write only there, and have no internet until you say yes. If the sandbox can't be built, nothing runs.
+Commands see the project and nothing else of yours, write only there, and have no internet until you say yes. Even then, they reach nothing else on your computer or in your home network. If the sandbox can't be built, nothing runs.
 
 ### Fewer tokens.
 Long output comes back short, with every error still in it, and the whole output is kept in a file. Tokens are counted exactly, not guessed.
@@ -66,10 +66,11 @@ A sandbox that is always on. It is built from what Linux has: namespaces, a file
 - [ ] see your home folder, your keys, other projects, other programs or your environment
 - [ ] see files in the project that look like secrets, such as `.env`, `*.key` or `.npmrc`: they are empty in there
 - [ ] change what would run outside later: git hooks and git settings, `.vscode`, `.envrc`, `.claude` and the like
-- [ ] reach the internet or servers on this computer, unless you allow it
+- [ ] reach the internet, unless you allow it
+- [ ] reach other programs on this computer or anything in the network around it, also with internet
 - [ ] leave anything running
 
-For internet, for opening pages and for tools of other programs it asks: yes, always in this project, or no. The sandbox stays on with both. With internet allowed, a command can send out what it can read, and that is the project: the sandbox protects your computer, not the project from the agent that works on it, so keep it in git. A flaw in the Linux kernel could also be a way out, as with every sandbox of this kind.
+For internet, for opening pages and for tools of other programs it asks: yes, always in this project, or no. The sandbox stays on with both. With internet allowed, a command can send out what it can read, and that is the project: the sandbox protects your computer, not the project from the agent that works on it, so keep it in git. A command reaches public addresses only, also with internet: it gets a network of its own, and the way out is a small proxy outside of the sandbox that looks at every address first. So `ssh`, everything over UDP, and programs that don't know proxies have no internet. A flaw in the Linux kernel could also be a way out, as with every sandbox of this kind.
 
 ```
 bloodbank cage ls -la ~           try it yourself
@@ -112,8 +113,9 @@ Tokens are counted exactly, not guessed: 12,663 texts with 4.2 million tokens, a
 BloodBank is pre-alpha: experiments only, no production. Crypto and TLS are unaudited. What follows is what the project says it ran, and what it did not.
 
 ### Tested
-- [x] **Sandbox:** 60 ways out were tried, with and without the layer of a blood cell, as root and as an ordinary user, on one computer with Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers. None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little. None of 22 ways to change a project that is read-only worked either. This is a test, not a proof.
-- [x] **Agent:** 193 tests in all three interfaces against a stand-in service. 34 of them are about blood cells. Also 320 small projects with random changes, where the project was afterwards the same as if the cell had worked in it directly.
+- [x] **Sandbox:** 70 ways out were tried, without and with internet and in the layer of a blood cell, as an ordinary user and as root in a container, on one computer with Linux 7.3: reading secrets, writing outside, reaching the network and other programs, getting powers. None worked. Up to 22 of them don't work outside the sandbox on that computer either, so they show little. None of 22 ways to change a project that is read-only worked either. This is a test, not a proof.
+- [x] **With internet:** in a small internet made for the test, 40 addresses and names that lead to this computer or the network around it were tried in four ways each. None was reached, and the public ones are. Also a name that changes its address between two looks, 600 connections at once next to 150 silent ones, and commands that are killed: nothing was left running.
+- [x] **Agent:** 200 tests in all three interfaces against a stand-in service. 34 of them are about blood cells. Also 320 small projects with random changes, where the project was afterwards the same as if the cell had worked in it directly.
 - [x] **The screen:** 20 tests at a terminal, 13 more line by line, and 11 of the part behind the screen. It was looked at in one terminal program only, xterm.js.
 - [x] **`claude` and `codex`:** 41 tests with the real programs, against the stand-in service and with a made-up key.
 - [x] **ARM:** the sandbox, agent, terminal, `claude` and `codex` tests also ran on an ARM computer at GitHub, with nothing wrong.
