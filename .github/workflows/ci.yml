@@ -26,6 +26,7 @@ jobs:
           "$HOME/.blood/bin/blood" --version
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg update && blood check && blood test
+      - run: cd homepage/web && blood check && blood test
       - run: sh build.sh
       # Ubuntu wants to know the program first. Does exactly what `doctor` tells people to do.
       - name: Follow the doctor

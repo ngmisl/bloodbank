@@ -9,6 +9,9 @@
 An agent for your terminal, written in [Blood](https://github.com/anomalyco/blood). It works with the plan
 or the key that you already have, and every command it runs is locked into a sandbox.
 
+**[ngmisl.github.io/bloodbank](https://ngmisl.github.io/bloodbank/)** has two small demos to try. That page is made with Blood too,
+by BloodBank itself: its source is in [`homepage/`](homepage/web/README.md).
+
 <img src="pictures/talk.png" width="720" alt="BloodBank in a terminal: it runs the tests of a small invoice tool, changes one line, and explains what was wrong in a table">
 
 - **Your plan or your key.** ChatGPT and Claude plans through the makers' own programs, or a key for
