@@ -42,7 +42,19 @@ Put the file `bloodbank` somewhere in your `PATH`, go to the folder of a project
 
 ## The screen
 
-| | |
+| At the start | It asks before it uses the internet |
+|---|---|
+| <img src="pictures/start.png" width="440" alt="The first screen: a red drop, the model, how hard it thinks, the project and the sandbox"> | <img src="pictures/ask.png" width="440" alt="BloodBank asks: may it use the internet for this command? y yes once, a always in this project, n no"> |
+| **Another model** | **All commands** |
+| <img src="pictures/model.png" width="440" alt="The menu of models, with a field to search in"> | <img src="pictures/commands.png" width="440" alt="The list of commands after typing a slash, on a light ground"> |
+
+On a light ground, with code in the answer:
+
+<img src="pictures/light.png" width="720" alt="An answer with coloured Python code, a numbered list and a quote, on a light ground">
+
+The pictures show a made-up project and a stand-in for the model.
+
+| Key | What it does |
 |---|---|
 | Enter | send. While the agent works, what you write waits for its turn. ↑ takes it back |
 | Alt-Enter or `\` at the end | a new line |
@@ -53,7 +65,8 @@ Put the file `bloodbank` somewhere in your `PATH`, go to the folder of a project
 | `/` | the commands: `/model`, `/think`, `/new`, `/open`, `/copy` and more |
 | Ctrl-C twice, Ctrl-D | leave |
 
-It follows the light or dark ground of your terminal. Nothing a model writes can steer the terminal. A question
+It follows the light or dark ground of your terminal. What a model writes is cleaned first, so that it
+can't steer the terminal. A question
 is not answered by a key you were just typing: for a moment, it waits. Terminals that can do little get the
 simple talk, line by line, and so do you with `bloodbank --plain`.
 
