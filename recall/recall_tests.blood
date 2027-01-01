@@ -1,0 +1,82 @@
+namespace bloodbank.recall
+
+priv fn some(texts: [str]) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for i in 0u64..texts.len() { out.push(Note { n: i + 1, date: "2027-01-01", text: texts[i].clone() }) }
+    out
+}
+
+test "keys and passwords are never kept" {
+    for x in ["the key is sk-abcdefghijklmnop1234", "token: ghp_0123456789abcdefghijABCDEFGHIJ", "export API_KEY=Xk29fjQ2938fjAAA", "password: hunter2!", "das passwort ist geheim123", "db_password=abc!def", "-----BEGIN OPENSSH PRIVATE KEY-----", "use nsec1qqqsyqcyq5rqwzqfpg9scrgwpugpzysn", "pin: 4821", "it is 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "secret = s3cr3t", "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5z", "{\"token\": \"abc123def\"}"] {
+        assert secret(x) is .Some(_)
+    }
+    for x in ["the password is kept in the vault of the team", "the token is in $$DEPLOY_TOKEN", "max_tokens: 6000 is enough for the tests", "tests need a token from ~/.config/x/token", "pinned to version 3.11 of Python", "commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b broke the build", "the server runs on port 8080 at http://localhost:8080/api", "the primary key is the column order_id", "deploy with make deploy TARGET=staging-eu-1", "the user wants short answers in German", "src/very/long/path/with/many/parts/and/numbers/2027/01/01/file.blood", "session 123e4567-e89b-12d3-a456-426614174000 is the sample in the tests"] {
+        assert secret(x) is .None
+    }
+}
+
+test "the best note comes first" {
+    let notes = some([
+        "Tests run with `blood test`, and the slow ones need a database on port 5433."
+        "The user wants no comments in the code unless they say why."
+        "Deploying is done by GitHub on every tag. Nobody deploys by hand."
+        "The invoices come from two services, and the older one counts the tax twice."
+        "The parser was written by hand, because generated ones were too slow for big files."
+    ])
+    for (words, n) in [("how do we deploy this?", 3u64), ("testing", 1), ("why is the tax on this invoice wrong", 4), ("write a comment", 2), ("big file parsing", 5)] { let f = find(notes, words); assert f.len() > 0 && f[0].1.n == n }
+    assert find(notes, "weather in Dubai").len() == 0 && find(notes, "the and of").len() == 0 && find(notes, "").len() == 0 && find([], "test").len() == 0
+    // What goes along with a message by itself has to fit well.
+    assert that_fit(notes, "fix the tax in the invoices", []).len() == 1 && that_fit(notes, "fix the tax in the invoices", [4]).len() == 0
+    assert that_fit(notes, "hello, how are you?", []).len() == 0
+}
+
+test "other languages can be found too" {
+    let notes = some(["Die Rechnungen kommen aus zwei Diensten.", "المستخدم يريد إجابات قصيرة بالعربية", "用户想要简短的回答", "L'été, le serveur chauffe trop."])
+    for (words, n) in [("Rechnung", 1u64), ("إجابات قصيرة", 2), ("简短的回答", 3), ("serveur", 4), ("简短", 3)] { let f = find(notes, words); assert f.len() > 0 && f[0].1.n == n }
+}
+
+test "the same again is seen, something else is not" {
+    let notes = some(["The tests need a database on port 5433.", "The user wants short answers."])
+    assert like(notes, "Tests need a database on port 5433") is .Some(a) && a.n == 1
+    assert like(notes, "The user wants short answers.") is .Some(b) && b.n == 2
+    assert like(notes, "The server needs a database on port 6000 and a cache") is .None
+    assert like(notes, "The user wants long explanations of every test") is .None
+}
+
+test "what a conversation begins with" {
+    let t = bloodbank.tokens.Table.load()
+    let notes = some(["one two three four five", "six seven eight nine ten", "eleven twelve thirteen"])
+    notes[0].user = true
+    let (all, missing) = first_ones(notes, t, 1500)
+    assert all.len() == 3 && missing == 0
+    // With little room: the user's own, then the latest.
+    let one = bloodbank.tokens.count(t, notes[0].line()) + bloodbank.tokens.count(t, notes[2].line()) + 3
+    let (few, missing) = first_ones(notes, t, one)
+    assert few.len() == 2 && few[0].n == 1 && few[1].n == 3 && missing == 1
+}
+
+test "letters of more than one byte" {
+    let notes = some(["Die Straßen stehen in cafés.csv und heißen größere Füße", "الملفات العربية في المجلد الثاني", "日本語の設定はここにある"])
+    assert find(notes, "Straßen")[0].1.n == 1
+    assert find(notes, "straßen cafés größere")[0].1.n == 1
+    assert find(notes, "العربية")[0].1.n == 2
+    assert find(notes, "設定")[0].1.n == 3
+    for w in ["ßkey: x9!aaaa", "übérpin: 12345", "süßtoken = é1234", "é=1234é", "#é", "日本語key: 日本1語"] { let _ = secret(w) }
+}
+
+/// Pieces in any order, always the same ones for the same number.
+priv fn shuffled(pieces: [str], seed: u64, n: u64) -> str {
+    let out = ""
+    let x = (seed * 2654435761 + 12345) % 2147483648
+    for _ in 0u64..n { x = (x * 1103515245 + 12345) % 2147483648; out.push(pieces[x / 65536 % pieces.len()]) }
+    out
+}
+
+test "letters of any length, in any place" {
+    for i in 0u64..1500 {
+        let a = shuffled(["ß", "é", "日本", "key", "pin", "token", "password", ":", "=", " ", " ", "_", "-", "ing", "en", "rn", "1", "9x", "#", "ل", "/", "🩸", "s", "ab"], i, 12)
+        let _ = secret(a)
+        let _ = like(some([a.clone(), "x"]), a)
+        let _ = that_fit(some([a.clone(), "x"]), a, [])
+    }
+}

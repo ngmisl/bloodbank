@@ -56,7 +56,7 @@ fn Talk.blinded(mut t: Talk, mut e: Engine, k: Kit) needs { bloodbank.models.Fac
         let l = x.clone()
         l.used = 0
         if l.who == "user" || l.who == "handover" {
-            let (item, size) = message(k, w, true, if l.who == "user" { meant(l.text) } else { taken(l.text) }, std.u64.MAX)
+            let (item, size) = message(k, w, true, if l.who == "user" { "${meant(l.text)}${l.hint}" } else { taken(l.text) }, std.u64.MAX)
             l.items = [item]
             n += size
         } else { n += bloodbank.tokens.count(k.host.table, std.text.join(l.items, "")) }

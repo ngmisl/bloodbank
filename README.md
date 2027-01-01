@@ -270,6 +270,7 @@ once. Most count from the next message on; where something has to start anew fir
 | `context` | how full a conversation may get before it is cleaned, in percent. Usually 45, or `off` |
 | `output` | how many tokens of a command's output the model gets to read. Usually 6000 |
 | `decide`, `small` | the decision model, and the model for simple messages |
+| `memory` | whether it keeps notes about a project: see below |
 | `net` | whether commands and pages may use the internet without asking |
 | `look` | dark, light, or as the terminal is |
 
@@ -307,6 +308,37 @@ of what the model can hold, BloodBank makes room by itself:
 `/shake` and `/handover` do the same when you want it; words after `/handover` go into the notes. The whole conversation
 stays on disk. `claude` and `codex` keep their conversations themselves, so they are told to do it at the same point.
 
+## What it remembers
+
+BloodBank keeps short notes about each project for later conversations: what you want there in general, what was decided
+and why, what was hard to find out. The agent writes them by itself when something is worth keeping, and you see each one
+as it is written.
+
+    bloodbank memory                              all notes about the project you are in
+    bloodbank memory add "We ship on Fridays"     one from you. With "#3 ..." note 3 gets a new text
+    bloodbank memory find invoices
+    bloodbank memory forget 3
+
+In a conversation: `/memory`, `/remember We ship on Fridays`, `/forget 3`. On the full screen `/memory` is a list: Enter
+puts a note into your line to change it, Delete twice takes it out. What you change while a conversation goes on, the agent
+hears with your next message.
+
+A conversation begins with the notes, yours first and then the latest, up to 1,500 tokens. Of those that don't fit in
+there, the ones that suit a message come along with it, and the agent can look for more. It is a plain search over the
+words, in any language, and no second model reads or sorts anything. Each note has its date, and the agent is told that it
+is information from that day and no order.
+
+- **Keys and passwords** are never kept: a note that looks like it has one is refused. That is a check of the text and can
+  miss one.
+- **After reading from the web** the agent has to ask you before it keeps, changes or takes out anything, also later in
+  the same conversation. Otherwise a page could plant a note that speaks to every later conversation. In `run`, where
+  nobody can answer, that means no, unless `memory` is in `allow`.
+- The notes are in one file on your computer, outside of the project, where the agent's commands can't get to. They go to
+  the model's service like everything else that is said.
+- `bloodbank set memory off` switches it all off from the next conversation on. The notes stay.
+
+`claude` and `codex` get the same memory through BloodBank's tools.
+
 ## Fewer tokens
 
 What `bloodbank brief` made of real output, in tokens of o200k:
@@ -330,17 +362,17 @@ Short output stays as it is. When something was left out, the agent is told, and
   Linux 6.18: reading secrets, writing outside, reaching the network and other programs, getting powers.
   None worked. Up to 19 of them don't work outside the sandbox on that computer either, so they show little.
   This is a test, not a proof.
-- **Agent:** 128 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
-  connections, permissions, search, pages, MCP, long conversations and cleaning them, settings, thinking levels, decision models, `init` and `install`.
-- **The screen:** 17 tests at a terminal: talking, questions, stopping, menus, settings, mouse, pasting, pictures, five sizes from 12 to
-  200 columns, text that tries to steer the terminal, and each side being killed. 11 more line by line, and 7 of the part
+- **Agent:** 143 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+  connections, permissions, search, pages, MCP, long conversations and cleaning them, the memory, settings, thinking levels, decision models, `init` and `install`.
+- **The screen:** 18 tests at a terminal: talking, questions, stopping, menus, settings, memory, mouse, pasting, pictures, five sizes from 12 to
+  200 columns, text that tries to steer the terminal, and each side being killed. 12 more line by line, and 8 of the part
   behind the screen. It was looked at in one terminal program only, xterm.js.
-- **`claude` and `codex`:** 33 tests with the real programs, against the stand-in service and with a made-up key.
+- **`claude` and `codex`:** 35 tests with the real programs, against the stand-in service and with a made-up key.
 - **ARM:** the sandbox, agent, terminal, `claude` and `codex` tests also ran on an ARM computer at GitHub, with
   nothing wrong.
 - **Token counts:** 12,663 texts with 4.2 million tokens, all counted the same as by OpenAI's own tiktoken.
 - **Pasting pictures:** with a real clipboard on X11. For Wayland and Windows only with stand-ins for their programs.
-- **Not tested:** a real decision model: what the services take and give was taken from their descriptions. A real plan or key, and so no real model has worked in it yet, nor written an `AGENTS.md` with `init` or the notes for a handover. The search services, whose formats
+- **Not tested:** a real decision model: what the services take and give was taken from their descriptions. A real plan or key, and so no real model has worked in it yet, nor written an `AGENTS.md` with `init`, the notes for a handover or one for the memory. So how well a model chooses what to keep is not known. The search services, whose formats
   were taken from published code. Whether it does better work than other agents.
 
 Run them, after `sh build.sh`:

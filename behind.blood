@@ -9,7 +9,7 @@ priv fn branch_of(project: str) -> str needs { std.sys.Fs } {
         // In a second working copy, this is a file that says where the real one is.
         if std.sys.Fs.stat(dir)?.kind is .File { let l = std.sys.Fs.read_text(dir)?.trim().replace("gitdir: ", ""); dir = if l.starts_with("/") { l } else { "$project/$l" } }
         let head = std.sys.Fs.read_text("$dir/HEAD")?.trim().clone()
-        if head.starts_with("ref: refs/heads/") { head[16..head.len()].clone() } else { head[0..std.num.min<u64>(head.len(), 8)].clone() }
+        if head.starts_with("ref: refs/heads/") { head[16..head.len()].clone() } else { head[0..head.floor_char_boundary(std.num.min<u64>(head.len(), 8))].clone() }
     } catch { _ => "" }
 }
 
@@ -184,6 +184,8 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
                 to_window(settings_told(s, said))
                 continue
             }
+            .Memory => { to_window(memory_told(project, "")); continue }
+            .Remember { words } => { to_window(memory_told(project, memory_words(k, words))); continue }
             .Talks => { to_window(.Talks { all: talks_here(project) }); continue }
             .Models { service } => { to_window(provide { bloodbank.gate.Here(watch, ends, g) } { models_there(s, service) }); continue }
             .Levels => { levels_told(t, mut m); continue }

@@ -65,11 +65,15 @@ priv fn user_rows(text: str, width: u64) -> Vec<Row> {
     out
 }
 
+/// A line about what is kept of this project. Its words are those of the note, and say nothing about how it went.
+fn of_memory(text: str) -> bool { text.starts_with("Remembered as #") || text.starts_with("Changed, #") || text.starts_with("Forgotten, #") }
+
 priv fn note_rows(text: str, bad: bool, width: u64) -> Vec<Row> {
     let out: Vec<Row> = []
+    let kept = of_memory(text)
     let first = true
     for r in wrap([bit(text, if bad { .Warn } else { .Quiet })], width - 2) {
-        out.push(Row { bits: r.clone(), margin: [Bit { text: if first { "! " } else { "  " }, pen: Pen { ink: if bad { .Bad } else { .Warn } } }] })
+        out.push(Row { bits: r.clone(), margin: [Bit { text: if !first { "  " } else if kept { "◆ " } else { "! " }, pen: Pen { ink: if bad { .Bad } else if kept { .Accent } else { .Warn } } }] })
         first = false
     }
     out
@@ -144,6 +148,8 @@ priv fn title(name: str, args: str) -> (str, str) {
         "fetch" | "WebFetch" => ("open", arg(args, ["url"]))
         "search" | "WebSearch" => ("search", arg(args, ["query"]))
         "clojure" => ("clojure", arg(args, ["script"]))
+        // The user gets a line of its own about what is kept, with all of it.
+        "memory" => match arg(args, ["do"]) { "save" => ("remember", ""), "change" => ("remember", "another way"), "forget" => ("forget", ""), "find" => ("recall", arg(args, ["text"])), _ => ("recall", "all notes") }
         _ => (name.clone(), arg(args, ["command", "path", "file_path", "url", "query", "pattern", "description", "script", "name"]))
     }
 }
@@ -215,7 +221,7 @@ priv fn tool_rows(name: str, args: str, how: str, text: str, bad: bool, done: bo
     }
     if !done || (files && !bad) { return out }
     // What came back. For a file that was read, only when asked for.
-    let quiet = !bad && (word == "read" || word == "open" || word == "search")
+    let quiet = !bad && (word == "read" || word == "open" || word == "search" || name == "memory")
     let answer = text.trim_end()
     // How it ended stands in the first row already.
     let last = "[$way]"

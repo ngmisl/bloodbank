@@ -7,6 +7,7 @@ pub fn Talk.fresh_start(mut t: Talk, k: Kit, w: bloodbank.models.Wire, note: str
     h.mark = stamp.clone()
     h.title = t.title()
     h.said = user_words(t)
+    h.system = k.with_notes(h.system)
     let next = Talk.new(std.path.parent(t.file) ?? ".", move h)?
     next.take_over(k, w, "$note\n\nGo on with it now.")?
     t.moved_to(move next)?
@@ -19,6 +20,7 @@ pub fn Talk.moved_to(mut t: Talk, move next: Talk) needs { std.sys.Fs } fails { 
     next.output = t.output
     next.before = t.before
     next.after = t.after
+    if t.web { next.has_read()? }
     t.keep(Line { who: "moved", text: next.head.mark.clone() })?
     t = move next
 }
@@ -58,6 +60,9 @@ pub fn new_mark() -> str needs { std.sys.Clock, std.sys.Random } {
     "${std.time.format_civil(std.time.at_offset(now, 0), "%Y%m%d-%H%M%S")}-${part[1..10]}-${std.enc.hex_32(std.hash.blake3(some))[0..6]}"
 }
 
+/// The conversation goes on from notes: its instructions have the memory as it is now.
+fn Engine.goes_on(mut e: Engine, t: Talk) { e.frame.mark = t.head.mark.clone(); e.frame.system = t.head.system.clone() }
+
 /// Everything until the model has nothing more to do. Gives its last words. `hint` goes to the model with the words of
 /// the user. `level` is how hard it thinks this time.
 pub fn turn(mut t: Talk, mut e: Engine, mut k: Kit, text: str, hint: str, level: str, mut show: bloodbank.screen.Screen) -> str
@@ -67,7 +72,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
     defer quiet_remove(file)
     let (item, size) = message(k, w, t.head.blind, "${meant(text)}$hint", std.u64.MAX)
     if t.head.blind && bloodbank.sight.named(k.host.out, meant(text)).len() > 0 { show.note("This model takes no pictures. It gets the text in them.") }
-    t.add(Line { who: "user", text: text.clone(), items: [item] })?
+    t.add(Line { who: "user", text: text.clone(), items: [item], hint: hint.clone() })?
     t.fresh += size
     let level = level.clone()
     // The same call with the same answer, again and again, is a model that is stuck.
@@ -102,7 +107,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
                     let tale = tale(t, k.host.table, t.head.window / 4)
                     t.fresh_start(k, w, tale, new_mark())?
                     t.fresh = bloodbank.tokens.count(k.host.table, tale) + frame_size(t.head, k.host.table)
-                    e.frame.mark = t.head.mark.clone()
+                    e.goes_on(t)
                     continue
                 }
                 fail bloodbank.models.Trouble { why, stopped, code }
@@ -132,6 +137,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
             else {
                 show.starts(in_short(c.name, c.args), c.name, c.args)
                 let a = k.call(c.name, c.args)
+                if k.web { t.has_read()? }
                 show.ends(in_numbers(a), a.text, a.bad)
                 if !a.note.is_empty() { show.note(a.note) }
                 if a.stopped || bloodbank.models.Face.stopped() { stopped = true }
@@ -161,7 +167,7 @@ priv fn in_numbers(a: bloodbank.hands.Answer) -> str {
     if a.bad {
         let end: Vec<str> = a.text.trim_end().lines()
         let l = if end.len() > 0 { end[end.len() - 1].clone() } else { "" }
-        out.push(if l.starts_with("[") { l[1..l.len() - 1].clone() } else { "failed" })
+        out.push(if l.len() > 2 && l.starts_with("[") && l.ends_with("]") { l[1..l.len() - 1].clone() } else { "failed" })
     }
     if a.before > a.after + a.after / 10 { out.push("${a.before} → ${a.after} tokens") }
     if out.len() == 0 { "" } else { "(${std.text.join(out, ", ")})" }

@@ -1,0 +1,267 @@
+/// What the agent keeps about a project for later conversations: short notes in one file, outside of the project, where
+/// no command of the agent gets to. There is a good search over the words and nothing heavier.
+namespace bloodbank.recall
+
+@derive(Eq, std.Json, std.Show)
+pub struct Note {
+    n: u64
+    date: str
+    text: str
+    /// The user wrote it, not the agent.
+    user: bool = false
+    /// The agent had read something from the web before it wrote this.
+    web: bool = false
+}
+
+@derive(std.Json)
+struct Book { next: u64 = 1, notes: Vec<Note> = [] }
+
+/// Why a note was not kept, changed or found. In words for whoever wanted it.
+pub struct No { why: str }
+
+/// The most tokens in one note, and the most notes. Both keep the memory from turning into a second project.
+pub const LONG: u64 = 200
+pub const MANY: u64 = 300
+
+priv fn book(file: str) -> Book needs { std.sys.Fs } fails { No } {
+    let text = try { std.sys.Fs.read_text(file)? } catch { std.sys.IoError { kind: .NotFound, .. } => return Book {}, std.sys.IoError { kind, .. } => fail No { why: "the memory can't be read: $file: $kind" }, _ => fail No { why: "the memory can't be read: $file is no text" } }
+    try { std.json.decode<Book>(text)? } catch { _ => fail No { why: "the memory can't be read: $file is damaged. Nothing was changed in it" } }
+}
+
+/// All notes, the oldest first.
+pub fn all(file: str) -> Vec<Note> needs { std.sys.Fs } fails { No } { book(file)?.notes }
+
+/// What can happen to the notes.
+pub enum Step { Save { note: Note, twice: bool }, Change { n: u64, text: str, date: str, web: bool, user: bool }, Forget { n: u64 } }
+
+/// Does one step, while nobody else changes the notes. Gives the note that it was about.
+pub fn step(file: str, table: bloodbank.tokens.Table, s: Step) -> Note needs { std.sys.Fs } fails { No } {
+    let lock = "$file.lock"
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(lock), .Append, 0o600)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .Exclusive)?
+        let b = book(file)?
+        let out = match s {
+            .Save { note, twice } => {
+                let text = good(note.text, table)?
+                if b.notes.len() >= MANY { fail No { why: "the memory has $MANY notes and takes no more. Forget some that no longer matter, or put several into one" } }
+                if !twice { if like(b.notes, text) is .Some(x) { fail No { why: "note ${x.n} says nearly the same: ${x.text}\nChange that one if it has to say more" } } }
+                let new = Note { n: b.next, date: note.date.clone(), text, user: note.user, web: note.web }
+                b.next += 1
+                b.notes.push(new.clone())
+                new
+            }
+            .Change { n, text, date, web, user } => {
+                let i = b.notes.find_index({ x => x.n == n }) ?? fail nothing(n)
+                let text = good(text, table)?
+                b.notes[i] = Note { n, date: date.clone(), text, user, web }
+                b.notes[i].clone()
+            }
+            .Forget { n } => {
+                let i = b.notes.find_index({ x => x.n == n }) ?? fail nothing(n)
+                let old = b.notes[i].clone()
+                b.notes = b.notes.filter({ x => x.n != n })
+                old
+            }
+        }
+        bloodbank.settings.private_file(file, std.json.encode(b))?
+        out
+    } catch { std.sys.IoError { kind, path } => fail No { why: "the memory can't be changed: $path: $kind" }, _ => ? }
+}
+
+priv fn nothing(n: u64) -> No { No { why: "there is no note $n" } }
+
+/// The text as it is kept, or why it is not.
+priv fn good(text: str, table: bloodbank.tokens.Table) -> str fails { No } {
+    let t = std.text.join(std.text.split_whitespace(bloodbank.screen.plain(text).replace("\n", " ").replace("\t", " ")), " ")
+    if t.is_empty() { fail No { why: "there is nothing to keep" } }
+    let size = bloodbank.tokens.count(table, t)
+    if size > LONG { fail No { why: "this has $size tokens, and a note has at most $LONG. Keep the point of it, or make several notes" } }
+    if secret(t) is .Some(why) { fail No { why: "this looks like $why, and those are never kept. Write down where it is found, not what it is" } }
+    t
+}
+
+/// Whether there is a password or a key in it, and which.
+fn secret(text: str) -> Option<str> {
+    if text.contains("-----BEGIN") { return .Some("a key") }
+    for w in std.text.split_whitespace(text) {
+        let bare = bared(w)
+        let at = bare.rfind("=") ?? bare.rfind(":") ?? bare.len()
+        for x in [bare.clone(), if at < bare.len() { bare[at + 1..bare.len()].clone() } else { "" }] {
+            for start in ["sk-", "sk_", "pk_live", "rk_live", "ghp_", "gho_", "ghs_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xapp-", "AKIA", "ASIA", "AIza", "nsec1", "eyJ", "hf_", "npm_", "nvapi-", "gsk_"] { if x.starts_with(start) && x.len() >= start.len() + 12 { return .Some("a key") } }
+            if mixed(x) { return .Some("a key") }
+        }
+    }
+    // "password: x" and "the password is x", but not "the password is kept in the vault".
+    let words: Vec<str> = []
+    for w in std.text.split_whitespace(text.replace("=", " = ").replace(": ", " : ").replace("\":", " : ")) { words.push(bared(w)) }
+    for i in 0u64..words.len() {
+        if !names_one(words[i].lower()) || i + 1 == words.len() { continue }
+        let next = if ["=", ":", "is", "ist", "lautet"].to_vec().contains(words[i + 1]) && i + 2 < words.len() { words[i + 2].clone() } else { words[i + 1].clone() }
+        if next.len() >= 4 && valued(next) { return .Some("a password") }
+    }
+    for w in words { let at = w.find(":") ?? continue; if names_one(w[0..at].lower()) && w.len() > at + 4 && valued(w[at + 1..w.len()]) { return .Some("a password") } }
+    .None
+}
+
+priv fn bared(w: str) -> str { let out = w.clone(); for x in ["\"", "'", "`", ",", ";", "(", ")", "{", "}"] { out = out.replace(x, "") }; out }
+
+/// Whether this word announces a password or the like.
+priv fn names_one(w: str) -> bool {
+    for name in ["password", "passwort", "passwd", "passphrase", "secret", "token", "pin", "key"] {
+        if !w.ends_with(name) { continue }
+        let before = w.len() - name.len()
+        if before == 0 || name.starts_with("pass") || w.ends_with("_$name") || w.ends_with("-$name") { return true }
+    }
+    w == "apikey"
+}
+
+/// A value rather than a word: it has digits or signs in it that no word has.
+priv fn valued(w: str) -> bool {
+    // A place where it is kept, or a name for it.
+    if w.contains("/") || w.starts_with("$$") || w.starts_with("~") || w.contains("_") && !has(w, '0', '9') { return false }
+    has(w, '0', '9') || w.contains("!") || w.contains("#") || w.contains("@") || w.contains("%")
+}
+
+priv fn has(w: str, from: u8, to: u8) -> bool { for b in std.bytes.of_str(w) { if b >= from && b <= to { return true } }; false }
+
+/// Long, and letters and digits without any order: no word, no path, and no commit.
+priv fn mixed(w: str) -> bool {
+    if w.len() < 32 || w.contains("/") || w.contains(".") || w.contains("://") { return false }
+    let digits: u64 = 0
+    let letters: u64 = 0
+    let hex = true
+    for b in std.bytes.of_str(w) {
+        if b >= '0' && b <= '9' { digits += 1 } else if (b | 32) >= 'a' && (b | 32) <= 'z' { letters += 1; if (b | 32) > 'f' { hex = false } } else if b != '-' && b != '_' && b != '+' { return false }
+    }
+    // A commit has 40 of these. 64 are a checksum or a private key, and nobody can tell which.
+    if hex { return digits > 0 && letters > 0 && w.len() >= 64 }
+    digits >= 4 && letters >= 4 && digits * 12 >= w.len()
+}
+
+// Finding.
+
+/// Words that say nothing about what a note is about, in the languages that are most likely here.
+priv const EMPTY: str = " the a an and or of to in on at is are was were be been it its this that these those for with as by from not no do does did done has have had will would can could should must may if then than so but about into over out up we you they he she i me my our your their what which who how when where why all any some only also just please use used uses der die das den dem des ein eine einen einem einer und oder von zu im am ist sind war waren sein es dies diese dieser dieses fuer für mit als auf aus bei nicht kein keine wird werden kann soll muss wenn dann aber auch nur wir ihr sie ich du was wie wo wer "
+
+/// The words of a text, each cut down to its stem, without those that say nothing.
+fn stems(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let low = text.lower()
+    for c in std.text.chars(low) {
+        let n: u32 = c
+        let letter = (n >= 97 && n <= 122) || (n >= 48 && n <= 57) || (n >= 0xC0 && !(n >= 0x2000 && n <= 0x2BFF) && !(n >= 0x3000 && n <= 0x303F) && n != 0x60C && n != 0x61B && n != 0x61F)
+        if letter { std.text.push_char(mut word, c); continue }
+        if !word.is_empty() { out.push(word.clone()); word = "" }
+    }
+    if !word.is_empty() { out.push(word) }
+    out.filter({ w => !EMPTY.contains(" $w ") && (w.len() > 1 || has(w, '0', '9')) }).map({ w => stem(w) })
+}
+
+/// Without the usual endings, so that tests, tested and testing are one word.
+priv fn stem(w: str) -> str {
+    for end in ["ings", "ing", "ern", "ed", "es", "en", "er", "s", "e", "n"] {
+        if w.len() >= end.len() + 4 && w.ends_with(end) {
+            let out = w[0..w.len() - end.len()].clone()
+            // running, run
+            for twice in ["bb", "dd", "gg", "mm", "nn", "pp", "rr", "tt"] { if out.len() > 4 && out.ends_with(twice) { return out[0..out.len() - 1].clone() } }
+            return out
+        }
+    }
+    w.clone()
+}
+
+/// The notes that fit some words, the best first, and how well each fits. Rare words count more than those that stand
+/// in many notes, and a short note with a word counts more than a long one (Okapi BM25).
+pub fn find(notes: [Note], words: str) -> Vec<(f64, Note)> {
+    let wants: Vec<str> = []
+    for w in stems(words) { if !wants.contains(w) { wants.push(w.clone()) } }
+    let parts: Vec<Vec<str>> = []
+    let sum: u64 = 0
+    for x in notes { let p = stems(x.text); sum += p.len(); parts.push(p) }
+    if notes.len() == 0 { return [] }
+    let count = std.num.max<u64>(notes.len(), 1).to_f64()
+    let mean = std.num.max<u64>(sum, 1).to_f64() / count
+    let scores: Vec<f64> = notes.to_vec().map({ _ => 0.0 })
+    for w in wants {
+        let inn: u64 = 0
+        for p in parts { if p.contains(w) { inn += 1 } }
+        if inn == 0 { continue }
+        let rare = ((count - inn.to_f64() + 0.5) / (inn.to_f64() + 0.5) + 1.0).ln()
+        for i in 0u64..parts.len() {
+            let n: u64 = 0
+            for x in parts[i] { if x == w { n += 1 } }
+            if n == 0 { continue }
+            let f = n.to_f64()
+            scores[i] = scores[i] + rare * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * parts[i].len().to_f64() / mean))
+        }
+    }
+    let out: Vec<(f64, Note)> = []
+    for i in 0u64..notes.len() { if scores[i] > 0.0 { out.push((scores[i], notes[i].clone())) } }
+    // Nothing by words: as it stands, for languages without spaces between them.
+    if out.len() == 0 && !words.trim().is_empty() { for x in notes { if x.text.lower().contains(words.trim().lower()) { out.push((1.0, x.clone())) } } }
+    // The newer one first if two fit as well.
+    out.sort_by({ a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { b.1.n.cmp(a.1.n) } })
+    out
+}
+
+/// A note that says nearly the same already.
+fn like(notes: [Note], text: str) -> Option<Note> {
+    let a = kinds(text)
+    for x in notes {
+        let b = kinds(x.text)
+        let both: u64 = 0
+        for w in a { if b.contains(w) { both += 1 } }
+        let less = std.num.min<u64>(a.len(), b.len())
+        let more = std.num.max<u64>(a.len(), b.len())
+        if x.text == text || (less >= 3 && both * 5 >= less * 4 && both * 5 >= more * 3) { return .Some(x.clone()) }
+    }
+    .None
+}
+
+priv fn kinds(text: str) -> Vec<str> { let out: Vec<str> = []; for w in stems(text) { if !out.contains(w) { out.push(w.clone()) } }; out }
+
+// What the model gets.
+
+/// A note as the model reads it.
+pub fn Note.line(x: Note) -> str { "#${x.n} (${x.date}${if x.user { ", written by the user" } else { "" }}${if x.web { ", after reading from the web" } else { "" }}) ${x.text}" }
+
+/// The notes that a conversation begins with: all, or if that would be more than `most` tokens, those of the user and
+/// the latest. And how many are missing then.
+pub fn first_ones(notes: [Note], table: bloodbank.tokens.Table, most: u64) -> (Vec<Note>, u64) {
+    let taken: Vec<u64> = []
+    let left = most
+    for own in [true, false] {
+        loop (i: u64 = notes.len()) {
+            if i == 0 { break }
+            let x = notes[i - 1]
+            if x.user == own {
+                let size = bloodbank.tokens.count(table, x.line()) + 1
+                if size <= left { left -= size; taken.push(x.n) }
+            }
+            continue (i - 1)
+        }
+    }
+    let out = notes.to_vec().filter({ x => taken.contains(x.n) })
+    let missing = notes.len() - out.len()
+    (out, missing)
+}
+
+/// Those that fit a message and are not known yet, at most three: two words have to be the same, or one that is rare.
+pub fn that_fit(notes: [Note], message: str, known: [u64]) -> Vec<Note> {
+    let wants = kinds(message)
+    let out: Vec<Note> = []
+    for (_, x) in find(notes, message) {
+        if out.len() == 3 { break }
+        if known.to_vec().contains(x.n) { continue }
+        let b = kinds(x.text)
+        let both: u64 = 0
+        let rare = false
+        for w in wants { if b.contains(w) { both += 1; if w.len() >= 5 && notes.to_vec().filter({ y => y.n != x.n && y.text.lower().contains(w) }).len() == 0 { rare = true } } }
+        if both >= 2 || rare { out.push(x.clone()) }
+    }
+    out
+}

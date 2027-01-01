@@ -117,3 +117,18 @@ test "ls, matches and paths lose nothing but repetition" {
     let c = of(t, paths, 4000).text
     assert c.starts_with("src/very/deep/folder0/: name0.txt name1.txt") && c.contains("name39.txt")
 }
+
+/// Pieces in any order, always the same ones for the same number.
+priv fn shuffled(pieces: [str], seed: u64, n: u64) -> str {
+    let out = ""
+    let x = (seed * 2654435761 + 12345) % 2147483648
+    for _ in 0u64..n { x = (x * 1103515245 + 12345) % 2147483648; out.push(pieces[x / 65536 % pieces.len()]) }
+    out
+}
+
+test "letters of any length in any place" {
+    let t = bloodbank.tokens.Table.load()
+    for i in 0u64..1500 {
+        let _ = brief(t, shuffled(["commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "commit ", "é", "\n", "\n", "\n", "Author:", "Date:", " <", "日本", "diff --git a/", "diff --git ", " b/", "b/", "\n+++ ", "\n--- ", "@@", "ok", "FAILED", "test ", " ... ", "🩸", "[", "]", "✓", "/", ":", " 12", "ل", "\t", "\r", "\u{1b}[", "%", "rename from ", "new file", "    "], i, 60), 40)
+    }
+}

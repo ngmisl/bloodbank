@@ -17,7 +17,7 @@ pub enum Msg { Told { t: bloodbank.screen.Told }, Seen { s: bloodbank.sight.Seen
 pub enum Do { Nothing, Draw, Leave }
 
 @derive(Copy, Eq, std.Show)
-pub enum Menu { None, Levels, Models, Talks, Settings, Setting, Help }
+pub enum Menu { None, Levels, Models, Talks, Settings, Setting, Memory, Help }
 
 /// A list to choose from, with a line to narrow it down.
 pub struct List { all: Vec<bloodbank.screen.Choice> = [], words: str = "", at: u64 = 0, note: str = "", waits: bool = false, service: str = ""
@@ -36,6 +36,8 @@ pub fn commands() -> Vec<bloodbank.screen.Choice> {
         ("/think", "how hard the model thinks"), ("/model", "another model"), ("/new", "a new conversation"), ("/open", "an earlier conversation"), ("/shake", "make room: old output of tools goes out, and stays in files")
         ("/handover", "make room: go on from a summary with the open todos")
         ("/init", "get to know this project, and write AGENTS.md")
+        ("/memory", "what is kept about this project for later conversations")
+        ("/remember", "keep something yourself: /remember TEXT"), ("/forget", "take a note out again: /forget NUMBER")
         ("/settings", "all that can be set, and changing it")
         ("/net", "let commands and pages use the internet"), ("/copy", "copy the last answer"), ("/details", "open or close all details")
         ("/paste", "put the picture from the clipboard into your message. Or: /paste FILE")
@@ -90,6 +92,9 @@ pub struct Window {
     pub setting: str = ""
     /// Until then, the same key again leaves.
     leaving: u64 = 0
+    /// The note that the same key again forgets, and until when.
+    forgets: str = ""
+    forgets_by: u64 = 0
     /// Which command is chosen while one is typed.
     pub command: u64 = 0
     /// The first row that is seen, when it does not follow the end.
@@ -192,7 +197,7 @@ pub fn Window.told(mut w: Window, move t: bloodbank.screen.Told) -> Do {
             w.fresh = true
         }
         .Rest => { w.settle(); w.fresh = true }
-        .Note { text } => { w.settle(); w.fresh = true; w.add(.Note { text: text.clone(), bad: text.contains("not ") || text.starts_with("Stopped") }) }
+        .Note { text } => { w.settle(); w.fresh = true; w.add(.Note { text: text.clone(), bad: !of_memory(text) && (text.contains("not ") || text.starts_with("Stopped")) }) }
         .Cleaned { way, before, after, text } => {
             w.settle()
             w.fresh = true
@@ -247,6 +252,14 @@ pub fn Window.told(mut w: Window, move t: bloodbank.screen.Told) -> Do {
             }
         }
         .Talks { all } => if w.menu == .Talks { w.list = List { all: all.clone(), note: if all.len() == 0 { "There is no earlier conversation in this folder." } else { "" } } }
+        .Memory { all, said, why } => {
+            if w.menu == .Memory {
+                let at = w.list.at
+                let none = "There are no notes about this project yet. The agent keeps some by itself, and you can: /remember TEXT"
+                w.list = List { all: all.clone(), at, words: w.list.words.clone(), note: if !why.is_empty() { why.clone() } else if all.len() == 0 { none.clone() } else { "" } }
+                if !said.is_empty() { w.say(said) }
+            } else if !said.is_empty() { w.fresh = true; w.add(.Note { text: said.clone(), bad: !of_memory(said) }) }
+        }
         .Settings { all, said } => {
             w.settings = all.clone()
             if !said.is_empty() { w.say(said) }
@@ -347,6 +360,20 @@ priv fn Window.ask_models(mut w: Window, service: str) { w.menu = .Models; w.lis
 pub fn Window.open_models(mut w: Window) { w.setting = ""; w.ask_models("") }
 pub fn Window.open_talks(mut w: Window) { w.setting = ""; w.menu = .Talks; w.list = List { waits: true }; w.wish(.Talks) }
 
+// The memory.
+
+pub fn Window.open_memory(mut w: Window) { w.setting = ""; w.menu = .Memory; w.list = List { waits: true }; w.wish(.Memory) }
+
+/// The chosen note goes out, after the second press.
+priv fn Window.forget(mut w: Window) {
+    let fit = w.list.fitting()
+    if w.list.waits || w.list.at >= fit.len() { return }
+    let name = w.list.all[fit[w.list.at]].name.clone()
+    if w.forgets != name || w.now > w.forgets_by { w.forgets = name.clone(); w.forgets_by = w.now + 4 * SECOND; w.say("The same key again forgets $name"); return }
+    w.forgets = ""
+    w.wish(.Remember { words: "/forget $name" })
+}
+
 // Settings.
 
 pub fn Window.open_settings(mut w: Window) { w.menu = .Settings; w.list = List { waits: true }; w.wish(.Settings) }
@@ -412,6 +439,8 @@ priv fn Window.pick(mut w: Window, keep: bool) {
         .Levels => { w.menu = .None; w.set_level(name, keep || !w.setting.is_empty()); if !w.setting.is_empty() { w.open_settings() } }
         .Settings => w.open_setting(name)
         .Setting => w.set(w.setting, name)
+        // To change it, the user gets it into the line.
+        .Memory => { let text = w.list.all[fit[w.list.at]].about.clone(); w.close(); w.line.set("/remember $name $text") }
         .Models => {
             if w.setting != "model" && !w.setting.is_empty() && (!w.list.service.is_empty() || w.others().any({ c => c.name == name })) { w.set(w.setting, name); return }
             if w.list.service.is_empty() { w.ask_models(service_of(name)); return }
@@ -453,6 +482,9 @@ pub fn Window.send(mut w: Window, text: str) -> Do {
         }
         "/model" => if rest.is_empty() { w.open_models() } else if !rest.contains("/") { w.setting = ""; w.ask_models(rest) } else { w.say("Changing to $rest"); w.wish(.Model { name: rest }) }
         "/open" => w.open_talks()
+        "/memory" => { w.open_memory(); w.list.words = rest.clone() }
+        "/remember" => if rest.is_empty() { w.say("Remember what? Like this: /remember We write the docs in English"); w.line.set("/remember ") } else { w.wish(.Remember { words: t }) }
+        "/forget" => if rest.is_empty() { w.open_memory() } else { w.wish(.Remember { words: t }) }
         "/init" => { w.wish(.Say { text: t }); w.follow = true }
         "/set" | "/settings" => if rest.is_empty() { w.open_settings() } else {
             let end = rest.find(" ") ?? rest.find("=") ?? rest.len()
@@ -540,7 +572,7 @@ pub fn Window.seen(mut w: Window, s: bloodbank.sight.Seen, text: str) -> Do {
 
 pub fn Window.paste(mut w: Window, text: str) -> Do {
     let t = bloodbank.screen.plain(text.replace("\r\n", "\n").replace("\r", "\n"))
-    if w.menu is .Models | .Talks { w.list.words.push(t.replace("\n", " ")); w.list.at = 0; return .Draw }
+    if w.menu is .Models | .Talks | .Memory { w.list.words.push(t.replace("\n", " ")); w.list.at = 0; return .Draw }
     w.typed = w.now
     // Terminals paste only text. If there is none, it was something else, such as a picture.
     let files = bloodbank.sight.dropped(t)
@@ -657,6 +689,7 @@ priv fn Window.press_list(mut w: Window, code: u32, letter: u8, types: bool, ctr
         return .Draw
     }
     if code == terminal.KEY_ENTER { w.pick(false); return .Draw }
+    if w.menu == .Memory && (code == terminal.KEY_DELETE || (ctrl && letter == 'x')) { w.forget(); return .Draw }
     if ctrl && letter == 's' { if w.menu == .Levels || w.menu == .Models { w.pick(true) }; return .Draw }
     if code == terminal.KEY_UP || (ctrl && letter == 'p') || (code == terminal.KEY_TAB && shift) { w.list.at = if at == 0 { end } else { at - 1 }; return .Draw }
     if code == terminal.KEY_DOWN || (ctrl && letter == 'n') || code == terminal.KEY_TAB { w.list.at = if at >= end { 0 } else { at + 1 }; return .Draw }

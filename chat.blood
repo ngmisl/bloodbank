@@ -10,6 +10,9 @@ priv const IN_CHAT: str = """
     /handover [..]  go on from a summary with the open todos. Words after it go into the summary
     /init           let the agent get to know this project. It writes what matters into AGENTS.md
     /set [NAME VALUE]  everything that can be set, and changing it
+    /memory [WORDS] what is kept about this project for later conversations
+    /remember TEXT  keep something yourself. With #3 in front of it: change note 3
+    /forget NUMBER  take a note out again
     /paste [FILE]   put the picture from the clipboard into your message, or the one in a file
     /net            commands and pages may use the internet from now on, until you leave
     /quit           leave. Ctrl-D does the same
@@ -153,6 +156,7 @@ needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
                     if !r { return .Failed }
                     continue
                 }
+                "/memory" | "/remember" | "/forget" => { show.note(memory_words(k, text.trim())); continue }
                 "/new" => other = t.head.model.clone()
                 "/init" => ()
                 "/think" | "/effort" => {

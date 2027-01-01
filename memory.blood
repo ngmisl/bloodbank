@@ -1,0 +1,95 @@
+namespace bloodbank
+
+// The user's side of the project memory: `bloodbank memory`, and /memory, /remember and /forget in a conversation.
+
+priv fn notes_file(project: str) -> str needs { std.sys.Env } { "${store(project)}/memory.json" }
+
+/// A note as the user sees it.
+priv fn note_shown(x: bloodbank.recall.Note) -> str { "#${x.n}  ${x.date}${if x.user { ", by you" } else { "" }}${if x.web { ", after reading from the web" } else { "" }}\n    ${x.text}" }
+
+priv fn notes_shown(all: [bloodbank.recall.Note]) -> str { std.text.join(all.to_vec().map({ x => note_shown(x) }), "\n") }
+
+/// The user keeps something, or with `#3 TEXT` changes what is there.
+priv fn remember(file: str, table: bloodbank.tokens.Table, text: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { bloodbank.recall.No } {
+    let t = text.trim().clone()
+    let end = t.find(" ") ?? t.len()
+    let n: Option<u64> = if t.starts_with("#") && end > 1 { try std.num.parse_u64(t[1..end]) } else { .None }
+    if n is .Some(n) {
+        let x = bloodbank.recall.step(file, table, .Change { n, text: t[end..t.len()].clone(), date: bloodbank.work.today(), web: false, user: true })?
+        return "Changed, #${x.n}: ${x.text}"
+    }
+    let x = bloodbank.recall.step(file, table, .Save { note: bloodbank.recall.Note { n: 0, date: bloodbank.work.today(), text: t, user: true }, twice: true })?
+    "Remembered as #${x.n}: ${x.text}"
+}
+
+/// `3`, `#3` or several of them.
+priv fn forget(file: str, table: bloodbank.tokens.Table, words: [str]) -> str needs { std.sys.Fs } fails { bloodbank.recall.No } {
+    if words.len() == 0 { fail bloodbank.recall.No { why: "forget which note? Give its number" } }
+    let all: Vec<u64> = []
+    for w in words { all.push(std.num.parse_u64(w.replace("#", "").replace(",", "")) ?? fail bloodbank.recall.No { why: "${bloodbank.screen.plain(w)} is no number of a note" }) }
+    let said: Vec<str> = []
+    for n in all { let x = bloodbank.recall.step(file, table, .Forget { n })?; said.push("Forgotten, #${x.n}: ${x.text}") }
+    std.text.join(said, "\n")
+}
+
+priv const MEMORY_OFF: str = "The memory is switched off, so the agent does not see this. On: bloodbank set memory on"
+
+/// `bloodbank memory [add TEXT | find WORDS | forget NUMBER]`
+priv fn memory_command(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        let s = bloodbank.settings.load(config_dir())?
+        let project = std.sys.Fs.resolve(".")?
+        let file = notes_file(project)
+        let rest = if args.len() > 0 { args[1..args.len()].to_vec() } else { [] }
+        let words = std.text.join(rest, " ")
+        match (if args.len() == 0 { "list" } else { args[0].clone() }) {
+            "list" => {
+                let all = bloodbank.recall.all(file)?
+                if all.len() == 0 { std.sys.Stdio.write_out("There are no notes about $project yet. The agent keeps some by itself, and you can: bloodbank memory add \"...\"\n")? }
+                else { std.sys.Stdio.write_out("${notes_shown(all)}\n")?; std.sys.Stdio.eprintln("\nAll of it is in $file") }
+            }
+            "find" => {
+                let found = bloodbank.recall.find(bloodbank.recall.all(file)?, words).map({ x => x.1.clone() })
+                if found.len() == 0 { tell("no note has any of these words"); return 1 }
+                std.sys.Stdio.write_out("${notes_shown(found)}\n")?
+            }
+            "add" | "save" | "remember" => std.sys.Stdio.write_out("${remember(file, bloodbank.tokens.Table.load(), words)?}\n")?
+            "forget" | "remove" => std.sys.Stdio.write_out("${forget(file, bloodbank.tokens.Table.load(), rest)?}\n")?
+            _ => { tell("memory can do: list, add TEXT, add #3 TEXT to change note 3, find WORDS, forget NUMBER"); return 2 }
+        }
+        if !s.memory { std.sys.Stdio.eprintln(MEMORY_OFF) }
+        0
+    } catch {
+        bloodbank.recall.No { why } => { tell(why); 1 }
+        bloodbank.settings.Wrong { why } => { tell(why); 2 }
+        std.sys.IoError { kind, path } => { tell("$path: $kind"); 2 }
+    }
+}
+
+/// The same within a conversation. `words` begin with the command. Gives what the user reads.
+priv fn memory_words(k: bloodbank.work.Kit, words: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let end = words.find(" ") ?? words.len()
+    let rest = words[end..words.len()].trim().clone()
+    let file = notes_file(k.host.site.project)
+    let off = if k.notes.is_empty() { "\n$MEMORY_OFF" } else { "" }
+    try {
+        match words[0..end] {
+            "/memory" => {
+                let all = bloodbank.recall.all(file)?
+                let some = if rest.is_empty() { all.clone() } else { bloodbank.recall.find(all, rest).map({ x => x.1.clone() }) }
+                "${if all.len() == 0 { "There are no notes about this project yet. The agent keeps some by itself, and you can: /remember TEXT" } else if some.len() == 0 { "No note has any of these words." } else { notes_shown(some) }}$off"
+            }
+            "/forget" => "${forget(file, k.host.table, std.text.split_whitespace(rest))?}$off"
+            _ => "${remember(file, k.host.table, rest)?}$off"
+        }
+    } catch { bloodbank.recall.No { why } => "That did not work: $why" }
+}
+
+/// For the menu on the full screen.
+priv fn memory_told(project: str, said: str) -> bloodbank.screen.Told needs { std.sys.Env, std.sys.Fs } {
+    try {
+        let all = bloodbank.recall.all(notes_file(project))?
+        all.reverse()
+        .Memory { all: all.map({ x => bloodbank.screen.Choice { name: "#${x.n}", value: "${x.date}${if x.user { ", by you" } else { "" }}${if x.web { ", web" } else { "" }}", about: x.text.clone() } }), said: said.clone() }
+    } catch { bloodbank.recall.No { why } => .Memory { all: [], said: said.clone(), why } }
+}

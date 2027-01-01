@@ -18,3 +18,19 @@ test "levels of the codex program" {
     assert codex_levels(list, "z") is .None
     assert codex_levels("no", "") is .None
 }
+
+test "their own search of the web is heard" {
+    provide { std.sys.SystemStdio } {
+        let quiet = bloodbank.screen.Screen.silent()
+        let h = Heard {}
+        hear_claude(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__bloodbank__read","input":{"path":"a"}}]}}"#, mut h, mut quiet)
+        assert !h.web
+        hear_claude(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"WebSearch","input":{"query":"tea"}}]}}"#, mut h, mut quiet)
+        assert h.web
+        let h = Heard {}
+        hear_codex(r#"{"type":"item.completed","item":{"type":"agent_message","text":"hi"}}"#, mut h, mut quiet)
+        assert !h.web
+        hear_codex(r#"{"type":"item.started","item":{"type":"web_search","query":"tea"}}"#, mut h, mut quiet)
+        assert h.web
+    }
+}

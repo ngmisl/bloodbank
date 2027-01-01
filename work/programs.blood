@@ -215,6 +215,8 @@ struct Heard {
     /// The service does not accept the login.
     lost: bool = false
     did: Vec<str> = []
+    /// It has searched the web with its own search.
+    web: bool = false
     usage: bloodbank.models.Usage = bloodbank.models.Usage {}
 }
 
@@ -224,6 +226,8 @@ pub fn program_turn(mut t: Talk, p: Program, dir: str, text: str, hint: str, lev
 needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.models.Trouble, Lost } {
     try {
         std.sys.Fs.make_dir_all(dir)?
+        // Its tools run in a BloodBank of their own, which asks before it keeps something then.
+        if t.web { std.sys.write_text("$dir/web", "")? }
         if p.name == "claude" {
             bloodbank.settings.private_file("$dir/system.md", t.head.system)?
             bloodbank.settings.private_file("$dir/mcp.json", "{\"mcpServers\":{\"bloodbank\":{\"command\":${std.json.encode(p.me)},\"args\":[\"mcp\"],\"env\":{\"BLOODBANK_ASK\":${std.json.encode(dir)}}}}}")?
@@ -235,10 +239,11 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
     let (missed, all) = t.missed()
     if missed.len() > 0 && (all || !t.session.is_empty()) { words = "While you were not asked, a smaller model answered this:\n\n${std.text.join(missed, "\n\n")}\n\n# What the user says now\n\n$words" }
     else if t.session.is_empty() && t.lines.len() > 0 { words = "You take over this work from another agent. Its notes:\n\n${std.text.join(t.lines.map({ l => if l.who == "user" { meant(l.text) } else { l.text.clone() } }), "\n\n")}\n\n# What the user says now\n\n$words" }
-    t.add(Line { who: "user", text: text.clone() })?
+    t.add(Line { who: "user", text: text.clone(), hint: hint.clone() })?
     let h = Heard {}
     let r: Result<(), bloodbank.models.Trouble> = try { listen(mut t, p, dir, words, level, mut h, mut show)?; .Ok(()) } catch { e => .Err(e) }
     show.rest()
+    if h.web || (std.sys.Fs.exists("$dir/web") ?? false) { t.has_read()? }
     if !h.session.is_empty() && h.session != t.session {
         t.session = h.session.clone()
         t.add(Line { who: "session", text: h.session.clone() })?
@@ -317,6 +322,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
         if n == 0 { break }
         quiet = 0
         while r.line() is .Some(l) { if l.starts_with("{") { if p.name == "claude" { hear_claude(l, mut h, mut show) } else { hear_codex(l, mut h, mut show) } } }
+        if h.web { let _ = try std.sys.write_text("$dir/web", "") }
     }
     let said = std.bytes.Bytes.new()
     while (std.sys.IoChild.read_stderr_some(mut c, mut said) ?? 0) > 0 { () }
@@ -380,6 +386,7 @@ fn hear_claude(line: str, mut h: Heard, mut show: bloodbank.screen.Screen) needs
                         "tool_use" | "server_tool_use" => {
                             let args = match b.get("input") { .Some(i) => bloodbank.models.raw(i), _ => "{}" }
                             let name = short(word(b, "name"))
+                            if name == "WebSearch" || name == "web_search" { h.web = true }
                             h.did.push("$name ${bloodbank.models.first_chars(args, 300)}")
                             show.starts(in_short(name, args), name, args)
                         }
@@ -454,7 +461,7 @@ fn hear_codex(line: str, mut h: Heard, mut show: bloodbank.screen.Screen) needs 
                             show.ends(if bad { "(failed)" } else { "" }, text, bad)
                         }
                     }
-                    "web_search" => if done { h.did.push("searched for ${word(i, "query")}"); show.note("· search ${word(i, "query")}") }
+                    "web_search" => { h.web = true; if done { h.did.push("searched for ${word(i, "query")}"); show.note("· search ${word(i, "query")}") } }
                     "error" => if word(i, "severity") != "warning" { show.note("codex: ${word(i, "message")}") }
                     _ => ()
                 }

@@ -16,8 +16,8 @@ test "when there has to be room" {
 }
 
 test "the steps in a handover" {
-    let t = todos_in("## Todos\n- [x] one\n- [ ] two `x`\n  - [ ] deeper\n* [X] star\n- [] none\n- [link](x)\n- [ ]\n")
-    assert t == [(true, "one"), (false, "two `x`"), (false, "deeper"), (true, "star")]
+    let t = todos_in("## Todos\n- [x] one\n- [ ] two `x`\n  - [ ] deeper\n* [X] star\n- [] none\n- [link](x)\n- [ ]\n- [✓] tick\n- [é\n- [日本] no\n- [✔️] büro\n")
+    assert t == [(true, "one"), (false, "two `x`"), (false, "deeper"), (true, "star"), (true, "tick"), (true, "büro")]
 }
 
 test "results go out and in again in every interface" {

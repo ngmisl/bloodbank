@@ -160,7 +160,7 @@ needs { bloodbank.models.Face, std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
         r.text
     } catch { bloodbank.models.Trouble { why, stopped, code } => { if stopped { fail bloodbank.models.Trouble { why, stopped, code } }; "" } }
     handed(mut t, w, k, notes, before, mut show)?
-    e.frame.mark = t.head.mark.clone()
+    e.goes_on(t)
 }
 
 /// The same with the program of a maker. It cleans its conversation by itself, so this is only for a user who asks.
@@ -196,8 +196,11 @@ pub fn todos_in(notes: str) -> Vec<(bool, str)> {
     let out: Vec<(bool, str)> = []
     for l in notes.lines() {
         let x = l.trim()
-        if x.len() < 6 || !(x.starts_with("- [") || x.starts_with("* [")) || x[4..5] != "]" { continue }
-        out.push((x[3..4] != " ", x[5..x.len()].trim().clone()))
+        if !(x.starts_with("- [") || x.starts_with("* [")) { continue }
+        // Between the two is a space, an x, or a mark of any other kind, such as a tick.
+        let end = x.find("]") ?? continue
+        if std.text.grapheme_count(x[3..end]) != 1 || x[end + 1..x.len()].trim().is_empty() || x[end + 1..x.len()].starts_with("(") { continue }
+        out.push((!x[3..end].trim().is_empty(), x[end + 1..x.len()].trim().clone()))
     }
     out
 }

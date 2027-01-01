@@ -127,6 +127,14 @@ def t_model():
     b.say("Model", name="stand/big", keep=True); assert of(b.until("Ready"), "Open")[0]["model"] == "stand/big"
     b.say("Say", text="hello please"); assert "Grüße" in text(b.until("Ready")); assert b.end() == 0
 
+def t_memory():
+    c = A.Case("bmemory", "chat"); b = Behind(c); b.until("Ready")
+    b.say("Memory"); got = b.until("Ready"); assert of(got, "Memory")[0]["all"] == [], got
+    b.say("Remember", words="/remember We ship on Fridays"); got = b.until("Ready"); m = of(got, "Memory")[0]; assert m["said"].startswith("Remembered as #1") and m["all"][0]["name"] == "#1" and m["all"][0]["about"] == "We ship on Fridays" and m["all"][0]["value"].endswith("by you"), got
+    b.say("Remember", words="/forget 9"); got = b.until("Ready"); assert "there is no note 9" in of(got, "Memory")[0]["said"] and len(of(got, "Memory")[0]["all"]) == 1, got
+    b.say("Remember", words="/forget #1"); got = b.until("Ready"); assert of(got, "Memory")[0]["all"] == [], got
+    assert b.end() == 0
+
 def t_room():
     c = A.Case("broom", "messages").set(window=40000, output=10000, context=50); c.service.shakes = 2; b = Behind(c); b.until("Ready")
     b.say("Settings"); s = of(b.until("Ready"), "Settings")[0]; x = {y["name"]: y for y in s["all"]}

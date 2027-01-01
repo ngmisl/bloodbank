@@ -40,6 +40,8 @@ pub enum Told {
     Talks { all: Vec<Choice> }
     /// All settings, and how the last change went.
     Settings { all: Vec<Setting>, said: str = "" }
+    /// The notes about this project, and how the last change went. `why`: they can't be read.
+    Memory { all: Vec<Choice>, said: str = "", why: str = "" }
     /// The last wish is done. Nothing else starts by itself.
     Ready
     /// It can't go on.
@@ -64,6 +66,9 @@ pub enum Wish {
     /// Make room in the conversation: without old output of tools, or from a summary.
     Shake
     Handover { words: str = "" }
+    /// The notes about this project, and changing them: `/remember TEXT` or `/forget NUMBER`.
+    Memory
+    Remember { words: str }
     Settings
     Set { name: str, value: str }
 }

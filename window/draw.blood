@@ -342,9 +342,12 @@ priv fn list(mut w: Window, mut v: tui.View<Msg>, l: Look, wide_: u64, high: u64
         .Models => if w.list.service.is_empty() { ("Which service?", "enter shows its models   esc close") } else { ("Which model? ${w.list.service}", "enter this conversation   ctrl-s always   esc close") }
         .Settings => ("Settings", "enter changes one   esc close")
         .Setting => ("${w.setting}", "enter sets it   esc back")
+        .Memory => ("What is kept about this project", "enter changes one   delete forgets it   esc close")
         _ => ("Earlier conversations here", "enter opens   esc close")
     }
     if !w.setting.is_empty() && (w.menu == .Levels || w.menu == .Models) { title = "${w.setting}: $title"; keys_ = if w.menu == .Models && w.list.service.is_empty() { "enter shows its models   esc back" } else { "enter sets it for good   esc back" } }
+    // How the last change went.
+    if w.menu == .Memory && !w.hint.0.is_empty() { keys_ = cut(w.hint.0, inner - 2) }
     if w.menu == .Setting {
         if w.meant() is .Some(s) { for r in wrap([bit(s.about, .Quiet)], inner) { rows.push(row(r.clone())) } }
         if w.list.free { rows.push(row([bit("› ", .Accent, true), bit(w.list.words, .Text), bit("▏", .Accent), bit(if w.list.words.is_empty() { "or type a number" } else { "" }, .Faint)])) }
@@ -356,12 +359,14 @@ priv fn list(mut w: Window, mut v: tui.View<Msg>, l: Look, wide_: u64, high: u64
     else if fit.len() == 0 && w.list.all.len() > 0 { rows.push(row([bit("Nothing fits these words.", .Quiet)])) }
     // All of what the chosen one is for, in the room that the longest needs.
     let more: Vec<Row> = []
-    if w.menu == .Settings && !w.list.waits && fit.len() > 0 && high >= 26 {
+    if (w.menu == .Settings || w.menu == .Memory) && !w.list.waits && fit.len() > 0 && high >= 26 {
         more.push(blank())
         for r in wrap([bit(w.list.all[fit[at]].about, .Quiet)], inner) { more.push(row(r.clone())) }
         let least: u64 = 0
         for c in w.list.all { least = std.num.max<u64>(least, wrap([bit(c.about, .Quiet)], inner).len()) }
-        while more.len() < least + 1 { more.push(blank()) }
+        let most = std.num.min<u64>(least, high / 4)
+        while more.len() > most + 1 { let _ = try more.pop() }
+        while more.len() < most + 1 { more.push(blank()) }
     }
     let most = std.num.max<u64>(less(high, rows.len() + more.len() + 6), 1)
     let seen = std.num.min<u64>(fit.len(), std.num.min<u64>(most, 16))

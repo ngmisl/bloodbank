@@ -250,6 +250,18 @@ def t_set():
     p.say("/handover"); p.wait("▸ Handover", "2 open todos", "☐ write the file", "☐ run the tests"); p.ready(); p.ask("hello please")
     p.type(CTRL_D); assert p.end() == 0; p.tidy()
 
+def t_memory():
+    """Notes can be seen, written, changed and taken out again."""
+    c = A.Case("wmemory", "chat", scripts={**A.SCRIPTS, "keep": [{"calls": [A.keeps("The user wants British spelling in all docs.")]}, {"text": "Noted."}]}); p = Person(c); p.ready()
+    p.type("/mem"); p.wait("what is kept about this project"); p.type("\r"); p.wait("There are no notes about this project yet"); p.type(ESC); p.wait(gone="no notes"); p.ready()
+    p.say("keep it please"); p.wait("● remember", "Remembered as #1: The user wants British spelling in all docs.", "Noted."); p.ready()
+    p.say("/remember We ship on Fridays"); p.wait("Remembered as #2"); p.ready()
+    p.say("/memory"); s = p.wait("What is kept about this project", "#2", "#1", "We ship on Fridays", "by you", "delete forgets it"); assert s.index("#2  ") < s.index("#1  "), s
+    p.type("brit"); p.wait(gone="We ship on"); p.type("\r"); p.wait("› /remember #1 The user wants British", gone="What is kept"); p.type(" And short ones."); p.type("\r"); p.wait("Changed, #1"); p.ready()
+    p.say("/memory"); p.wait("What is kept about this project", "#2  ", "by you"); p.type("\x1b[3~"); p.wait("same key again forgets #2"); p.type("\x1b[3~"); p.wait("Forgotten, #2", gone="#2  2"); p.type(ESC); p.wait(gone="What is kept"); p.ready()
+    p.say("/forget 1"); p.wait("Forgotten, #1"); p.ready(); p.say("/remember"); p.wait("› /remember"); p.type(CTRL_C); p.ready()
+    p.type(CTRL_D); assert p.end() == 0; p.tidy()
+
 def t_init():
     """Words given at the start are said at once, `/init` too, and the start shows what a project has."""
     def case(name, **k): return A.Case(name, "chat", scripts={"Get": [{"calls": [("write", json.dumps({"path": "AGENTS.md", "text": "The word is MARZIPAN."}))]}, {"text": "I wrote it."}], **A.SCRIPTS}, **k)

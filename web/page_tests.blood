@@ -33,3 +33,17 @@ test "addresses" {
     same(whole("https://a.org/x?q", "?r=1"), "https://a.org/x?r=1")
     same(whole("https://a.org/x", "http://c.org/"), "http://c.org/")
 }
+
+/// Pieces in any order, always the same ones for the same number.
+priv fn shuffled(pieces: [str], seed: u64, n: u64) -> str {
+    let out = ""
+    let x = (seed * 2654435761 + 12345) % 2147483648
+    for _ in 0u64..n { x = (x * 1103515245 + 12345) % 2147483648; out.push(pieces[x / 65536 % pieces.len()]) }
+    out
+}
+
+test "letters of any length in any place" {
+    for i in 0u64..3000 { let _ = page(shuffled(["<", "日", "é", "!", "-", "--", ">", "/", "a", "title", "script", "=", "\"", "'", " ", "\n", "&", "amp;", "🩸", "td", "?", "</", "<!", "href", "ß", "table", "ل"], i, 14), "https://a.org/é/b") }
+    same(page("x <日本 y", "").text, "x <日本 y")
+    for i in 0u64..1000 { let _ = whole(shuffled(["https://", "é", "/", "?", "#", "日", "a.org", "..", ":"], i, 7), shuffled(["//", "é", "/", "?", "#", "日", "a", "..", "http:"], i + 7, 5)) }
+}

@@ -6,7 +6,7 @@ answers followed it. A script is a list of turns; a turn is a dict:
     text, thought, calls=[(name, arguments as text)], end="length|pause|refusal", status=(code, body, headers),
     breaks=True (the connection ends in the middle), slow=seconds between pieces, used=tokens to report
 """
-import base64, http.server, json, threading, time, traceback
+import base64, http.server, itertools, json, threading, time, traceback
 
 
 # How hard each model can think. `mute` has some levels and tells nobody.
@@ -96,7 +96,7 @@ class Service:
         turn = script[min(answers, len(script) - 1)]
         if callable(turn): turn = turn(b, wire)
         if isinstance(turn, list): turn = turn[min(n, len(turn) - 1)]
-        if self.program: turn = dict(turn, calls=[(("mcp__bloodbank__" + n if n in ("shell", "write", "fetch", "search") else n), a) for n, a in turn.get("calls", [])])
+        if self.program: turn = dict(turn, calls=[(("mcp__bloodbank__" + n if n in ("shell", "write", "fetch", "search", "memory") else n), a) for n, a in turn.get("calls", [])])
         if "status" in turn: code, body, more = turn["status"]; return self.send(h, code, json.dumps({"error": {"message": body}}), more=more)
         self.stream(h, wire, turn)
 
@@ -271,6 +271,9 @@ def picture(kind, data):
     return b if b.startswith(starts[kind]) else "a picture that is not " + kind
 
 
+NUMBERS = itertools.count(1)  # `claude` takes answers with the same id for one answer
+
+
 def cut(s, n): return [s[i:i + n] for i in range(0, len(s), n)] or [""]
 def event(d, name=""): return (("event: %s\n" % name if name else "") + "data: " + json.dumps(d, ensure_ascii=False) + "\n\n").encode()
 
@@ -317,7 +320,7 @@ def as_responses(t):
 
 def as_messages(t):
     def e(kind, **k): return event(dict(type=kind, **k), kind)
-    yield e("message_start", message={"id": "m", "role": "assistant", "content": [], "usage": {"input_tokens": t.get("used", 100) - 50, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 0, "output_tokens": 1}})
+    yield e("message_start", message={"id": "m%d" % next(NUMBERS), "role": "assistant", "content": [], "usage": {"input_tokens": t.get("used", 100) - 50, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 0, "output_tokens": 1}})
     yield e("ping")
     i = 0
     if t.get("thought"):

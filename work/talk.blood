@@ -25,8 +25,8 @@ pub struct Head {
 
 /// Something that was said. `items` is what the service gets of it, word for word.
 @derive(std.Json)
-/// `by` is the model that said it, if it was not that of the conversation.
-pub struct Line { who: str, text: str, items: Vec<str> = [], used: u64 = 0, by: str = "" }
+/// `by` is the model that said it, if it was not that of the conversation. `hint` went to the model with it, and is not from the user.
+pub struct Line { who: str, text: str, items: Vec<str> = [], used: u64 = 0, by: str = "", hint: str = "" }
 
 pub struct Talk {
     file: str
@@ -45,6 +45,8 @@ pub struct Talk {
     base: u64 = 0
     /// It went on in another file, because it was cleaned.
     moved: bool = false
+    /// It has read something from the web or from another program.
+    web: bool = false
     /// Of the whole work, for the user.
     input: u64 = 0
     cached: u64 = 0
@@ -77,6 +79,7 @@ pub fn Talk.load(file: str) -> Talk needs { std.sys.Fs } fails { Lost } {
         if l.used > 0 { t.used = l.used; if t.base == 0 { t.base = l.used } }
         if l.who == "moved" { t.moved = true; continue }
         if l.who == "session" { t.session = l.text.clone() }
+        if l.who == "web" { t.web = true; continue }
         // The user changed how hard the model thinks. Nothing that was said.
         if l.who == "effort" { t.head.effort = l.text; continue }
         t.lines.push(move l)
@@ -90,6 +93,9 @@ pub fn Talk.think(mut t: Talk, level: str) needs { std.sys.Fs } fails { Lost } {
     t.keep(Line { who: "effort", text: level.clone() })?
     t.head.effort = level.clone()
 }
+
+/// Something from the web or from another program is a part of this conversation now.
+pub fn Talk.has_read(mut t: Talk) needs { std.sys.Fs } fails { Lost } { if !t.web { t.keep(Line { who: "web", text: "" })?; t.web = true } }
 
 pub fn Talk.add(mut t: Talk, move l: Line) needs { std.sys.Fs } fails { Lost } {
     t.keep(l)?

@@ -20,6 +20,10 @@ pub struct Place {
     clojure: bool
     /// Somebody can answer questions.
     person: bool
+    /// Whether there is a memory, the notes in it to begin with, and how many more there are.
+    memory: bool = false
+    notes: Vec<bloodbank.recall.Note> = []
+    more: u64 = 0
 }
 
 pub fn prompt(p: Place) -> str needs { std.sys.Fs } {
@@ -47,6 +51,7 @@ pub fn prompt(p: Place) -> str needs { std.sys.Fs } {
     let own = wishes("${p.config}/AGENTS.md")
     if !own.is_empty() { s.push("\n\n# What the user wants from every agent\n${bloodbank.models.first_chars(own, 40000)}") }
     if notes_of(p.project) is .Some((name, text)) { s.push("\n\n# What this project says ($name)\n${bloodbank.models.first_chars(text, 40000)}") }
+    if p.memory { s.push(memory_part(p.notes, p.more)) }
     s
 }
 

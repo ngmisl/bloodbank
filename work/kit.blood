@@ -21,6 +21,15 @@ pub linear struct Kit {
     small: str = "off"
     /// How hard the model thinks for some kinds of work.
     thinking: Thinking = Thinking {}
+    /// The file with the notes about this project. Empty: the user wants none.
+    notes: str = ""
+    /// What the model has read and written about them since this program runs, in the conversation with this mark.
+    knows: Vec<str> = []
+    talk: str = ""
+    /// Something from the web or from another program was read in this conversation.
+    web: bool = false
+    /// The folder in which the BloodBank above waits for questions, if there is one.
+    above: str = ""
 }
 
 pub fn Kit.new(move host: bloodbank.hands.Host, clojure: bool, move config: str, move searches: Vec<bloodbank.settings.Search>, move others: Vec<bloodbank.others.Server>) -> Kit {
@@ -53,6 +62,7 @@ pub fn Kit.tools(k: Kit) -> Vec<bloodbank.hands.Tool> {
         name: "connect_search", about: "Connects a search service that the user has, any that answers with JSON: a SearXNG, a paid one, their own. Describe it, give a test query, and the user is asked. url and body may have {q} for the words and {n} for the count. $$NAME in url, headers or body stands for a variable of the user's environment: never write a key itself. list is the path to the answers in the JSON, such as web.results; title, link and text are paths within one answer."
         schema: r#"{"type":"object","properties":{"search":{"type":"object","properties":{"name":{"type":"string"},"url":{"type":"string"},"headers":{"type":"object","additionalProperties":{"type":"string"}},"body":{"type":"object"},"list":{"type":"string"},"title":{"type":"string"},"link":{"type":"string"},"text":{"type":"string"}},"required":["name","url","list"]},"test":{"type":"string"}},"required":["search","test"],"additionalProperties":false}"#
     })
+    if !k.notes.is_empty() { out.push(memory_tool()) }
     for o in k.others.view_linear() { for t in o.tools { out.push(t.clone()) } }
     out
 }
@@ -61,7 +71,8 @@ priv fn bad(move text: str) -> bloodbank.hands.Answer { bloodbank.hands.Answer {
 
 /// What the user reads while a tool works.
 pub fn in_short(name: str, args: str) -> str {
-    let what = try {
+    let note = if name == "memory" { try { let a = std.json.decode<MemoryArgs>(args)?; "${a.act}${if a.number > 0 { " #${a.number}" } else { "" }} ${a.text}" } catch { _ => "" } } else { "" }
+    let what = if !note.is_empty() { note } else { try {
         let d = std.json.Doc.parse(args)?
         let n = d.root()
         let out = ""
@@ -69,7 +80,7 @@ pub fn in_short(name: str, args: str) -> str {
             if n.get(key) is .Some(v) { out = v.as_str() ?? ""; if !out.is_empty() { break } }
         }
         out
-    } catch { _ => "" }
+    } catch { _ => "" } }
     let first = if what.contains("\n") { "${what[0..what.find("\n") ?? what.len()]} ..." } else { what }
     "$name ${bloodbank.models.first_chars(first, 160)}".trim().clone()
 }
@@ -88,16 +99,20 @@ pub fn Kit.call(mut k: Kit, name: str, args: str) -> bloodbank.hands.Answer need
         if bloodbank.hands.asks(k.host, name, args) is .Some(a) {
             if !k.may(a.rule, a.what) { return bad("the user did not allow this. Go on without it, or tell them why it is needed") }
         }
+        let online = k.host.site.net && name != "read" && name != "write" && name != "edit"
+        if online || name == "fetch" || (name == "shell" && (try { std.json.decode<bloodbank.hands.ShellArgs>(args)?.net } catch { _ => false })) { k.reads() }
         return bloodbank.hands.call(k.host, name, args)
     }
-    if name == "search" { return k.search(args) }
-    if name == "connect_search" { return k.connect(args) }
+    if name == "search" { k.reads(); return k.search(args) }
+    if name == "connect_search" { k.reads(); return k.connect(args) }
+    if name == "memory" && !k.notes.is_empty() { return k.memory(args) }
     for i in 0..k.others.len_linear() {
         let at = k.others.view_linear()[i].tools.find_index({ t => t.name == name })
         let .Some(j) = at else { continue }
         let server = k.others.view_linear()[i].name.clone()
         let tool = k.others.view_linear()[i].names[j].clone()
         if !k.may("mcp:$server/$tool", "use $tool of $server?\n${bloodbank.models.first_chars(args, 2500)}") { return bad("the user did not allow this") }
+        k.reads()
         let (text, failed) = k.others[i].call(j, args)
         return bloodbank.hands.shorten(k.host, text, failed)
     }

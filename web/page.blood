@@ -196,7 +196,12 @@ pub fn page(s: str, base: str) -> Page {
     Page { title, text: tidy(o.text) }
 }
 
-priv fn starts(s: str, i: u64, with: str) -> bool { i + with.len() <= s.len() && s[i..i + with.len()] == with }
+/// Byte for byte, because the end can lie within a letter of the page.
+priv fn starts(s: str, i: u64, with: str) -> bool {
+    if i + with.len() > s.len() { return false }
+    for k in 0u64..with.len() { if s.byte(i + k) != with.byte(k) { return false } }
+    true
+}
 
 /// The place behind the next `mark`, or the end.
 priv fn after(s: str, from: u64, mark: str) -> u64 {

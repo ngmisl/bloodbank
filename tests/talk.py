@@ -117,6 +117,18 @@ def t_commands():
     t.say("/net"); t.wait("internet now"); t.ready(); t.say("net please"); t.wait("out\n"); assert "May it" not in t.text(); t.ready()
     t.type("\x04"); assert t.end() == 0
 
+def t_memory():
+    c = A.Case("tmemory", "chat", scripts={**A.SCRIPTS, "webkeep": [{"calls": [("fetch", A.j({"url": "URL/page"}))]}, {"calls": [A.keeps("Tea costs 3.")]}, A.echo]}); t = Terminal(c, "--plain"); t.ready()
+    t.say("/memory"); t.wait("There are no notes about this project yet"); t.ready()
+    t.say("/remember We ship on Fridays"); t.wait("Remembered as #1: We ship on Fridays"); t.ready(); t.say("/remember #1 We ship on Mondays"); t.wait("Changed, #1"); t.ready()
+    t.say("/remember token: ghp_0123456789abcdefghijABCDEFGHIJ"); t.wait("looks like a key"); t.ready()
+    t.say("/memory shipping"); t.wait("by you"); t.ready(); t.say("hello please"); t.wait("Grüße"); t.ready(); assert "We ship on Mondays" in users(c)[-1], users(c)
+    t.say("hello again"); t.wait("Grüße"); t.ready(); assert users(c)[-1] == "hello again", users(c)
+    # It read from the web, so the user decides.
+    t.say("webkeep please"); t.wait("May it"); time.sleep(0.5); t.say("y"); t.wait("keep this for later conversations?"); t.wait("Tea costs 3."); time.sleep(0.5); t.say("y"); t.wait("Remembered as #2: Tea costs 3."); t.ready()
+    t.say("/memory"); t.wait("after reading from the web"); t.ready(); t.say("/forget 2"); t.wait("Forgotten, #2"); t.ready(); t.say("/forget"); t.wait("forget which note?"); t.ready()
+    t.type("\x04"); assert t.end() == 0
+
 def t_room():
     """Settings, shake and handover, with words."""
     c = A.Case("troom", "chat").set(window=40000, output=10000); t = Terminal(c, "--plain"); t.ready()
