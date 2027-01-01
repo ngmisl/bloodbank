@@ -965,6 +965,7 @@ def made(c, version, release=True, to=None):
     subprocess.run([bank, "pack", d + "/pack", to], check=True, capture_output=True); return to
 def t_update(w):
     """From one version to another and back. Whatever is wrong with what comes, the old one stays."""
+    # Ubuntu allows a sandbox to the program it was told about, not to these copies. So the doctor may find that missing.
     if w != "chat": return None
     c = Case("update", w); R = Releases(); c.env["BLOODBANK_RELEASES"] = R.url; me = made(c, "0.1.0", to=c.home + "/.local/bin/bloodbank"); bad = []
     def go(*a, **k):
@@ -974,9 +975,9 @@ def t_update(w):
         o = subprocess.run([f, "version"], env=c.env, capture_output=True, text=True).stdout
         return [] if o.startswith("bloodbank %s (abc1234, with Blood 0.0.1" % v) and os.access(f, os.X_OK) else ["it is %r, not %s" % (o, v)]
     bad += go("update").expect(code=1, err=["nothing has been released yet"]) + is_("0.1.0")
-    R.add("0.1.0", open(me, "rb").read()); bad += go("update").expect(has=["0.1.0 is what you have, and it is the newest"]); bad += go("doctor").expect(has=["version 0.1.0 (abc1234, with Blood 0.0.1), the newest"])
+    R.add("0.1.0", open(me, "rb").read()); bad += go("update").expect(has=["0.1.0 is what you have, and it is the newest"]); bad += go("doctor").expect(code=c.code, has=["version 0.1.0 (abc1234, with Blood 0.0.1), the newest"])
     R.add("0.10.2", open(made(c, "0.10.2"), "rb").read())
-    bad += go("doctor").expect(has=["There is 0.10.2: bloodbank update"]); R.asked.clear()
+    bad += go("doctor").expect(code=c.code, has=["There is 0.10.2: bloodbank update"]); R.asked.clear()
     bad += go("update", "--check").expect(has=["There is 0.10.2. You have 0.1.0", "/releases/tag/v0.10.2"]) + is_("0.1.0")
     if any("tar" in x for x in R.asked): bad.append("fetched too much: %s" % R.asked)
     bad += go("update").expect(has=[me + " is 0.10.2 now. It was 0.1.0"]) + is_("0.10.2"); bad += go("update", "v0.1.0").expect(has=["is 0.1.0 now. It was 0.10.2"]) + is_("0.1.0")
@@ -1019,7 +1020,9 @@ def t_installer(w):
     R.add("0.3.0", b"x", sum="0" * 64); bad += go().expect(code=1, err=["not what was released. Nothing was installed"])
     for part in range(1, len(text) - 12, 97): go(text=text[:part])
     if os.path.exists(c.home + "/.local"): bad.append("something was installed")
-    R.add("0.3.0", open(made(c, "0.3.0"), "rb").read()); bad += go().expect(has=["fetching BloodBank 0.3.0", own + " is there", "bloodbank init"]); bad += go(c.home + "/else").expect(has=[c.home + "/else/bloodbank is there"])
+    R.add("0.3.0", open(made(c, "0.3.0"), "rb").read()); bad += go().expect(has=["fetching BloodBank 0.3.0", own + " is there"])
+    if "bloodbank init" not in c.out and "Still to do:\n✗ sandbox" not in c.out: bad.append("what comes next: " + c.out)
+    bad += go(c.home + "/else").expect(has=[c.home + "/else/bloodbank is there"])
     for f in (own, c.home + "/else/bloodbank"):
         if not subprocess.run([f, "version"], env=c.env, capture_output=True, text=True).stdout.startswith("bloodbank 0.3.0"): bad.append("what is there: " + f)
     fake = c.dir + "/fake"; os.makedirs(fake)
