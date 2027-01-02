@@ -21,8 +21,8 @@ BloodBank wrote the first version itself, and [bloodpress](https://github.com/ng
   sandbox can't be built, nothing runs.
 - **Fewer tokens.** Long output comes back short, with every error still in it, and the whole output is
   kept in a file. Tokens are counted exactly, not guessed.
-- **One file.** The Blood team's tools, a PDF reader, a reader for pictures, the Blood skill and the Blood
-  playbook are inside.
+- **One file.** The Blood team's tools, a PDF reader, a reader for pictures, a maker of websites, the Blood skill and the
+  Blood playbook are inside.
 - **A screen worth looking at.** Answers as they are written, changes in colour, every command with its output,
   menus for the model and for how hard it thinks. Or line by line, if you like that better.
 - **A small model decides first.** Jeff, Nemotron, Jev and others say in a moment which tool fits, whether a small model is
@@ -345,16 +345,34 @@ The agent has few tools of its own: `shell`, `read` (text, folders, PDFs, pictur
   `blood-sd` and `blood-loc`
 - [blood_pdf](https://github.com/ngmisl/blood-pdf) and [blood_ocr](https://github.com/ngmisl/blood-ocr), which read PDFs
   and pictures in English and Arabic, on this computer
+- [bloodpress](https://github.com/ngmisl/bloodpress), which makes websites from Markdown, see [below](#websites)
 
 **Clojure.** For work that takes many small steps, the agent can write one script instead of asking for each
 step. `bloodbank add clojure` fetches [Babashka](https://babashka.org) for that and checks it. A script has the
 helpers `bank/sh`, `bank/read`, `bank/edit`, `bank/tokens` and `bank/brief`, and runs in the sandbox.
 
-**Skills.** Blood's own skill and the [Blood playbook](https://github.com/ngmisl/awesome-blood) are built in. Your own
+**Skills.** Blood's own skill, the [Blood playbook](https://github.com/ngmisl/awesome-blood) and a guide for websites are built in. Your own
 go into `~/.config/bloodbank/skills`, and those of a project into its folder `.bloodbank/skills`, `.agents/skills` or
 `.claude/skills`. `AGENTS.md` and `CLAUDE.md` are read too.
 
 **Other agents** can use BloodBank's tools and its sandbox over MCP: `bloodbank mcp`.
+
+## Websites
+
+    bloodbank add bloodpress         # a small site in website/, or in the folder that you name
+    bloodbank run "Make the site in website/ about my bakery. Open from 6 to 14, phone 555 0100, in English and Arabic"
+
+The site is made of Markdown, with [bloodpress](https://github.com/ngmisl/bloodpress). It checks every link, picture and setting
+before it writes, and the agent gets each mistake with its file and line. Then open `website/out/index.html`, and look: the
+agent doesn't see the page.
+
+`bloodbank add bloodpress --pages` also writes `.github/workflows/website.yml`, which builds and publishes the site on GitHub Pages
+with every push to the default branch. Before the first one, set this on GitHub: Settings, Pages, Source: GitHub Actions. For a site
+that is there already, only the workflow is added. Without it, any web server can serve `website/out`.
+
+After a change of your own, `bloodbank bloodpress build website` makes the site again. The whole
+[guide](https://ngmisl.github.io/bloodpress/) says what else it can do, and [what it can't](https://ngmisl.github.io/bloodpress/limits.html):
+no list of posts, no search, and nothing that needs a server, such as a form or a login.
 
 ## Search
 
@@ -489,13 +507,13 @@ Short output stays as it is. When something was left out, the agent is told, and
   and without encryption, and sent there by a public page. None was reached, 35 of them were in version 0.1.1, and the public ones
   are. Also a name that changes its address between two looks, 600 connections at once next to 150 silent ones, and commands that
   are killed: nothing was left running. By hand, the programs named above were tried with the real internet, once each.
-- **Agent:** 200 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+- **Agent:** 204 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
   connections, services that go silent, an input that stays open, permissions, search, pages, MCP, long conversations and cleaning them, the memory, settings, thinking levels,
-  decision models, plans, `init`, `install` and `update`. 34 of them are about blood cells: changes that meet, questions, stopping,
+  decision models, plans, `init`, `install`, `update` and websites. 34 of them are about blood cells: changes that meet, questions, stopping,
   a BloodBank that is killed while they work, and time that runs out. Also 320 small projects with random changes, where the
   project was afterwards the same as if the cell had worked in it directly.
-- **The screen:** 20 tests at a terminal: talking, questions, stopping, blood cells, menus, settings, memory, mouse, pasting, pictures, five sizes from 12 to
-  200 columns, text that tries to steer the terminal, and each side being killed. 13 more line by line, and 11 of the part
+- **The screen:** 21 tests at a terminal: talking, questions, stopping, blood cells, menus, settings, memory, mouse, pasting, pictures, five sizes from 12 to
+  200 columns, text that tries to steer the terminal, and each side being killed. 13 more line by line, and 12 of the part
   behind the screen. It was looked at in one terminal program only, xterm.js.
 - **`claude` and `codex`:** 41 tests with the real programs, against the stand-in service and with a made-up key.
 - **ARM:** the sandbox, agent, terminal, `claude` and `codex` tests also ran on an ARM computer at GitHub, with

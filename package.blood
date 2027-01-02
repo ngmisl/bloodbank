@@ -1,7 +1,7 @@
 /// `bloodbank`: an agent harness. The model talks, the tools work in a cage.
 Package {
     name: "bloodbank"
-    version: "0.1.2"
+    version: "0.1.3"
     entry: "bloodbank.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio, .Tty, .Scheduler]
     deps: [

@@ -1,0 +1,187 @@
+namespace bloodbank
+
+// Websites with bloodpress, which BloodBank carries: https://github.com/ngmisl/bloodpress
+
+/// As bloodpress writes it into a new site.
+const NO_ADDRESS: str = "address = \"https://example.com/\""
+const FLOW: str = ".github/workflows/website.yml"
+
+/// `HERE` is the folder of the site.
+const FLOW_TEXT: str = r#"name: Website
+
+# Builds HERE/ with the bloodpress that BloodBank carries, and publishes it. Made by: bloodbank add bloodpress --pages
+# It needs one setting, before its first run: Settings, Pages, Source: GitHub Actions.
+on:
+  push:
+    paths: ["HERE/**", .github/workflows/website.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Always the newest release. The installer checks it against the checksums of that release.
+      - run: curl -fsSL --retry 3 https://raw.githubusercontent.com/ngmisl/bloodbank/main/install.sh | sh
+      - run: ~/.local/bin/bloodbank bloodpress build HERE
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: HERE/out
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
+"#
+
+/// The program from the pack, or nothing after saying why.
+priv fn bloodpress() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let p = "${bank()}/bin/bloodpress"
+    if p.starts_with("/bin/") || !(std.sys.Fs.exists(p) ?? false) { tell("this build carries no bloodpress. `sh build.sh` makes one that does, and so does every release"); return .None }
+    .Some(p)
+}
+
+/// `bloodbank bloodpress ARGUMENTS`: bloodpress itself, for the user. The agent finds it in its shell.
+priv fn press_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let .Some(p) = bloodpress() else { return 1 }
+    let words: Vec<str> = [p]
+    for a in args { words.push(a.clone()) }
+    try { run_here(words)? } catch { std.sys.IoError { kind, path } => { tell("$path: $kind"); 1 } }
+}
+
+/// `bloodbank add bloodpress [FOLDER] [--pages]`: a website in this project. What is there already stays as it is.
+priv fn add_press(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let pages = args.any({ a => a == "--pages" })
+    let words: Vec<str> = []
+    for a in args { if a != "--pages" { words.push(a.clone()) } }
+    let at = if words.len() == 0 { "website" } else { without(words[0], "/") }
+    if words.len() > 1 || !is_folder_name(at) { tell("add it where? Like this: bloodbank add bloodpress, or bloodbank add bloodpress FOLDER --pages. FOLDER is one in this project, and its name has only letters, digits and . _ - /"); return 2 }
+    let .Some(press) = bloodpress() else { return 1 }
+    try { add_site(press, at, pages)?; 0 } catch {
+        bloodbank.settings.Wrong { why } => { tell(why); 1 }
+        std.sys.IoError { kind, path } => { tell("$path: $kind"); 1 }
+        std.Malformed { .. } => { tell("$at/site.toml or $FLOW is no text"); 1 }
+    }
+}
+
+/// It goes into a workflow too, so nothing that means something there.
+pub fn is_folder_name(name: str) -> bool {
+    for part in name.split("/") { if part.is_empty() || part.starts_with(".") || part.starts_with("-") { return false } }
+    for b in std.bytes.of_str(name) { if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 47 || b == 95) { return false } }
+    true
+}
+
+priv fn without(text: str, end: str) -> str { if text.len() > end.len() && text.ends_with(end) { text[0..text.len() - end.len()].clone() } else { text.clone() } }
+
+priv fn add_site(press: str, at: str, pages: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bloodbank.settings.Wrong, std.sys.IoError, std.Malformed } {
+    let here = std.sys.Fs.resolve(".")?
+    if here == "/" || "${std.sys.Fs.resolve(home()) ?? home()}/".starts_with("$here/") { fail bloodbank.settings.Wrong { why: "start it in the folder of one project, not in $here" } }
+    // First everything that could stand in the way, so that nothing is left half done.
+    inside(here, at)?
+    let there = std.sys.Fs.exists("$at/site.toml")?
+    if !there && std.sys.Fs.exists(at)? && (std.sys.Fs.stat(at)?.kind != .Dir || !std.sys.Fs.list(at)?.is_empty()) { fail bloodbank.settings.Wrong { why: "$at is there already, and it is no site of bloodpress. Name another folder: bloodbank add bloodpress FOLDER" } }
+    let flow = pages && !std.sys.Fs.exists(FLOW)?
+    if pages && !flow && !std.sys.Fs.read_text(FLOW)?.contains("$at/") { fail bloodbank.settings.Wrong { why: "$FLOW is there already, but not for $at, and a repository has only one site on GitHub Pages. Without --pages, only the site is made" } }
+    if flow {
+        if !std.sys.Fs.exists(".git")? { fail bloodbank.settings.Wrong { why: "--pages writes a workflow for GitHub, so start it in the top folder of a Git repository" } }
+        inside(here, FLOW)?
+        if publisher()? is .Some(other) { fail bloodbank.settings.Wrong { why: "$other publishes to GitHub Pages already, and a repository has only one such site. Without --pages, only the site is made" } }
+    }
+    if there { std.sys.Stdio.write_out("$at is a site already, and stays as it is.\n")? } else {
+        run_press(press, ["new", at.clone()])?
+        std.sys.Fs.write_atomic("$at/.gitignore", "# Made from the rest with every build. Take this line out to keep the finished site in Git too.\nout/\n")?
+    }
+    if flow {
+        let to = address(origin())
+        let text = std.sys.Fs.read_text("$at/site.toml")?
+        if !to.is_empty() && text.contains(NO_ADDRESS) {
+            std.sys.Fs.write_atomic("$at/site.toml", text.replace(NO_ADDRESS, "address = \"$to\""))?
+            std.sys.Stdio.write_out("$at/site.toml: the address is $to now. Change it if the site gets a domain of its own.\n")?
+        }
+        std.sys.Fs.make_dir_all(".github/workflows")?
+        std.sys.Fs.write_atomic(FLOW, FLOW_TEXT.replace("HERE", at))?
+    }
+    if !there { run_press(press, ["build", at.clone()])? }
+    if flow { std.sys.Stdio.write_out("$FLOW publishes it with every push. Before the first one, set this on GitHub: Settings, Pages, Source: GitHub Actions.\n")? } else if pages { std.sys.Stdio.write_out("$FLOW is there already, and stays as it is.\n")? }
+    if !there {
+        std.sys.Stdio.write_out("""
+            $at is a small website now. Its texts are in $at/pages, and the finished site is $at/out/index.html.
+            Say what it should become: bloodbank run "Make the site in $at about ..."
+            After a change of your own: bloodbank bloodpress build $at
+
+            """)?
+    }
+}
+
+/// Fails if a path leads out of the project, over a link that is there already.
+priv fn inside(here: str, path: str) needs { std.sys.Fs } fails { bloodbank.settings.Wrong, std.sys.IoError } {
+    let so_far = here.clone()
+    for part in path.split("/") {
+        so_far = "$so_far/$part"
+        let kind = try { std.sys.Fs.lstat(so_far)?.kind } catch { std.sys.IoError { .. } => return }
+        if kind == .Symlink { fail bloodbank.settings.Wrong { why: "$so_far is a link, and could lead out of this project. Name another folder" } }
+    }
+}
+
+priv fn run_press(press: str, args: Vec<str>) needs { std.sys.Process } fails { bloodbank.settings.Wrong, std.sys.IoError } {
+    let o = std.sys.run_bytes(std.sys.Command { program: press.clone(), args: args.clone(), cwd: "", stdout: .Null, stderr: .Capture, timeout_ns: 120000000000 }, 100000)?
+    if !(o.status is .Code { code: 0 }) { fail bloodbank.settings.Wrong { why: std.text.from_utf8_lossy(o.stderr).trim().clone() } }
+}
+
+/// The workflow that publishes to GitHub Pages already, if there is one.
+priv fn publisher() -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = ".github/workflows"
+    if !std.sys.Fs.exists(dir)? { return .None }
+    for e in std.sys.Fs.list(dir)? {
+        let file = "$dir/${e.name}"
+        let text = try { std.sys.Fs.read_regular_bounded_nofollow(file, 1000000)?.to_str()?.clone() } catch {
+            // A link, or no text: nothing that GitHub runs.
+            _ => continue
+        }
+        if text.contains("actions/deploy-pages") || text.contains("peaceiris/actions-gh-pages") { return .Some(file) }
+    }
+    .None
+}
+
+/// Where this repository comes from. Reading it runs nothing of the project.
+priv fn origin() -> str needs { std.sys.Process } {
+    let o = try std.sys.run_bytes(std.sys.Command { program: "git", args: ["config", "--local", "--get", "remote.origin.url"], cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 10000000000 }, 4000)
+    match o { .Ok(r) => if r.status is .Code { code: 0 } { std.text.from_utf8_lossy(r.stdout).trim().clone() } else { "" }, .Err(_) => "" }
+}
+
+/// The address that GitHub Pages gives a repository, or nothing if it is not on GitHub.
+pub fn address(origin: str) -> str {
+    let from: u64 = origin.find("github.com/") ?? origin.find("github.com:") ?? origin.len()
+    if from == origin.len() { return "" }
+    // `notgithub.com` is another place.
+    if from > 0 && !origin[0..from].ends_with("/") && !origin[0..from].ends_with("@") { return "" }
+    let after = origin[from + 11..origin.len()].clone()
+    let rest = without(after, "/")
+    let parts: Vec<str> = []
+    for part in rest.split("/") { parts.push(part.clone()) }
+    if parts.len() != 2 { return "" }
+    let owner = parts[0].lower()
+    let name = without(parts[1], ".git")
+    if !is_folder_name(owner) || !is_folder_name(name) { return "" }
+    if name.lower() == "$owner.github.io" { "https://$owner.github.io/" } else { "https://$owner.github.io/$name/" }
+}

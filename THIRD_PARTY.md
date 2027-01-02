@@ -71,6 +71,7 @@ SOFTWARE.
   from [Blood](https://github.com/anomalyco/blood), Copyright (c) 2026 Anomaly, MIT License.
 - [blood-pdf](https://github.com/ngmisl/blood-pdf) and [blood-ocr](https://github.com/ngmisl/blood-ocr), MITNC-1.0.
   blood-ocr contains trained models and methods from Tesseract and Leptonica, see its own THIRD_PARTY.md.
+- [bloodpress](https://github.com/ngmisl/bloodpress) and the pages of its guide, MITNC-1.0.
 - The playbook of [Awesome Blood](https://github.com/ngmisl/awesome-blood), MITNC-1.0.
 
 The released files also hold the C library [musl](https://musl.libc.org) (MIT licence). Its notice is `musl-copyright` in the

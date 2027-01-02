@@ -17,9 +17,10 @@ priv fn fetch_in(url: str, file: str, seconds: u64) needs { std.sys.Process } fa
     if !(o.status is .Code { code: 0 }) { fail bloodbank.settings.Wrong { why: "$url could not be fetched: ${std.text.from_utf8_lossy(o.stderr).trim()}" } }
 }
 
-/// `bloodbank add clojure`
+/// `bloodbank add clojure`, `bloodbank add bloodpress`
 priv fn add_command(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    if args.len() != 1 || args[0] != "clojure" { tell("add what? There is: bloodbank add clojure"); return 2 }
+    if args.len() > 0 && args[0] == "bloodpress" { return add_press(args[1..args.len()]) }
+    if args.len() != 1 || args[0] != "clojure" { tell("add what? There is: bloodbank add bloodpress, for a website in this project, and bloodbank add clojure"); return 2 }
     let dir = "${more_dir()}/new-${std.sys.Process.pid()}"
     let r: Result<str, str> = try { .Ok(add_clojure(dir)?) } catch {
         bloodbank.settings.Wrong { why } => .Err(why)

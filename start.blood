@@ -25,6 +25,9 @@ pub const HELP: str = """
     bloodbank memory [add TEXT]      what the agent keeps about this project. Also: find WORDS, forget NUMBER
     bloodbank decide ["TEXT"]        the small decision model, and what it says about a message
 
+    bloodbank add bloodpress         a website in this project, from Markdown. In website/, or in the FOLDER that you name
+        --pages                      with a workflow that publishes it on GitHub Pages with every push
+    bloodbank bloodpress COMMAND     bloodpress itself, such as: build website, check website, help
     bloodbank add clojure            let the agent write Clojure scripts: fetches Babashka
     bloodbank doctor                 what works on this computer, and what to do about the rest
     bloodbank update [VERSION]       get the newest version, or that one. With --check it only looks

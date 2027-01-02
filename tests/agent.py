@@ -108,6 +108,7 @@ SCRIPTS = {
     "helper": [{"calls": [("helper__say_it", j({"what": "hello"})), ("helper__fail", "{}")]}, echo],
     "clojure": [{"calls": [("clojure", j({"script": "(println (reduce + (range 10)))"})), ("clojure", j({"script": "(sh \"touch never\") (println (slurp \".env\"))"}))]}, echo],
     "wishes": [{"calls": [("shell", j({"command": "cat $SHELF/note $DESK/note .env $TEA; echo \"$BB_NAME, $BB_OTHER\"; touch $SHELF/new 2>/dev/null || echo shelf stays; touch $DESK/new && echo desk written"}))]}, echo],
+    "site": [{"calls": [("shell", j({"command": "D=$(dirname $(command -v bloodpress))/../skills/bloodpress; grep '^# ' $D/SKILL.md; grep -m1 '^::: cards' $D/write.md; ls $D/settings.md $D/limits.md $D/start.md"})), ("shell", j({"command": "bloodpress new website && bloodpress build website && bloodpress build website && bloodpress check website"}))]}, echo],
     "peek": [{"calls": [("shell", j({"command": "file -b --mime-type /out/picture-*; wc -c < /out/picture-1.png"}))]}, echo],
     "papers": [{"calls": [("read", j({"path": "paper.pdf"})), ("read", j({"path": "receipt.png"}))]}, echo],
     "search": [{"calls": [("search", j({"query": "blood & bank"}))]}, echo],
@@ -1155,6 +1156,50 @@ def carried(what):
     """Whether this build, or this computer, has it."""
     return any(what in l and l.startswith("✓") for l in subprocess.run([bank, "doctor"], cwd=base, env={"PATH": os.environ["PATH"], "HOME": base, "XDG_DATA_HOME": base + "/share"}, capture_output=True, text=True).stdout.splitlines())
 def t_clojure(w): return simple("clojure", w, has=["45"], hasnt=["topsecret"]) if carried("Clojure") else MISSING
+def t_press(w):
+    """A website in the project: what it makes, and everything that it leaves alone."""
+    if w != "chat": return None
+    if not carried("bloodpress"): return MISSING
+    c = Case("press", w); flow = ".github/workflows/website.yml"
+    def read(f): return open(c.project + "/" + f).read()
+    def tree(): return sorted(os.path.relpath(os.path.join(d, f), c.project) for d, _, fs in os.walk(c.project) for f in fs if "/.git/" not in d + "/")
+    empty = tree()
+    # Refused, and then nothing is there.
+    for args, code, why in [(["../away"], 2, "add it where?"), (["/tmp/away"], 2, "add it where?"), (["a", "b"], 2, "add it where?"), (["--page"], 2, "add it where?"), (["${{ x }}"], 2, "add it where?"),
+                            (["--pages"], 1, "top folder of a Git repository")]:
+        bad = c.run("add", "bloodpress", *args).expect(code=code, err=[why])
+        if bad or tree() != empty: return c, bad + ["%s: %s" % (args, tree())]
+    put(c, "full/mine.txt", "mine"); os.symlink(c.home, c.project + "/out-of-here"); empty = tree()
+    bad = c.run("add", "bloodpress", "full").expect(code=1, err=["no site of bloodpress"]); bad += c.run("add", "bloodpress", "out-of-here/site").expect(code=1, err=["is a link"])
+    git(c); subprocess.run(["git", "remote", "add", "origin", "https://x:topsecret@github.com/Some-One/shop.git"], cwd=c.project, check=True)
+    put(c, ".github/workflows/old.yml", "steps: [{uses: actions/deploy-pages@v4}]"); bad += c.run("add", "bloodpress", "--pages").expect(code=1, err=["old.yml publishes to GitHub Pages already"])
+    os.remove(c.project + "/.github/workflows/old.yml")
+    if tree() != empty: bad.append("left behind: %s" % tree())
+    # Made, with the workflow, and a second time nothing changes.
+    bad += c.run("add", "bloodpress", "--pages").expect(has=["website is a small website now", "https://some-one.github.io/shop/", "Source: GitHub Actions"], hasnt=["topsecret"])
+    if 'address = "https://some-one.github.io/shop/"' not in read("website/site.toml") or "topsecret" in read("website/site.toml"): bad.append("the address")
+    if "bloodbank bloodpress build website" not in read(flow) or "path: website/out" not in read(flow) or "HERE" in read(flow) or "${{ steps.deploy" not in read(flow): bad.append("the workflow")
+    if "https://some-one.github.io/shop/about.html" not in read("website/out/sitemap.xml"): bad.append("the finished site")
+    r = subprocess.run(["git", "status", "--short", "-uall"], cwd=c.project, capture_output=True, text=True).stdout
+    if "website/pages/index.md" not in r or "/out/" in r: bad.append("what Git sees: " + r)
+    put(c, "website/pages/about.md", '+++\ntitle = "Mine"\n+++\n\nMine, [dead](gone.html).\n'); put(c, flow, read(flow) + "# mine\n"); before = {f: read(f) for f in tree() if os.path.isfile(c.project + "/" + f)}
+    bad += c.run("add", "bloodpress", "website/", "--pages").expect(has=["website is a site already", "website.yml is there already"])
+    bad += c.run("add", "bloodpress", "second", "--pages").expect(code=1, err=["not for second"])
+    if before != {f: read(f) for f in tree() if os.path.isfile(c.project + "/" + f)}: bad.append("it changed what was there")
+    # bloodpress itself, for the user: its words and its exit code.
+    bad += c.run("bloodpress", "build", "website").expect(code=1, err=["pages/about.md:5", "`gone.html` leads nowhere"]); bad += c.run("bloodpress", "version").expect(has=["bloodpress "])
+    if "Mine" in read("website/out/about.html"): bad.append("a wrong page was written")
+    bad += c.run("add").expect(code=2, err=["bloodbank add bloodpress"])
+    c.project = c.home; bad += c.run("add", "bloodpress").expect(code=1, err=["start it in the folder of one project"])
+    return c, bad
+def t_site(w):
+    """The agent knows that it can make websites, reads how, and makes one. In a blood cell's layer too, a page can be written and checked."""
+    if not carried("bloodpress"): return MISSING
+    c = Case("site", w); bad = c.run("run", "site please").expect(has=["Websites with bloodpress", "::: cards", "website: 2 pages, 10 files, nothing wrong"])
+    if "skills/bloodpress/SKILL.md: Makes websites" not in j(c.service.seen[0][1]): bad.append("it is not told of the skill")
+    if not os.path.isfile(c.project + "/website/out/index.html"): bad.append("no site")
+    bad += c.run("cage", "--layer", c.dir + "/layer", "sh", "-c", "echo More. >> website/pages/about.md; bloodpress check website; grep -c More website/pages/about.md").expect(has=["nothing wrong", "1"])
+    return c, bad
 def t_papers(w):
     picture = os.path.dirname(os.path.abspath(__file__)) + "/../.build/src/blood-ocr/samples/receipt.png"
     if not carried("blood_pdf") or not os.path.exists(picture): return MISSING

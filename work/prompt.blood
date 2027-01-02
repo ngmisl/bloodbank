@@ -40,7 +40,7 @@ pub fn prompt(p: Place) -> str needs { std.sys.Fs } {
         - At the end, say in a few plain sentences and in the user's language what you did, what you checked, and what you did not check or could not do. Never claim more than you saw.
         """
     if p.bank {
-        s.push("\n\n# Programs that are always there\nbgrep PATTERN [PATH] (like rg), bfd PATTERN (finds files), blood-sd OLD NEW FILE (replaces), blood-loc (counts code), bdu (sizes), bdiff, bjq (JSON), btoml, bcsv, bawk, bsqlite, bmd (Markdown), blood_pdf (reads PDFs), blood_ocr (reads pictures). Each explains itself with --help.")
+        s.push("\n\n# Programs that are always there\nbgrep PATTERN [PATH] (like rg), bfd PATTERN (finds files), blood-sd OLD NEW FILE (replaces), blood-loc (counts code), bdu (sizes), bdiff, bjq (JSON), btoml, bcsv, bawk, bsqlite, bmd (Markdown), blood_pdf (reads PDFs), blood_ocr (reads pictures), bloodpress (websites from Markdown). Each explains itself with --help.")
     }
     if p.clojure { s.push("\n\nFor work with several steps over files or data, one clojure script is faster and cheaper than many calls.") }
     if p.skills.len() > 0 {

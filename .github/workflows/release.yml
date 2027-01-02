@@ -140,3 +140,8 @@ jobs:
           sh install.sh
           ~/.local/bin/bloodbank version | grep -F "bloodbank $NUMBER "
           ~/.local/bin/bloodbank update | grep -F "$NUMBER is what you have, and it is the newest"
+      # The steps of the workflow that `bloodbank add bloodpress --pages` writes.
+      - run: |
+          cd "$(mktemp -d)" && git init -q . && ~/.local/bin/bloodbank add bloodpress --pages
+          grep -F 'bloodbank bloodpress build website' .github/workflows/website.yml
+          ~/.local/bin/bloodbank bloodpress build website && test -s website/out/index.html

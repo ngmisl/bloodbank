@@ -30,7 +30,7 @@ Commands see the project and nothing else of yours, write only there, and have n
 Long output comes back short, with every error still in it, and the whole output is kept in a file. Tokens are counted exactly, not guessed.
 
 ### One file.
-The Blood team's tools, a PDF reader, a reader for pictures, the Blood skill and the Blood playbook are inside.
+The Blood team's tools, a PDF reader, a reader for pictures, a maker of websites, the Blood skill and the Blood playbook are inside.
 
 ### A screen worth looking at.
 Answers as they are written, changes in colour, every command with its output, menus for the model and for how hard it thinks. Or line by line, if you like that better.
@@ -184,7 +184,10 @@ What it gets to read: your message, the last few things that were said, and the 
 The agent has few tools of its own: `shell`, `read` (text, folders, PDFs, pictures), `write`, `edit`, `fetch`, `search`, `connect_search`, `clojure`, `memory` and `cells`. In the shell it also finds what BloodBank carries: from the Blood team `bgrep`, `bfd`, `bdiff`, `bdu`, `bjq`, `bcsv`, `btoml`, `bmd`, `bsqlite`, `bawk`, `blood-sd` and `blood-loc`, and `blood_pdf` and `blood_ocr`, which read PDFs and pictures in English and Arabic, on this computer.
 
 ### Clojure and skills.
-For work that takes many small steps, the agent can write one script instead of asking for each step. `bloodbank add clojure` fetches [Babashka](https://babashka.org) for that and checks it. Blood's own skill and the [Blood playbook](https://github.com/ngmisl/awesome-blood) are built in. Your own go into `~/.config/bloodbank/skills`, and those of a project into its folder.
+For work that takes many small steps, the agent can write one script instead of asking for each step. `bloodbank add clojure` fetches [Babashka](https://babashka.org) for that and checks it. Blood's own skill, the [Blood playbook](https://github.com/ngmisl/awesome-blood) and a guide for websites are built in. Your own go into `~/.config/bloodbank/skills`, and those of a project into its folder.
+
+### Websites.
+`bloodbank add bloodpress` puts a small website into your project, made from Markdown with [bloodpress](https://github.com/ngmisl/bloodpress). Then you say what it should become. Every link, picture and setting is checked before anything is written. With `--pages`, GitHub publishes it with every push.
 
 ### Search with what you have.
 BloodBank uses the service whose key is there: `SEARXNG_URL`, `BRAVE_API_KEY`, `KAGI_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, `LINKUP_API_KEY`, `JINA_API_KEY`, `FIRECRAWL_API_KEY`, `OLLAMA_API_KEY` or `SYNTHETIC_API_KEY`. Without one, `codex` and `claude` search with their own. Any other service can be described instead of programmed, also by the agent itself.
@@ -201,8 +204,8 @@ BloodBank is pre-alpha: experiments only, no production. Crypto and TLS are unau
 ### Tested
 - [x] **Sandbox:** 70 ways out were tried, without and with internet and in the layer of a blood cell, as an ordinary user and as root in a container, on one computer with Linux 7.3: reading secrets, writing outside, reaching the network and other programs, getting powers. None worked. Up to 22 of them don't work outside the sandbox on that computer either, so they show little. None of 22 ways to change a project that is read-only worked either. This is a test, not a proof.
 - [x] **With internet:** in a small internet made for the test, 40 addresses and names that lead to this computer or the network around it were tried in four ways each. None was reached, and the public ones are. Also a name that changes its address between two looks, 600 connections at once next to 150 silent ones, and commands that are killed: nothing was left running.
-- [x] **Agent:** 200 tests in all three interfaces against a stand-in service. 34 of them are about blood cells. Also 320 small projects with random changes, where the project was afterwards the same as if the cell had worked in it directly.
-- [x] **The screen:** 20 tests at a terminal, 13 more line by line, and 11 of the part behind the screen. It was looked at in one terminal program only, xterm.js.
+- [x] **Agent:** 204 tests in all three interfaces against a stand-in service. 34 of them are about blood cells. Also 320 small projects with random changes, where the project was afterwards the same as if the cell had worked in it directly.
+- [x] **The screen:** 21 tests at a terminal, 13 more line by line, and 12 of the part behind the screen. It was looked at in one terminal program only, xterm.js.
 - [x] **`claude` and `codex`:** 41 tests with the real programs, against the stand-in service and with a made-up key.
 - [x] **ARM:** the sandbox, agent, terminal, `claude` and `codex` tests also ran on an ARM computer at GitHub, with nothing wrong.
 - [x] **Token counts:** 12,663 texts with 4.2 million tokens, all counted the same as by OpenAI's own tiktoken.

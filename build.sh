@@ -4,6 +4,7 @@
 # Needs Blood, git and a C compiler. Fetches the newest version of each part from its own repository:
 #   the Blood team's tools   https://github.com/anomalyco/blood, at the version of the installed Blood
 #   blood_pdf, blood_ocr     https://github.com/ngmisl/blood-pdf, https://github.com/ngmisl/blood-ocr
+#   bloodpress               https://github.com/ngmisl/bloodpress
 #   the Blood skill          from the installed Blood
 #   the Blood playbook       https://github.com/ngmisl/awesome-blood
 # Builds again only what has changed. `sh build.sh --bare [OUT]` builds without all that, for work on the program.
@@ -47,9 +48,10 @@ if [ "$(cat .build/done/team 2>/dev/null || true)" != "$version" ]; then
 fi
 get blood-pdf https://github.com/ngmisl/blood-pdf main &
 get blood-ocr https://github.com/ngmisl/blood-ocr main &
+get bloodpress https://github.com/ngmisl/bloodpress main &
 get awesome-blood https://github.com/ngmisl/awesome-blood master &
 wait
-for r in blood-pdf blood-ocr awesome-blood; do [ -f ".build/src/$r/README.md" ] || { echo "$r could not be fetched"; exit 1; }; done
+for r in blood-pdf blood-ocr bloodpress awesome-blood; do [ -f ".build/src/$r/README.md" ] || { echo "$r could not be fetched"; exit 1; }; done
 
 # tool NAME ENTRY REPOSITORY: builds one, unless that state of it is built already.
 # shellcheck disable=SC2086
@@ -62,9 +64,11 @@ tool() {
 echo "building what bloodbank carries, with Blood $version"
 (cd .build/src/blood-pdf && blood pkg update >/dev/null 2>&1) || true
 (cd .build/src/blood-ocr && blood pkg update >/dev/null 2>&1) || true
+(cd .build/src/bloodpress && blood pkg update >/dev/null 2>&1) || true
 set -- "bgrep bgrep.main blood" "bfd bfd.main blood" "bdu bdu.main blood" "bjq bjq.main blood" "bawk bawk2.main blood" "btoml btoml.main blood" \
     "bcsv bcsv.main blood" "bdiff bdiff.main blood" "bmd bmd.main blood" "blood-sd blood_sd.main blood" "blood-loc blood_loc.main blood" \
-    "bsqlite bsqlitecli.main blood" "blood_pdf blood_pdf.main blood-pdf" "blood_ocr blood_ocr.main blood-ocr"
+    "bsqlite bsqlitecli.main blood" "blood_pdf blood_pdf.main blood-pdf" "blood_ocr blood_ocr.main blood-ocr" \
+    "bloodpress bloodpress.main bloodpress"
 # Three at a time.
 while [ $# -gt 0 ]; do
     jobs=""
@@ -93,6 +97,10 @@ cp -R "$toolchain/share/skill" .build/pack/skills/blood
     cat .build/src/awesome-blood/skill.md
 } >.build/pack/skills/blood-playbook/SKILL.md
 for f in playbook.md AGENTS.md index.md LICENSE; do cp ".build/src/awesome-blood/$f" .build/pack/skills/blood-playbook/; done
+# How to make websites, with the guide of bloodpress itself.
+mkdir -p .build/pack/skills/bloodpress
+cp press/SKILL.md .build/pack/skills/bloodpress/
+for f in start write settings limits; do cp ".build/src/bloodpress/examples/bloodpress/pages/$f.md" .build/pack/skills/bloodpress/; done
 mkdir -p .build/pack/clojure
 cp clojure/bank.clj .build/pack/clojure/
 cp LICENSE THIRD_PARTY.md .build/pack/notices/
@@ -101,6 +109,7 @@ cp .build/src/blood/LICENSE .build/pack/notices/blood-LICENSE
 cp .build/src/blood/THIRD-PARTY-NOTICES.md .build/pack/notices/blood-THIRD-PARTY-NOTICES.md
 cp .build/src/blood-pdf/LICENSE .build/pack/notices/blood-pdf-LICENSE
 cp .build/src/blood-pdf/THIRD_PARTY.md .build/pack/notices/blood-pdf-THIRD_PARTY.md
+cp .build/src/bloodpress/LICENSE .build/pack/notices/bloodpress-LICENSE
 for f in LICENSE LICENSE-APACHE THIRD_PARTY.md; do cp ".build/src/blood-ocr/$f" ".build/pack/notices/blood-ocr-$f"; done
 if [ $release = true ]; then cp /usr/share/doc/musl-dev/copyright .build/pack/notices/musl-copyright; fi
 

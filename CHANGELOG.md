@@ -2,6 +2,16 @@
 
 The newest version is at the top. `bloodbank update` gets it, and `bloodbank update 0.1.0` goes back to that one.
 
+## 0.1.3
+
+- **Websites.** [bloodpress](https://github.com/ngmisl/bloodpress) is inside now. `bloodbank add bloodpress` puts a small website
+  from Markdown into your project, and then you tell the agent what it should become. It has a guide for that, which it reads
+  when a task is about a website. The address, the texts and the colours are yours to fill in, and nothing that is there already
+  is changed.
+- `bloodbank add bloodpress --pages` also writes a workflow that builds the site and publishes it on GitHub Pages with every
+  push. It needs one setting on GitHub before the first push, and the command says which.
+- `bloodbank bloodpress build website` and its other commands are there for you too, without the agent.
+
 ## 0.1.2
 
 - **With internet allowed, commands could reach other programs on this computer, and the home network.** Now they can't: public

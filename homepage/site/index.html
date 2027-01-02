@@ -82,7 +82,7 @@
 </article>
 <article class="card">
 <h3 id="one-file">One file.</h3>
-<p>The Blood team&#39;s tools, a PDF reader, a reader for pictures, the Blood skill and the Blood playbook are inside.</p>
+<p>The Blood team&#39;s tools, a PDF reader, a reader for pictures, a maker of websites, the Blood skill and the Blood playbook are inside.</p>
 </article>
 <article class="card">
 <h3 id="a-screen-worth-looking-at">A screen worth looking at.</h3>
@@ -318,7 +318,11 @@ bloodbank cage --layer FOLDER     its changes go into that folder instead of the
 </article>
 <article class="card">
 <h3 id="clojure-and-skills">Clojure and skills.</h3>
-<p>For work that takes many small steps, the agent can write one script instead of asking for each step. <code>bloodbank add clojure</code> fetches <a href="https://babashka.org">Babashka</a> for that and checks it. Blood&#39;s own skill and the <a href="https://github.com/ngmisl/awesome-blood">Blood playbook</a> are built in. Your own go into <code>~/.config/bloodbank/skills</code>, and those of a project into its folder.</p>
+<p>For work that takes many small steps, the agent can write one script instead of asking for each step. <code>bloodbank add clojure</code> fetches <a href="https://babashka.org">Babashka</a> for that and checks it. Blood&#39;s own skill, the <a href="https://github.com/ngmisl/awesome-blood">Blood playbook</a> and a guide for websites are built in. Your own go into <code>~/.config/bloodbank/skills</code>, and those of a project into its folder.</p>
+</article>
+<article class="card">
+<h3 id="websites">Websites.</h3>
+<p><code>bloodbank add bloodpress</code> puts a small website into your project, made from Markdown with <a href="https://github.com/ngmisl/bloodpress">bloodpress</a>. Then you say what it should become. Every link, picture and setting is checked before anything is written. With <code>--pages</code>, GitHub publishes it with every push.</p>
 </article>
 <article class="card">
 <h3 id="search-with-what-you-have-2">Search with what you have.</h3>
@@ -344,8 +348,8 @@ bloodbank cage --layer FOLDER     its changes go into that folder instead of the
 <ul class="marks">
 <li class="yes"><strong>Sandbox:</strong> 70 ways out were tried, without and with internet and in the layer of a blood cell, as an ordinary user and as root in a container, on one computer with Linux 7.3: reading secrets, writing outside, reaching the network and other programs, getting powers. None worked. Up to 22 of them don&#39;t work outside the sandbox on that computer either, so they show little. None of 22 ways to change a project that is read-only worked either. This is a test, not a proof.</li>
 <li class="yes"><strong>With internet:</strong> in a small internet made for the test, 40 addresses and names that lead to this computer or the network around it were tried in four ways each. None was reached, and the public ones are. Also a name that changes its address between two looks, 600 connections at once next to 150 silent ones, and commands that are killed: nothing was left running.</li>
-<li class="yes"><strong>Agent:</strong> 200 tests in all three interfaces against a stand-in service. 34 of them are about blood cells. Also 320 small projects with random changes, where the project was afterwards the same as if the cell had worked in it directly.</li>
-<li class="yes"><strong>The screen:</strong> 20 tests at a terminal, 13 more line by line, and 11 of the part behind the screen. It was looked at in one terminal program only, xterm.js.</li>
+<li class="yes"><strong>Agent:</strong> 204 tests in all three interfaces against a stand-in service. 34 of them are about blood cells. Also 320 small projects with random changes, where the project was afterwards the same as if the cell had worked in it directly.</li>
+<li class="yes"><strong>The screen:</strong> 21 tests at a terminal, 13 more line by line, and 12 of the part behind the screen. It was looked at in one terminal program only, xterm.js.</li>
 <li class="yes"><strong><code>claude</code> and <code>codex</code>:</strong> 41 tests with the real programs, against the stand-in service and with a made-up key.</li>
 <li class="yes"><strong>ARM:</strong> the sandbox, agent, terminal, <code>claude</code> and <code>codex</code> tests also ran on an ARM computer at GitHub, with nothing wrong.</li>
 <li class="yes"><strong>Token counts:</strong> 12,663 texts with 4.2 million tokens, all counted the same as by OpenAI&#39;s own tiktoken.</li>

@@ -1,0 +1,21 @@
+namespace bloodbank
+
+test "the address that GitHub Pages gives a repository" {
+    for (origin, want) in [
+        ("https://github.com/Some-One/shop.git", "https://some-one.github.io/shop/")
+        ("https://github.com/some-one/shop", "https://some-one.github.io/shop/")
+        ("https://github.com/some-one/Shop/", "https://some-one.github.io/Shop/")
+        ("git@github.com:some-one/shop.git", "https://some-one.github.io/shop/")
+        ("ssh://git@github.com/some-one/shop.git", "https://some-one.github.io/shop/")
+        ("https://github.com/Some-One/some-one.github.io.git", "https://some-one.github.io/")
+        // What stands before it, such as a key, goes nowhere.
+        ("https://x:secret@github.com/some-one/shop.git", "https://some-one.github.io/shop/")
+        ("", ""), ("https://gitlab.com/some-one/shop.git", ""), ("https://notgithub.com/some-one/shop.git", "")
+        ("https://github.com/some-one", ""), ("https://github.com/a/b/c", ""), ("https://github.com/a/b\"c", ""), ("https://github.com/a/..", "")
+    ] { assert address(origin) == want }
+}
+
+test "only a folder in the project, and nothing that means something in a workflow" {
+    for good in ["website", "docs/site", "web-site_2", "site.v2"] { assert is_folder_name(good) }
+    for bad in ["", "/", "/tmp/x", "..", "../x", "a/../b", "a//b", ".git", "a/.git", ".", "-o", "a b", "a\nb", "a\"b", "${"$"}{{ x }}", "a*", "a'b", "a:b", "ü"] { assert !is_folder_name(bad) }
+}

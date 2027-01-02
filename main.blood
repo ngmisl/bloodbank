@@ -31,6 +31,7 @@ pub fn main() -> u8 needs { std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.En
             "login" => login_command(args[1..args.len()])
             "logout" => logout_command(args[1..args.len()])
             "add" => add_command(args[1..args.len()])
+            "bloodpress" => press_command(args[1..args.len()])
             "doctor" => doctor_command()
             "update" | "upgrade" => update_command(args[1..args.len()])
             "version" | "--version" | "-V" => version_command()
