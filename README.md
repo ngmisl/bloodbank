@@ -513,7 +513,7 @@ Short output stays as it is. When something was left out, the agent is told, and
   and without encryption, and sent there by a public page. None was reached, 35 of them were in version 0.1.1, and the public ones
   are. Also a name that changes its address between two looks, 600 connections at once next to 150 silent ones, and commands that
   are killed: nothing was left running. By hand, the programs named above were tried with the real internet, once each.
-- **Agent:** 204 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
+- **Agent:** 205 tests in all three interfaces against a stand-in service: tools, broken answers, limits, lost
   connections, services that go silent, an input that stays open, permissions, search, pages, MCP, long conversations and cleaning them, the memory, settings, thinking levels,
   decision models, plans, `init`, `install`, `update` and websites. 34 of them are about blood cells: changes that meet, questions, stopping,
   a BloodBank that is killed while they work, and time that runs out. Also 320 small projects with random changes, where the

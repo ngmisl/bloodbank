@@ -1156,6 +1156,18 @@ def carried(what):
     """Whether this build, or this computer, has it."""
     return any(what in l and l.startswith("✓") for l in subprocess.run([bank, "doctor"], cwd=base, env={"PATH": os.environ["PATH"], "HOME": base, "XDG_DATA_HOME": base + "/share"}, capture_output=True, text=True).stdout.splitlines())
 def t_clojure(w): return simple("clojure", w, has=["45"], hasnt=["topsecret"]) if carried("Clojure") else MISSING
+def t_referral(w):
+    """The referral link is named as one, and only people without a key see it, for the service itself."""
+    if w != "chat": return None
+    link, said = "nano-gpt.com/r/", "referral link of BloodBank's author"
+    c = Case("referral", w, {}); bad = c.run("login", "nanogpt", input="\n").expect(code=1, err=["at nano-gpt.com/api\n", "No account there yet? https://" + link, said, "nothing changed"])
+    for args in (["login", "openrouter"], ["login"], ["doctor"], ["help"]):
+        o = c.run(*args, input="\n")
+        if link in o.out + o.err: bad.append("%s shows it" % args)
+    o = c.run("login", "nanogpt", input="\n", env={"NANOGPT_API_KEY": "sk-made-up"})
+    if link in o.out + o.err or "nano-gpt.com/api" not in o.err: bad.append("with a key: " + o.err)
+    c = Case("referral-own", w, {"services": {"nanogpt": {"url": "http://localhost:9/v1", "api": "chat"}}}); o = c.run("login", "nanogpt", input="\n")
+    return c, bad + (["with an address of one's own: " + o.err] if link in o.out + o.err else [])
 def t_press(w):
     """A website in the project: what it makes, and everything that it leaves alone."""
     if w != "chat": return None

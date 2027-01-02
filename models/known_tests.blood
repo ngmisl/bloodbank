@@ -18,6 +18,14 @@ test "addresses that programs read differently are refused" {
     for u in ["https://a.org\\@b.org/", "https://a.org@b.org/", "https://a.org%2f@b.org", "file:///etc/passwd", "HTTPS://", "https:///x", "https://a.org/ --next", "https://a.org/\nurl=b", "ftp://a.org", "https://bücher.example/"] { assert !is_plain_url(u) }
 }
 
+test "a referral link is an address of the service itself" {
+    for k in known() {
+        let r = referral(k.name)
+        assert r.is_empty() == (k.name != "nanogpt")
+        assert r.is_empty() || (is_plain_url(r) && r.starts_with("https://") && k.page.starts_with("${host_of(r)}/"))
+    }
+}
+
 test "every known service has an address and a way to get a key" {
     let names: Vec<str> = []
     for k in known() {

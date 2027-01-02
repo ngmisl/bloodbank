@@ -40,6 +40,9 @@ pub fn known() -> Vec<Known> {
     out
 }
 
+/// Where to open an account, if BloodBank's author gets something for it. Whoever shows it says so.
+pub fn referral(name: str) -> str { if name == "nanogpt" { "https://nano-gpt.com/r/qzFYzwRg" } else { "" } }
+
 /// Whether a service runs on this machine or in this house, and so may go without a key.
 pub fn is_near(base: str) -> bool {
     let host = host_of(base)

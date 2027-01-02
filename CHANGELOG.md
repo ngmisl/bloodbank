@@ -2,6 +2,11 @@
 
 The newest version is at the top. `bloodbank update` gets it, and `bloodbank update 0.1.0` goes back to that one.
 
+## 0.1.4
+
+- `bloodbank login nanogpt` also says where to open an account, if you have no key yet. It is a referral link of BloodBank's author,
+  and it says so. The page for the key is the same as before.
+
 ## 0.1.3
 
 - **Websites.** [bloodpress](https://github.com/ngmisl/bloodpress) is inside now. `bloodbank add bloodpress` puts a small website

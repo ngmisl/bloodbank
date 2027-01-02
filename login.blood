@@ -31,6 +31,9 @@ priv fn login_command(args: [str]) -> u8 needs { std.sys.Poll, std.sys.Clock, st
         let h = all[i]
         if bloodbank.models.is_near(h.base) && !h.own { std.sys.Stdio.eprintln("$name runs on this computer at ${h.base} and needs no key."); return 0 }
         if !h.page.is_empty() { std.sys.Stdio.eprintln("You get a key for $name at ${h.page}") }
+        // Only for people who have nothing there yet, and never for an address of their own.
+        let invited = if h.own || h.key is .Some(_) { "" } else { bloodbank.models.referral(name) }
+        if !invited.is_empty() { std.sys.Stdio.eprintln("No account there yet? $invited (a referral link of BloodBank's author)") }
         let typed = if std.sys.Stdio.is_tty(0) { std.sys.Tty.prompt_no_echo("Key for $name (it stays hidden): ", 4000)?.to_str()? } else { handed_in("the key for $name", 4000)?.to_str()? }
         let key = typed.trim().clone()
         if key.is_empty() { tell("no key, so nothing changed"); return 1 }
