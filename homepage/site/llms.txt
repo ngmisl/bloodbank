@@ -24,6 +24,8 @@ bloodbank run -c "MORE"          go on with the last conversation here
 bloodbank use SERVICE/MODEL      the model for next time
 ```
 
+No plan and no key yet? [NanoGPT](https://nano-gpt.com/r/qzFYzwRg) has models from many makers behind one key. The first test of BloodBank with a real model ran there. (This is a referral link of BloodBank's author.)
+
 `bloodbank help` lists the rest. In a talk, F1 or `/help` does. New versions come with `bloodbank update`; nothing else looks for updates, so BloodBank never fetches anything of that kind by itself.
 
 ## What it is

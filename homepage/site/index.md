@@ -83,6 +83,8 @@ bloodbank run -c "MORE"          go on with the last conversation here
 bloodbank use SERVICE/MODEL      the model for next time
 ```
 
+No plan and no key yet? [NanoGPT](https://nano-gpt.com/r/qzFYzwRg) has models from many makers behind one key. The first test of BloodBank with a real model ran there. (This is a referral link of BloodBank's author.)
+
 `bloodbank help` lists the rest. In a talk, F1 or `/help` does. New versions come with `bloodbank update`; nothing else looks for updates, so BloodBank never fetches anything of that kind by itself.
 
 ## Plans and keys
@@ -97,6 +99,8 @@ Your plan or your key. A plan runs through the maker's own program, unchanged: [
 | A model on this computer | nothing to do | `bloodbank use ollama/MODEL` |
 
 You sign in there, and BloodBank never sees that login. Keys come from the usual variables, such as `OPENAI_API_KEY`, or are saved by `bloodbank login` in a file that only you can read. Commands in the sandbox never see them.
+
+An account at NanoGPT: [nano-gpt.com](https://nano-gpt.com/r/qzFYzwRg) (referral link). The key is then at [nano-gpt.com/api](https://nano-gpt.com/api), and `bloodbank login nanogpt` asks for it.
 
 Known by name: openai, anthropic, nanogpt, openrouter, gemini, groq, deepseek, mistral, xai, together, fireworks, cerebras, moonshot, zai, minimax, nvidia, and on this computer ollama, lmstudio, llamacpp, vllm. Any other service that speaks like OpenAI or Anthropic goes into the settings, and so does another address for one of these.
 

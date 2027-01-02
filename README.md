@@ -42,6 +42,9 @@ Linux only, for now.
 That puts one file into `~/.local/bin`, for Linux on x86-64 or ARM. Nothing is built, and no root is needed. It runs on old
 and new systems, because it brings its own C library; `curl`, `bash` and `git` should be there.
 
+No plan and no key yet? [NanoGPT](https://nano-gpt.com/r/qzFYzwRg) has models from many makers behind one key. The first
+test of BloodBank with a real model ran there. (This is a referral link of BloodBank's author.)
+
 Then go to the folder of a project:
 
     bloodbank init                   once: the agent gets to know the project and writes AGENTS.md
@@ -269,6 +272,9 @@ would be at risk.
 
 Keys come from the usual variables, such as `OPENAI_API_KEY`, or are saved by `bloodbank login` in a file
 that only you can read. Commands in the sandbox never see them.
+
+An account at NanoGPT: [nano-gpt.com](https://nano-gpt.com/r/qzFYzwRg) (referral link). The key is then at
+[nano-gpt.com/api](https://nano-gpt.com/api), and `bloodbank login nanogpt` asks for it.
 
 Known by name: openai, anthropic, nanogpt, openrouter, gemini, groq, deepseek, mistral, xai, together,
 fireworks, cerebras, moonshot, zai, minimax, nvidia, and on this computer ollama, lmstudio, llamacpp, vllm. Any other
