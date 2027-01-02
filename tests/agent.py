@@ -1205,12 +1205,13 @@ def t_press(w):
     c.project = c.home; bad += c.run("add", "bloodpress").expect(code=1, err=["start it in the folder of one project"])
     return c, bad
 def t_site(w):
-    """The agent knows that it can make websites, reads how, and makes one. In a blood cell's layer too, a page can be written and checked."""
+    """The agent knows that it can make websites, reads how, and makes one. In a blood cell's layer too, over a site that was built before."""
     if not carried("bloodpress"): return MISSING
     c = Case("site", w); bad = c.run("run", "site please").expect(has=["Websites with bloodpress", "::: cards", "website: 2 pages, 10 files, nothing wrong"])
     if "skills/bloodpress/SKILL.md: Makes websites" not in j(c.service.seen[0][1]): bad.append("it is not told of the skill")
     if not os.path.isfile(c.project + "/website/out/index.html"): bad.append("no site")
-    bad += c.run("cage", "--layer", c.dir + "/layer", "sh", "-c", "echo More. >> website/pages/about.md; bloodpress check website; grep -c More website/pages/about.md").expect(has=["nothing wrong", "1"])
+    bad += c.run("cage", "--layer", c.dir + "/layer", "sh", "-c", "echo Moreover. >> website/pages/about.md; bloodpress check website && bloodpress build website && bloodpress build website && grep -c Moreover website/out/about.html").expect(has=["nothing wrong", "website/out: 2 pages, 10 files\nwebsite/out: 2 pages, 10 files\n1\n"])
+    if "Moreover" in open(c.project + "/website/out/about.html").read(): bad.append("the layer leaks")
     return c, bad
 def t_papers(w):
     picture = os.path.dirname(os.path.abspath(__file__)) + "/../.build/src/blood-ocr/samples/receipt.png"

@@ -2,6 +2,12 @@
 
 The newest version is at the top. `bloodbank update` gets it, and `bloodbank update 0.1.0` goes back to that one.
 
+## 0.1.5
+
+- Websites: blood cells can build a site that was built before. Until now that stopped with "Invalid cross-device link".
+- Websites: on a page that reads from right to left, the buttons at the top stand under the text, also if their words are
+  English.
+
 ## 0.1.4
 
 - `bloodbank login nanogpt` also says where to open an account, if you have no key yet. It is a referral link of BloodBank's author,

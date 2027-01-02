@@ -29,8 +29,8 @@ page), `start.md` and `limits.md`. Read `write.md` and `settings.md` before you 
 - The site is files only. `mailto:`, `tel:` and links to a messenger work. A form that sends something, a login or a shop
   needs a service or a server: say so instead of drawing one that does nothing.
 - Your own scripts go into `files/` and under `scripts`. Parts in Blood can be compiled to WebAssembly, see the Blood skill.
-- Blood cells may write pages, but only `check` them. A build replaces all of `out/`, and inside of a cell a second one
-  stops with "Invalid cross-device link". Build once, yourself, when the cells are done.
+- Blood cells may write pages, and `check` and build them. But what a cell built stays in the cell, because Git ignores
+  `out/`. So build once more, yourself, when the cells are done.
 - You don't see the page. Tell the user to open `website/out/index.html` and look.
 
 ## Publishing
